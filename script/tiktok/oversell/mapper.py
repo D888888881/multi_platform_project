@@ -1,0 +1,317 @@
+"""Tracking / 卖家 SKU → 本地 SKU 映射。"""
+
+from __future__ import annotations
+
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+_ORDER_DIR = Path(__file__).resolve().parent.parent
+if str(_ORDER_DIR) not in sys.path:
+    sys.path.insert(0, str(_ORDER_DIR))
+
+from langex_open_api import fetch_langex_outbound_index
+from outbound_tracking import normalize_tracking_id
+
+from . import config as cfg
+from .db import (
+    bump_seller_sku_map,
+    bulk_upsert_tracking_maps,
+    count_active_pending_maps,
+    get_cursor,
+    init_db,
+    list_order_dates,
+    list_pending_order_maps,
+    load_tracking_maps,
+    mark_cancelled_orders_skip_map,
+    rebuild_seller_sku_maps_from_orders,
+    set_cursor,
+    update_order_create_date,
+    update_order_map,
+    update_order_map_status_only,
+)
+
+
+def apply_existing_maps(*, verbose: bool = True) -> set[str]:
+    """
+    映射回填优先级：
+
+    1. 命名规则还原原 SKU + 多产品映射表 / 卖家字典
+    2. tracking：仅单规格包裹可用；一单多品共用 tracking 时禁止整单覆盖
+    3. tracking 与命名结果属同一共同体视为一致；跨共同体才忽略 tracking
+
+    未支付无字典且无 tracking → unpaid_pending（不拉出库）
+    """
+    init_db()
+    from collections import defaultdict
+
+    from oversell_app.models import MapSellerSku
+
+    from .sku_alias import (
+        community_id_of,
+        ensure_alias_seeded,
+        resolve_naming_to_local_sku,
+    )
+
+    ensure_alias_seeded()
+    skipped_cancelled = mark_cancelled_orders_skip_map()
+    rebuilt = rebuild_seller_sku_maps_from_orders()
+
+    from .sku_naming import has_seller_mark_prefix
+
+    seller_dict = {
+        f"{m.shop_id}::{m.seller_sku}": m.local_sku
+        for m in MapSellerSku.objects.all().only("shop_id", "seller_sku", "local_sku")
+        if m.local_sku and not has_seller_mark_prefix(m.local_sku)
+    }
+
+    pending_rows = list_pending_order_maps(for_outbound=False)
+    tracking_ids = [
+        normalize_tracking_id(r.get("tracking_id")) or ""
+        for r in pending_rows
+    ]
+    tracking_dict = load_tracking_maps([t for t in tracking_ids if t])
+
+    # 预解析命名结果，并标记「同 tracking 多规格」
+    naming_resolved: dict[str, str | None] = {}
+    naming_status: dict[str, str] = {}
+    by_track: dict[str, set[str]] = defaultdict(set)
+
+    for row in pending_rows:
+        lk = row["line_key"]
+        seller_sku = str(row.get("seller_sku") or "").strip()
+        shop_id = str(row.get("shop_id") or cfg.DEFAULT_SHOP_ID)
+        tid = normalize_tracking_id(row.get("tracking_id"))
+        dict_key = f"{shop_id}::{seller_sku}" if seller_sku else ""
+
+        local: str | None = None
+        status = "pending"
+
+        if dict_key and dict_key in seller_dict:
+            local = str(seller_dict[dict_key])
+            status = "seller_sku_cache"
+        elif seller_sku:
+            local, status = resolve_naming_to_local_sku(seller_sku)
+            if not local:
+                status = "pending"
+
+        naming_resolved[lk] = local
+        naming_status[lk] = status
+        if tid and local:
+            by_track[tid].add(local)
+
+    multi_track_ids = {tid for tid, skus in by_track.items() if len(skus) > 1}
+
+    def _same_pool(a: str, b: str) -> bool:
+        if a == b:
+            return True
+        ia, ib = community_id_of(a), community_id_of(b)
+        return bool(ia and ib and ia == ib)
+
+    mapped = 0
+    mapped_by_seller = 0
+    mapped_by_naming = 0
+    mapped_by_tracking = 0
+    corrected = 0
+    skipped_multi_track = 0
+    unpaid_waiting = 0
+    still_pending = 0
+    dirty_skus: set[str] = set()
+
+    for row in pending_rows:
+        lk = row["line_key"]
+        seller_sku = str(row.get("seller_sku") or "").strip()
+        shop_id = str(row.get("shop_id") or cfg.DEFAULT_SHOP_ID)
+        tid = normalize_tracking_id(row.get("tracking_id"))
+        dict_key = f"{shop_id}::{seller_sku}" if seller_sku else ""
+
+        named = naming_resolved.get(lk)
+        status = naming_status.get(lk) or "pending"
+        track_sku = tracking_dict.get(tid) if tid else None
+        local_sku: str | None = None
+        map_status = "pending"
+
+        if named:
+            local_sku = named
+            map_status = status
+            # tracking 补充：同池一致则保持命名；跨池且非一单多品才允许纠偏
+            if track_sku and not _same_pool(named, track_sku):
+                if tid in multi_track_ids:
+                    skipped_multi_track += 1
+                else:
+                    local_sku = track_sku
+                    map_status = "tracking_correct"
+                    if seller_sku:
+                        bump_seller_sku_map(seller_sku, track_sku, shop_id=shop_id)
+                        seller_dict[dict_key] = track_sku
+        elif track_sku and tid not in multi_track_ids:
+            local_sku = track_sku
+            map_status = "tracking"
+            if seller_sku:
+                bump_seller_sku_map(seller_sku, track_sku, shop_id=shop_id)
+                seller_dict[dict_key] = track_sku
+        elif track_sku and tid in multi_track_ids:
+            skipped_multi_track += 1
+
+        if local_sku:
+            update_order_map(lk, local_sku, map_status)
+            mapped += 1
+            dirty_skus.add(local_sku)
+            if map_status == "seller_sku_cache":
+                mapped_by_seller += 1
+            elif map_status in {"naming_alias", "naming_base", "combo_zh"}:
+                mapped_by_naming += 1
+            elif map_status == "tracking":
+                mapped_by_tracking += 1
+            elif map_status == "tracking_correct":
+                mapped_by_tracking += 1
+                corrected += 1
+        elif cfg.is_unpaid_status(row.get("status")):
+            update_order_map_status_only(lk, cfg.MAP_STATUS_UNPAID_PENDING)
+            unpaid_waiting += 1
+        else:
+            still_pending += 1
+
+    if verbose:
+        print(
+            f"[oversell] 映射回填: 成功 {mapped} "
+            f"(字典={mapped_by_seller}, 命名={mapped_by_naming}, "
+            f"tracking={mapped_by_tracking}, 纠偏={corrected}, "
+            f"多品同单跳过覆盖={skipped_multi_track})，"
+            f"已支付仍待映射 {still_pending}，"
+            f"未支付待字典 {unpaid_waiting}，"
+            f"取消跳过 {skipped_cancelled}，字典重建 {rebuilt}，"
+            f"字典大小 {len(seller_dict)}"
+        )
+        if still_pending:
+            samples = list_pending_order_maps(for_outbound=True)[:15]
+            print(f"[oversell] ⚠️ 已支付未映射 {still_pending} 条（样本最多15）:")
+            for s in samples:
+                print(
+                    f"    - {s['line_key']} seller_sku={s.get('seller_sku') or '-'} "
+                    f"tracking={s.get('tracking_id') or '-'} status={s.get('status')}"
+                )
+    return dirty_skus
+
+
+def repair_create_dates(*, verbose: bool = True) -> int:
+    """把历史错误日期（如 2026/7/1）修成 YYYY-MM-DD。"""
+    init_db()
+    fixed = 0
+    for row in list_order_dates():
+        cd = str(row["create_date"] or "")
+        if len(cd) == 10 and cd[4] == "-" and cd[7] == "-":
+            continue
+        source = cd or str(row["paid_at"] or "")
+        source = source.replace("/", "-").split()[0]
+        try:
+            parts = source.split("-")
+            if len(parts) != 3:
+                continue
+            y, m, d = int(parts[0]), int(parts[1]), int(parts[2])
+            new_d = f"{y:04d}-{m:02d}-{d:02d}"
+        except Exception:
+            continue
+        update_order_create_date(row["line_key"], new_d)
+        fixed += 1
+    if verbose:
+        print(f"[oversell] 修复 create_date {fixed} 条")
+    return fixed
+
+
+def refresh_outbound_maps(
+    *,
+    lookback_days: int | None = None,
+    force_full: bool = False,
+    verbose: bool = True,
+) -> int:
+    """
+    拉蓝舸出库，写入 tracking 映射。
+
+    - 首次（无游标）或 force_full=True：回看 OUTBOUND_LOOKBACK_DAYS（默认 14 天）
+    - 之后：从上次成功日期起增量拉取，并重叠 OUTBOUND_INCREMENTAL_OVERLAP_DAYS 防漏
+    - 若没有「有效待映射订单」（取消单不算），增量模式下可跳过出库拉取
+    """
+    init_db()
+    # 先把取消单移出 pending，避免误判「还有很多单要映射」
+    skipped_cancelled = mark_cancelled_orders_skip_map()
+    if verbose and skipped_cancelled:
+        print(f"[oversell] 取消单跳过映射 {skipped_cancelled} 条（无 tracking 属正常）")
+
+    end = date.today()
+    cursor_key = "langex_outbound_last_date"
+    last_date_raw = get_cursor(cursor_key, "")
+    pending_active = count_active_pending_maps()
+
+    if last_date_raw and not force_full and pending_active == 0:
+        if verbose:
+            print(
+                "[oversell] 无有效待映射订单，跳过蓝舸出库拉取 "
+                f"（游标={last_date_raw}；用 --full-outbound 可强制）"
+            )
+        apply_existing_maps(verbose=verbose)
+        return 0
+
+    if force_full or not last_date_raw:
+        days = lookback_days if lookback_days is not None else cfg.OUTBOUND_LOOKBACK_DAYS
+        start = end - timedelta(days=days)
+        mode = "全量"
+    else:
+        try:
+            last = date.fromisoformat(last_date_raw[:10])
+        except ValueError:
+            days = lookback_days if lookback_days is not None else cfg.OUTBOUND_LOOKBACK_DAYS
+            start = end - timedelta(days=days)
+            mode = "全量(游标无效)"
+        else:
+            overlap = max(0, int(cfg.OUTBOUND_INCREMENTAL_OVERLAP_DAYS))
+            start = last - timedelta(days=overlap)
+            min_start = end - timedelta(days=cfg.OUTBOUND_LOOKBACK_DAYS)
+            if start < min_start:
+                start = min_start
+            mode = "增量"
+
+    if start > end:
+        start = end
+
+    if verbose:
+        print(
+            f"[oversell] 蓝舸出库{mode}: {start.isoformat()} ~ {end.isoformat()}"
+            f"（有效待映射={pending_active}）"
+            + (
+                f"（上次游标={last_date_raw}）"
+                if last_date_raw and mode.startswith("增量")
+                else ""
+            )
+        )
+
+    entries = fetch_langex_outbound_index(
+        start.isoformat(),
+        end.isoformat(),
+        page_workers=cfg.PAGE_WORKERS,
+        verbose=verbose,
+    )
+
+    written_rows: list[dict] = []
+    for entry in entries:
+        tid = normalize_tracking_id(entry.get("tracking_id"))
+        local_sku = str(entry.get("local_sku") or "").strip()
+        if not tid or not local_sku:
+            continue
+        written_rows.append(
+            {
+                "tracking_id": tid,
+                "local_sku": local_sku,
+                "source": str(entry.get("source") or "langex"),
+                "pack_state": str(
+                    entry.get("state") or entry.get("pack_state") or ""
+                ).strip(),
+            }
+        )
+    written = bulk_upsert_tracking_maps(written_rows)
+    set_cursor(cursor_key, end.isoformat())
+
+    apply_existing_maps(verbose=verbose)
+    if verbose:
+        print(f"[oversell] 出库映射写入 {written} 条，游标更新为 {end.isoformat()}")
+    return written

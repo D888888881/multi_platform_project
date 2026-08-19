@@ -1,0 +1,1380 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import Pagination from '../../components/Pagination.vue'
+import {
+  api,
+  type LangexProductItem,
+  type PurchaseHeadwayItem,
+  type RefundRateMatrix,
+  type RefundRateMonthCol,
+  type RefundRateRow,
+} from '../../api/client'
+import { useAuth } from '../../stores/auth'
+import { formatBeijingTime } from '../../time'
+
+const { isSuperAdmin, isFinance } = useAuth()
+const allowed = computed(() => isSuperAdmin.value || isFinance.value)
+
+const tab = ref<'purchase' | 'product' | 'refund'>('purchase')
+
+const items = ref<PurchaseHeadwayItem[]>([])
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
+const q = ref('')
+const qDraft = ref('')
+const spu = ref('')
+const spuDraft = ref('')
+const projectGroup = ref('')
+const productStatus = ref('')
+const productTag = ref('')
+const filterOptions = ref<{
+  project_groups: string[]
+  product_statuses: string[]
+  product_tags: string[]
+}>({
+  project_groups: [],
+  product_statuses: [],
+  product_tags: [],
+})
+
+const loading = ref(false)
+const saving = ref(false)
+const importing = ref(false)
+const error = ref<string | null>(null)
+const msg = ref<string | null>(null)
+const sourceFile = ref('')
+const sourceExists = ref(false)
+const skuInfoFile = ref('')
+const skuInfoExists = ref(false)
+
+const editOpen = ref(false)
+const editMode = ref<'create' | 'edit'>('create')
+const formSku = ref('')
+const formPlatform = ref('')
+const formPurchase = ref<number | ''>('')
+const formHeadway = ref<number | ''>('')
+const fileInput = ref<HTMLInputElement | null>(null)
+
+const productItems = ref<LangexProductItem[]>([])
+const productPage = ref(1)
+const productPageSize = ref(20)
+const productTotal = ref(0)
+const productQ = ref('')
+const productQDraft = ref('')
+const productLoading = ref(false)
+const productSyncing = ref(false)
+const productLastSync = ref<string | null>(null)
+
+const productEditOpen = ref(false)
+const productEditMode = ref<'create' | 'edit'>('create')
+const formProductSku = ref('')
+const formProductName = ref('')
+const formWeightKg = ref<number | ''>('')
+const formLengthCm = ref<number | ''>('')
+const formWidthCm = ref<number | ''>('')
+const formHeightCm = ref<number | ''>('')
+
+const refundMatrix = ref<RefundRateMatrix | null>(null)
+const refundLoading = ref(false)
+const refundSaving = ref(false)
+const refundImporting = ref(false)
+const refundGroupDraft = ref('')
+const refundMonthYear = ref(2025)
+const refundMonthNum = ref<number | ''>('')
+const refundFileInput = ref<HTMLInputElement | null>(null)
+const cellDraft = ref<Record<string, string>>({})
+
+function refundCellKey(group: string, monthId: number) {
+  return `${group}::${monthId}`
+}
+
+function formatRefundPct(rate: number | null | undefined) {
+  if (rate == null || Number.isNaN(rate)) return '—'
+  return `${(rate * 100).toFixed(2)}%`
+}
+
+function cellDraftValue(row: RefundRateRow, month: RefundRateMonthCol) {
+  const key = refundCellKey(row.project_group, month.id)
+  if (cellDraft.value[key] !== undefined) {
+    return cellDraft.value[key]
+  }
+  const raw = row.rates[String(month.id)]
+  if (raw == null || Number.isNaN(raw)) return ''
+  return (raw * 100).toFixed(4)
+}
+
+async function loadRefundRates() {
+  if (!allowed.value) return
+  refundLoading.value = true
+  error.value = null
+  try {
+    refundMatrix.value = await api.profitRefundRates()
+    cellDraft.value = {}
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载退货率失败'
+  } finally {
+    refundLoading.value = false
+  }
+}
+
+async function saveRefundCell(row: RefundRateRow, month: RefundRateMonthCol) {
+  const key = refundCellKey(row.project_group, month.id)
+  const text = (cellDraft.value[key] ?? cellDraftValue(row, month)).trim()
+  if (!text) return
+  const pct = Number(text)
+  if (Number.isNaN(pct)) {
+    error.value = '退货率必须是数字（百分数，如 -1.36）'
+    return
+  }
+  refundSaving.value = true
+  error.value = null
+  try {
+    refundMatrix.value = await api.profitRefundRatesMutate({
+      action: 'update_cell',
+      project_group: row.project_group,
+      month_id: month.id,
+      rate: pct / 100,
+    })
+    delete cellDraft.value[key]
+    showMsg(`已更新 ${row.project_group} · ${month.label}`)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '保存失败'
+  } finally {
+    refundSaving.value = false
+  }
+}
+
+async function addRefundGroup() {
+  const name = refundGroupDraft.value.trim()
+  if (!name) {
+    error.value = '请输入项目组名称'
+    return
+  }
+  refundSaving.value = true
+  try {
+    refundMatrix.value = await api.profitRefundRatesMutate({
+      action: 'add_group',
+      project_group: name,
+    })
+    refundGroupDraft.value = ''
+    showMsg(`已添加项目组 ${name}`)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '添加失败'
+  } finally {
+    refundSaving.value = false
+  }
+}
+
+async function deleteRefundGroup(pg: string) {
+  if (!confirm(`确定删除项目组「${pg}」的全部退货率？`)) return
+  refundSaving.value = true
+  try {
+    refundMatrix.value = await api.profitRefundRatesMutate({
+      action: 'delete_group',
+      project_group: pg,
+    })
+    showMsg(`已删除 ${pg}`)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '删除失败'
+  } finally {
+    refundSaving.value = false
+  }
+}
+
+async function addRefundMonth() {
+  const y = Number(refundMonthYear.value)
+  const m = Number(refundMonthNum.value)
+  if (!y || !m || m < 1 || m > 12) {
+    error.value = '请填写有效年份与月份（1~12）'
+    return
+  }
+  refundSaving.value = true
+  try {
+    refundMatrix.value = await api.profitRefundRatesMutate({
+      action: 'add_month',
+      year: y,
+      month: m,
+      label: `${m}月退款率`,
+    })
+    refundMonthNum.value = ''
+    showMsg(`已添加 ${y} 年 ${m} 月`)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '添加月份失败'
+  } finally {
+    refundSaving.value = false
+  }
+}
+
+async function deleteRefundMonth(month: RefundRateMonthCol) {
+  if (!confirm(`确定删除「${month.label}」列及全部数据？`)) return
+  refundSaving.value = true
+  try {
+    refundMatrix.value = await api.profitRefundRatesMutate({
+      action: 'delete_month',
+      month_id: month.id,
+    })
+    showMsg(`已删除 ${month.label}`)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '删除月份失败'
+  } finally {
+    refundSaving.value = false
+  }
+}
+
+async function onRefundImportDefault() {
+  refundImporting.value = true
+  try {
+    refundMatrix.value = await api.profitRefundRatesImportDefault(refundMonthYear.value)
+    showMsg('已从默认 Excel 导入项目组退货率')
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '导入失败'
+  } finally {
+    refundImporting.value = false
+  }
+}
+
+async function onRefundImportFile(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  refundImporting.value = true
+  try {
+    refundMatrix.value = await api.profitRefundRatesImportFile(file, refundMonthYear.value)
+    showMsg(`已导入 ${file.name}`)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '导入失败'
+  } finally {
+    refundImporting.value = false
+    input.value = ''
+  }
+}
+
+function showMsg(text: string) {
+  msg.value = text
+  error.value = null
+}
+
+async function load() {
+  if (!allowed.value) return
+  loading.value = true
+  error.value = null
+  try {
+    const data = await api.profitCosts({
+      q: q.value || undefined,
+      spu: spu.value || undefined,
+      project_group: projectGroup.value || undefined,
+      product_status: productStatus.value || undefined,
+      product_tag: productTag.value || undefined,
+      page: page.value,
+      page_size: pageSize.value,
+    })
+    items.value = data.items
+    total.value = data.total
+    page.value = data.page
+    pageSize.value = data.page_size
+    sourceFile.value = data.source_file
+    sourceExists.value = data.source_file_exists
+    skuInfoFile.value = data.sku_info_file || data.source_file
+    skuInfoExists.value = data.sku_info_file_exists ?? data.source_file_exists
+    if (data.filter_options) {
+      filterOptions.value = data.filter_options
+    }
+    if (data.seed && (data.seed as { seeded?: boolean }).seeded) {
+      showMsg(
+        `已从默认 Excel 首次灌入 ${Number((data.seed as { created?: number }).created || 0)} 条`,
+      )
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+function onSearch(e: Event) {
+  e.preventDefault()
+  q.value = qDraft.value.trim()
+  spu.value = spuDraft.value.trim()
+  page.value = 1
+  void load()
+}
+
+function resetFilters() {
+  qDraft.value = ''
+  spuDraft.value = ''
+  q.value = ''
+  spu.value = ''
+  projectGroup.value = ''
+  productStatus.value = ''
+  productTag.value = ''
+  page.value = 1
+  void load()
+}
+
+function openCreate() {
+  editMode.value = 'create'
+  formSku.value = ''
+  formPlatform.value = ''
+  formPurchase.value = ''
+  formHeadway.value = ''
+  editOpen.value = true
+}
+
+function openEdit(row: PurchaseHeadwayItem) {
+  editMode.value = 'edit'
+  formSku.value = row.local_sku
+  formPlatform.value = row.platform || ''
+  formPurchase.value = row.purchase_price
+  formHeadway.value = row.headway_price
+  editOpen.value = true
+}
+
+function closeEdit() {
+  if (saving.value) return
+  editOpen.value = false
+}
+
+async function saveRow() {
+  const sku = formSku.value.trim()
+  if (!sku) {
+    error.value = '请填写 SKU'
+    return
+  }
+  if (formPurchase.value === '' || formHeadway.value === '') {
+    error.value = '请填写采购价与头程'
+    return
+  }
+  saving.value = true
+  error.value = null
+  try {
+    const result = await api.profitCostUpsert({
+      local_sku: sku,
+      platform: formPlatform.value.trim(),
+      purchase_price: Number(formPurchase.value),
+      headway_price: Number(formHeadway.value),
+      create_only: editMode.value === 'create',
+    })
+    showMsg(result.created ? `已新增 ${sku}` : `已更新 ${sku}`)
+    editOpen.value = false
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function onImportDefault() {
+  importing.value = true
+  error.value = null
+  try {
+    const r = await api.profitCostImportDefault()
+    showMsg(
+      `已从默认文件追加：新增 ${r.created}，更新 ${r.updated}，合计 ${r.total} 条`,
+    )
+    page.value = 1
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '导入失败'
+  } finally {
+    importing.value = false
+  }
+}
+
+async function onImportFile(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  importing.value = true
+  error.value = null
+  try {
+    const r = await api.profitCostImportFile(file)
+    showMsg(
+      `已追加导入 ${file.name}：新增 ${r.created}，更新 ${r.updated}，合计 ${r.total} 条`,
+    )
+    page.value = 1
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '导入失败'
+  } finally {
+    importing.value = false
+    input.value = ''
+  }
+}
+
+async function loadProducts() {
+  if (!allowed.value) return
+  productLoading.value = true
+  error.value = null
+  try {
+    const data = await api.profitProducts({
+      q: productQ.value || undefined,
+      page: productPage.value,
+      page_size: productPageSize.value,
+    })
+    productItems.value = data.items
+    productTotal.value = data.total
+    productPage.value = data.page
+    productPageSize.value = data.page_size
+    productLastSync.value = data.last_synced_at
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载产品失败'
+  } finally {
+    productLoading.value = false
+  }
+}
+
+function onProductSearch(e: Event) {
+  e.preventDefault()
+  productQ.value = productQDraft.value.trim()
+  productPage.value = 1
+}
+
+async function syncProducts() {
+  productSyncing.value = true
+  error.value = null
+  try {
+    const r = await api.profitProductSync()
+    showMsg(
+      `蓝舸同步完成：拉取 ${r.fetched} 条，新增 ${r.created}，更新 ${r.updated}，库内合计 ${r.total} 条`,
+    )
+    productPage.value = 1
+    await loadProducts()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '同步失败'
+  } finally {
+    productSyncing.value = false
+  }
+}
+
+function openProductCreate() {
+  productEditMode.value = 'create'
+  formProductSku.value = ''
+  formProductName.value = ''
+  formWeightKg.value = ''
+  formLengthCm.value = ''
+  formWidthCm.value = ''
+  formHeightCm.value = ''
+  productEditOpen.value = true
+}
+
+function openProductEdit(row: LangexProductItem) {
+  productEditMode.value = 'edit'
+  formProductSku.value = row.local_sku
+  formProductName.value = row.product_name || ''
+  formWeightKg.value = row.weight_kg
+  formLengthCm.value = row.length_cm
+  formWidthCm.value = row.width_cm
+  formHeightCm.value = row.height_cm
+  productEditOpen.value = true
+}
+
+function closeProductEdit() {
+  if (saving.value) return
+  productEditOpen.value = false
+}
+
+async function saveProductRow() {
+  const sku = formProductSku.value.trim()
+  if (!sku) {
+    error.value = '请填写 SKU'
+    return
+  }
+  if (formWeightKg.value === '') {
+    error.value = '请填写重量(kg)'
+    return
+  }
+  saving.value = true
+  error.value = null
+  try {
+    const result = await api.profitProductUpsert({
+      local_sku: sku,
+      product_name: formProductName.value.trim(),
+      weight_kg: Number(formWeightKg.value),
+      length_cm: formLengthCm.value === '' ? 0 : Number(formLengthCm.value),
+      width_cm: formWidthCm.value === '' ? 0 : Number(formWidthCm.value),
+      height_cm: formHeightCm.value === '' ? 0 : Number(formHeightCm.value),
+      create_only: productEditMode.value === 'create',
+    })
+    showMsg(result.created ? `已新增 ${sku}` : `已更新 ${sku}`)
+    productEditOpen.value = false
+    await loadProducts()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
+
+watch([page, pageSize, q, spu, projectGroup, productStatus, productTag], () => {
+  if (tab.value === 'purchase') void load()
+})
+
+watch([productPage, productPageSize, productQ], () => {
+  if (tab.value === 'product') void loadProducts()
+})
+
+watch(tab, (t) => {
+  if (t === 'purchase') void load()
+  else if (t === 'product') void loadProducts()
+  else if (t === 'refund') void loadRefundRates()
+})
+
+onMounted(() => {
+  void load()
+})
+</script>
+
+<template>
+  <div class="profit-config">
+    <header class="page-header fade-up">
+      <div>
+        <h1 class="section-title">毛利配置</h1>
+        <p class="section-desc">
+          管理毛利核算用的产品信息与成本：sku_info 产品主数据（含图片、SPU、项目组）、采购/头程单价、蓝舸 SKU 重量。仅财务与超级管理员可访问。
+        </p>
+      </div>
+    </header>
+
+    <div v-if="!allowed" class="banner-error fade-up" role="alert">
+      当前账号无权访问此模块。
+    </div>
+    <template v-else>
+      <div v-if="error" class="banner-error fade-up" role="alert">{{ error }}</div>
+      <div v-if="msg" class="banner-ok fade-up" role="status">{{ msg }}</div>
+
+      <div class="tabs fade-up" role="tablist">
+        <button
+          type="button"
+          class="tab"
+          :class="{ active: tab === 'purchase' }"
+          role="tab"
+          @click="tab = 'purchase'"
+        >
+          产品信息
+        </button>
+        <button
+          type="button"
+          class="tab"
+          :class="{ active: tab === 'product' }"
+          role="tab"
+          @click="tab = 'product'"
+        >
+          产品管理
+        </button>
+        <button
+          type="button"
+          class="tab"
+          :class="{ active: tab === 'refund' }"
+          role="tab"
+          @click="tab = 'refund'"
+        >
+          退货率
+        </button>
+      </div>
+
+      <!-- 板块一：产品信息 -->
+      <template v-if="tab === 'purchase'">
+        <section class="panel filters-panel fade-up">
+          <div class="filters">
+            <form class="search" @submit="onSearch">
+              <input
+                v-model="qDraft"
+                placeholder="SKU / 品名"
+                aria-label="搜索 SKU"
+              />
+              <input
+                v-model="spuDraft"
+                placeholder="SPU"
+                aria-label="搜索 SPU"
+              />
+              <button type="submit" class="btn btn-primary btn-sm">筛选</button>
+            </form>
+            <label class="field compact">
+              <span>项目组</span>
+              <select v-model="projectGroup" aria-label="项目组">
+                <option value="">全部</option>
+                <option v-for="v in filterOptions.project_groups" :key="v" :value="v">
+                  {{ v }}
+                </option>
+              </select>
+            </label>
+            <label class="field compact">
+              <span>产品状态</span>
+              <select v-model="productStatus" aria-label="产品状态">
+                <option value="">全部</option>
+                <option v-for="v in filterOptions.product_statuses" :key="v" :value="v">
+                  {{ v }}
+                </option>
+              </select>
+            </label>
+            <label class="field compact">
+              <span>产品标签</span>
+              <select v-model="productTag" aria-label="产品标签">
+                <option value="">全部</option>
+                <option v-for="v in filterOptions.product_tags" :key="v" :value="v">
+                  {{ v }}
+                </option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-sm" @click="resetFilters">重置</button>
+            <button type="button" class="btn btn-sm btn-primary" @click="openCreate">
+              新增
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="importing || !sourceExists"
+              @click="onImportDefault"
+            >
+              {{ importing ? '导入中…' : '从 sku_info 追加' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="importing"
+              @click="fileInput?.click()"
+            >
+              上传 Excel 追加
+            </button>
+            <input
+              ref="fileInput"
+              type="file"
+              accept=".xlsx,.xlsm,.xls"
+              class="hidden-file"
+              @change="onImportFile"
+            />
+          </div>
+        </section>
+
+        <section class="panel fade-up">
+          <div class="panel-toolbar">
+            <h2>产品明细</h2>
+            <span class="muted small">共 {{ total }} 条</span>
+          </div>
+          <p v-if="loading" class="muted">加载中…</p>
+          <div v-else class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>图片</th>
+                  <th>SKU</th>
+                  <th>中文名称</th>
+                  <th>SPU</th>
+                  <th>项目组</th>
+                  <th>产品状态</th>
+                  <th>产品标签</th>
+                  <th>上架时间</th>
+                  <th>采购￥</th>
+                  <th>头程￥</th>
+                  <th>合计￥</th>
+                  <th>更新</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="items.length === 0">
+                  <td colspan="13" class="muted">
+                    暂无数据。可点「从 sku_info 追加」或「上传 Excel 追加」。
+                  </td>
+                </tr>
+                <tr v-for="r in items" :key="r.id">
+                  <td class="thumb-cell">
+                    <img
+                      v-if="r.image_url"
+                      :src="r.image_url"
+                      :alt="r.local_sku"
+                      class="sku-thumb"
+                      loading="lazy"
+                    />
+                    <span v-else class="muted">—</span>
+                  </td>
+                  <td class="mono">{{ r.local_sku }}</td>
+                  <td>{{ r.product_name || r.spu_name || '—' }}</td>
+                  <td class="mono">{{ r.spu || '—' }}</td>
+                  <td>{{ r.project_group || '—' }}</td>
+                  <td>{{ r.product_status || '—' }}</td>
+                  <td>{{ r.product_tag || '—' }}</td>
+                  <td class="muted mono">
+                    {{ r.listed_at ? formatBeijingTime(r.listed_at).slice(0, 10) : '—' }}
+                  </td>
+                  <td>{{ r.purchase_price.toFixed(2) }}</td>
+                  <td>{{ r.headway_price.toFixed(2) }}</td>
+                  <td>{{ (r.total_cost || r.purchase_price + r.headway_price).toFixed(2) }}</td>
+                  <td class="muted mono">
+                    {{ r.updated_at ? formatBeijingTime(r.updated_at) : '—' }}
+                  </td>
+                  <td class="actions">
+                    <button type="button" class="btn btn-sm" @click="openEdit(r)">
+                      修改
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <Pagination
+            v-model:page="page"
+            v-model:page-size="pageSize"
+            :total="total"
+          />
+        </section>
+      </template>
+
+      <!-- 板块二：产品管理（蓝舸 SKU 主数据） -->
+      <template v-else-if="tab === 'product'">
+        <section class="panel filters-panel fade-up">
+          <div class="filters">
+            <form class="search" @submit="onProductSearch">
+              <input
+                v-model="productQDraft"
+                placeholder="搜索 SKU / 品名"
+                aria-label="搜索产品"
+              />
+              <button type="submit" class="btn btn-primary btn-sm">搜索</button>
+            </form>
+            <button type="button" class="btn btn-sm btn-primary" @click="openProductCreate">
+              新增
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="productSyncing"
+              @click="syncProducts"
+            >
+              {{ productSyncing ? '同步中…' : '从蓝舸同步' }}
+            </button>
+          </div>
+          <p class="muted hint">
+            重量/尺寸来自蓝舸 Open API（<span class="mono">/api/item/avail</span>），用于毛利仓操作费计算。
+            上次同步：
+            <span class="mono">{{
+              productLastSync ? formatBeijingTime(productLastSync) : '尚未同步'
+            }}</span>
+          </p>
+        </section>
+
+        <section class="panel fade-up">
+          <div class="panel-toolbar">
+            <h2>产品明细</h2>
+            <span class="muted small">共 {{ productTotal }} 条</span>
+          </div>
+          <p v-if="productLoading" class="muted">加载中…</p>
+          <div v-else class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>SKU</th>
+                  <th>品名</th>
+                  <th>重量(kg)</th>
+                  <th>长×宽×高(cm)</th>
+                  <th>来源</th>
+                  <th>同步/更新</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="productItems.length === 0">
+                  <td colspan="7" class="muted">
+                    暂无数据。请点击「从蓝舸同步」拉取 SKU 主数据。
+                  </td>
+                </tr>
+                <tr v-for="r in productItems" :key="r.id">
+                  <td class="mono">{{ r.local_sku }}</td>
+                  <td>{{ r.product_name || '—' }}</td>
+                  <td>{{ r.weight_kg > 0 ? r.weight_kg.toFixed(3) : '—' }}</td>
+                  <td class="mono muted">
+                    {{
+                      r.length_cm || r.width_cm || r.height_cm
+                        ? `${r.length_cm}×${r.width_cm}×${r.height_cm}`
+                        : '—'
+                    }}
+                  </td>
+                  <td class="muted">{{ r.source === 'manual' ? '手工' : '蓝舸' }}</td>
+                  <td class="muted mono">
+                    {{
+                      r.synced_at
+                        ? formatBeijingTime(r.synced_at)
+                        : r.updated_at
+                          ? formatBeijingTime(r.updated_at)
+                          : '—'
+                    }}
+                  </td>
+                  <td class="actions">
+                    <button type="button" class="btn btn-sm" @click="openProductEdit(r)">
+                      修改
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <Pagination
+            v-model:page="productPage"
+            v-model:page-size="productPageSize"
+            :total="productTotal"
+          />
+        </section>
+      </template>
+
+      <!-- 板块三：项目组退货率 -->
+      <template v-else-if="tab === 'refund'">
+        <section class="panel filters-panel fade-up">
+          <div class="filters">
+            <input
+              v-model="refundGroupDraft"
+              placeholder="新项目组名称"
+              class="inline-input"
+              aria-label="新项目组"
+            />
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              :disabled="refundSaving"
+              @click="addRefundGroup"
+            >
+              添加项目组
+            </button>
+            <label class="field compact">
+              <span>年份</span>
+              <input v-model.number="refundMonthYear" type="number" class="mini-input" />
+            </label>
+            <input
+              v-model.number="refundMonthNum"
+              type="number"
+              min="1"
+              max="12"
+              placeholder="月 1-12"
+              class="inline-input narrow"
+              aria-label="新月份"
+            />
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="refundSaving"
+              @click="addRefundMonth"
+            >
+              添加月份
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="refundImporting || !refundMatrix?.source_file_exists"
+              @click="onRefundImportDefault"
+            >
+              {{ refundImporting ? '导入中…' : '从 Excel 导入' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="refundImporting"
+              @click="refundFileInput?.click()"
+            >
+              上传 Excel
+            </button>
+            <input
+              ref="refundFileInput"
+              type="file"
+              accept=".xlsx,.xlsm,.xls"
+              class="hidden-file"
+              @change="onRefundImportFile"
+            />
+          </div>
+          <p class="muted hint">
+            数据源：<span class="mono">{{ refundMatrix?.source_file || '项目组退货率.xlsx' }}</span>。
+            毛利计算：本地 SKU → 产品信息「项目组」→ 取<strong>最近月份</strong>退货率；匹配不上则用默认
+            {{ formatRefundPct(refundMatrix?.default_rate ?? 0.02) }}（公式配置）。
+            关系：SKU → SPU → 项目组（见「产品信息」Tab）。
+          </p>
+        </section>
+
+        <section class="panel fade-up">
+          <div class="panel-toolbar">
+            <h2>项目组 × 月份</h2>
+            <span v-if="refundMatrix" class="muted small">
+              {{ refundMatrix.rows.length }} 个项目组 ·
+              {{ refundMatrix.months.length }} 个月份
+            </span>
+          </div>
+          <p v-if="refundLoading" class="muted">加载中…</p>
+          <div v-else-if="refundMatrix" class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th class="sticky-col">项目组</th>
+                  <th>最新月（计毛利）</th>
+                  <th
+                    v-for="m in refundMatrix.months"
+                    :key="m.id"
+                    :class="{ 'col-latest': m.is_latest }"
+                  >
+                    <span>{{ m.label }}</span>
+                    <button
+                      type="button"
+                      class="btn-link danger"
+                      title="删除此月份列"
+                      @click="deleteRefundMonth(m)"
+                    >
+                      ×
+                    </button>
+                  </th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="refundMatrix.rows.length === 0">
+                  <td :colspan="refundMatrix.months.length + 3" class="muted">
+                    暂无数据，请从 Excel 导入或添加项目组。
+                  </td>
+                </tr>
+                <tr v-for="row in refundMatrix.rows" :key="row.project_group">
+                  <td class="sticky-col group-name">{{ row.project_group }}</td>
+                  <td class="mono latest-val">
+                    {{ formatRefundPct(row.latest_rate) }}
+                  </td>
+                  <td
+                    v-for="m in refundMatrix.months"
+                    :key="`${row.project_group}-${m.id}`"
+                    :class="{ 'col-latest': m.is_latest }"
+                  >
+                    <input
+                      class="rate-input"
+                      :value="cellDraftValue(row, m)"
+                      :disabled="refundSaving"
+                      @input="
+                        cellDraft[refundCellKey(row.project_group, m.id)] =
+                          ($event.target as HTMLInputElement).value
+                      "
+                      @change="saveRefundCell(row, m)"
+                    />
+                  </td>
+                  <td class="actions">
+                    <button
+                      type="button"
+                      class="btn btn-sm danger-text"
+                      :disabled="refundSaving"
+                      @click="deleteRefundGroup(row.project_group)"
+                    >
+                      删除
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </template>
+    </template>
+
+    <!-- 增改弹窗 -->
+    <div
+      v-if="editOpen"
+      class="modal-mask"
+      role="dialog"
+      aria-modal="true"
+      @click.self="closeEdit"
+    >
+      <div class="modal-card">
+        <header class="modal-head">
+          <h2>{{ editMode === 'create' ? '新增 SKU 成本' : '修改 SKU 成本' }}</h2>
+          <button type="button" class="btn btn-sm" :disabled="saving" @click="closeEdit">
+            关闭
+          </button>
+        </header>
+        <div class="modal-body">
+          <label>
+            SKU
+            <input
+              v-model="formSku"
+              type="text"
+              :disabled="editMode === 'edit' || saving"
+              placeholder="本地 / 仓库 SKU"
+            />
+          </label>
+          <label>
+            平台
+            <input
+              v-model="formPlatform"
+              type="text"
+              :disabled="saving"
+              placeholder="可选"
+            />
+          </label>
+          <label>
+            采购单价￥
+            <input
+              v-model.number="formPurchase"
+              type="number"
+              step="any"
+              :disabled="saving"
+            />
+          </label>
+          <label>
+            头程单价￥
+            <input
+              v-model.number="formHeadway"
+              type="number"
+              step="any"
+              :disabled="saving"
+            />
+          </label>
+        </div>
+        <footer class="modal-foot">
+          <button type="button" class="btn btn-sm" :disabled="saving" @click="closeEdit">
+            取消
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="saving"
+            @click="saveRow"
+          >
+            {{ saving ? '保存中…' : '保存' }}
+          </button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- 产品增改弹窗 -->
+    <div
+      v-if="productEditOpen"
+      class="modal-mask"
+      role="dialog"
+      aria-modal="true"
+      @click.self="closeProductEdit"
+    >
+      <div class="modal-card">
+        <header class="modal-head">
+          <h2>{{ productEditMode === 'create' ? '新增产品' : '修改产品' }}</h2>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="saving"
+            @click="closeProductEdit"
+          >
+            关闭
+          </button>
+        </header>
+        <div class="modal-body">
+          <label>
+            SKU
+            <input
+              v-model="formProductSku"
+              type="text"
+              :disabled="productEditMode === 'edit' || saving"
+              placeholder="蓝舸本地 SKU"
+            />
+          </label>
+          <label>
+            品名
+            <input v-model="formProductName" type="text" :disabled="saving" placeholder="可选" />
+          </label>
+          <label>
+            重量(kg)
+            <input
+              v-model.number="formWeightKg"
+              type="number"
+              step="any"
+              min="0"
+              :disabled="saving"
+            />
+          </label>
+          <label>
+            长(cm)
+            <input
+              v-model.number="formLengthCm"
+              type="number"
+              step="any"
+              min="0"
+              :disabled="saving"
+            />
+          </label>
+          <label>
+            宽(cm)
+            <input
+              v-model.number="formWidthCm"
+              type="number"
+              step="any"
+              min="0"
+              :disabled="saving"
+            />
+          </label>
+          <label>
+            高(cm)
+            <input
+              v-model.number="formHeightCm"
+              type="number"
+              step="any"
+              min="0"
+              :disabled="saving"
+            />
+          </label>
+        </div>
+        <footer class="modal-foot">
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="saving"
+            @click="closeProductEdit"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="saving"
+            @click="saveProductRow"
+          >
+            {{ saving ? '保存中…' : '保存' }}
+          </button>
+        </footer>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.page-header {
+  margin-bottom: 8px;
+}
+.section-title {
+  margin: 0 0 6px;
+  font-size: 22px;
+  font-weight: 600;
+}
+.section-desc {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-secondary);
+  max-width: 48em;
+}
+.banner-error {
+  background: rgba(255, 59, 48, 0.08);
+  color: #d70015;
+  padding: 14px 18px;
+  border-radius: 12px;
+  margin: 16px 0;
+  font-size: 14px;
+}
+.banner-ok {
+  background: rgba(52, 199, 89, 0.12);
+  color: #1b7a3d;
+  padding: 14px 18px;
+  border-radius: 12px;
+  margin: 16px 0;
+  font-size: 14px;
+}
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin: 16px 0 8px;
+}
+.tab {
+  border: 1px solid var(--border, #e5e5ea);
+  background: #fff;
+  border-radius: 980px;
+  padding: 8px 16px;
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--text-secondary, #666);
+}
+.tab.active {
+  background: #1d1d1f;
+  border-color: #1d1d1f;
+  color: #f5f5f7;
+  font-weight: 550;
+}
+.filters-panel {
+  margin: 12px 0;
+  padding: 16px 18px;
+}
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.search {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.search input {
+  min-width: 200px;
+  padding: 7px 10px;
+  border: 1px solid var(--border, #e5e5ea);
+  border-radius: 8px;
+}
+.hint {
+  margin: 12px 0 0;
+  font-size: 12px;
+}
+.panel-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.panel-toolbar h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.small {
+  font-size: 12px;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.actions {
+  white-space: nowrap;
+}
+.hidden-file {
+  display: none;
+}
+.field.compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary, #666);
+}
+.field.compact select {
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #e5e5ea);
+  border-radius: 8px;
+  max-width: 140px;
+}
+.thumb-cell {
+  width: 52px;
+}
+.sku-thumb {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border, #e5e5ea);
+  background: #fafafa;
+}
+.inline-input {
+  border: 1px solid var(--border, #e5e5ea);
+  border-radius: 8px;
+  padding: 6px 10px;
+  min-height: 32px;
+  min-width: 140px;
+}
+.inline-input.narrow {
+  min-width: 72px;
+  width: 72px;
+}
+.mini-input {
+  width: 72px;
+  padding: 4px 8px;
+  border: 1px solid var(--border, #e5e5ea);
+  border-radius: 8px;
+}
+.rate-input {
+  width: 72px;
+  padding: 4px 6px;
+  border: 1px solid var(--border, #e5e5ea);
+  border-radius: 6px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.col-latest {
+  background: rgba(0, 113, 227, 0.06);
+}
+.latest-val {
+  font-weight: 650;
+  color: #0071e3;
+}
+.sticky-col {
+  position: sticky;
+  left: 0;
+  background: #fff;
+  z-index: 1;
+}
+.group-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.btn-link {
+  border: none;
+  background: none;
+  cursor: pointer;
+  margin-left: 4px;
+  color: var(--text-secondary, #666);
+  font-size: 14px;
+  line-height: 1;
+}
+.btn-link.danger:hover {
+  color: #d70015;
+}
+.danger-text {
+  color: #d70015;
+}
+.empty-panel {
+  padding: 28px 22px;
+  margin-top: 12px;
+}
+.empty-panel h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+}
+.modal-card {
+  width: min(440px, 100%);
+  background: var(--bg-elevated, #fff);
+  border-radius: 14px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+}
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border, #e5e5ea);
+}
+.modal-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.modal-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.modal-body label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary, #666);
+}
+.modal-body input {
+  padding: 8px 10px;
+  border: 1px solid var(--border, #e5e5ea);
+  border-radius: 8px;
+  font-size: 14px;
+}
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border, #e5e5ea);
+}
+</style>

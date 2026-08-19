@@ -1,0 +1,42 @@
+.tiktok-home .feature-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+
+.feature-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 28px 4px;
+  border-bottom: 1px solid var(--border);
+  transition: opacity 0.2s var(--ease);
+}
+
+a.feature-row:hover {
+  opacity: 0.85;
+}
+
+.feature-row h2 {
+  font-size: 22px;
+  margin-bottom: 6px;
+}
+
+.feature-row p {
+  margin: 0;
+  font-size: 15px;
+  max-width: 36em;
+}
+
+.feature-go {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.feature-list .is-soon .feature-row {
+  opacity: 0.55;
+}

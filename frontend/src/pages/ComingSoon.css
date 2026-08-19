@@ -1,0 +1,9 @@
+.coming-soon {
+  display: flex;
+  align-items: center;
+  min-height: calc(100vh - 52px);
+}
+
+.coming-inner {
+  max-width: 28em;
+}

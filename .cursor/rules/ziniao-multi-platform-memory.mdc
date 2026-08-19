@@ -1,0 +1,115 @@
+---
+description: 从 ziniao_multi_platform 迁移的项目记忆（TikTok/蓝舸/防超卖）
+alwaysApply: true
+---
+
+# 来自 ziniao_multi_platform 的上下文记忆
+
+本规则从 `E:\py_projiect\auto_amazon_projiect\ziniao_multi_platform` 的对话与实现中提炼，供 `multi_platform_project` 继续开发时使用。
+
+完整对话记录见：`.cursor/imported-memory/agent-transcripts/`
+
+## 项目定位
+
+- TikTok MX 卖家运营自动化：订单、利润、出库匹配、防超卖
+- 原仓库路径：`ziniao_multi_platform`，核心代码多在 `tiktok/order/`
+
+## 已完成能力
+
+### 1. TikTok Open API（替代 Cookie 拉单）
+
+- 配置：`tiktok/order/tiktok_open_api_config.py`（app_key / secret / token）
+- 客户端：`tiktok_open_api_client.py`（HMAC 签名、token 刷新、shop_cipher）
+- 订单：`tk_open_api_orders.py`；`page_size`/`page_token` 放 **query**，时间筛选放 **body**
+- 店铺示例：CACTUS MALL（MX），私人应用仅能授权自有店
+- 联盟佣金：Finance `statement_transactions` 字段，勿用已失效的 affiliate search
+
+### 2. 蓝舸 Open API（真库存 + 出库）
+
+- 文档：https://open.langex.ltd/
+- 实现：`tiktok/order/langex_open_api.py`
+- 登录：`POST /api/login`（openKey + openSecret）→ `X-Token`
+- 密钥文件：`tiktok/order/file/密钥.txt`（勿提交明文到 git）
+- 出库：`POST /api/pack/query/sku`，筛选 `sendDates: [start, end]`
+- 库存：`POST /api/stock/sku/avail`，真库存字段 **`avail`**
+- `langex_outbound.py` 已转发到 Open API；`outbound_tracking` 可继续调用
+
+### 3. 防超卖（oversell）— 已实现第一版
+
+路径：`tiktok/order/oversell/`
+
+**原则**
+
+- 真库存只认蓝舸 `avail`，不用 TikTok 虚拟库存做决策
+- TikTok 卖家 SKU → Tracking → 蓝舸出库 → `local_sku` → `avail`
+- 轮询约 5～10 分钟；默认 `DRY_RUN=True`（不改线上虚拟库存）
+
+**加权日销**
+
+```
+**加权日销（SKU 标签 / 可卖天数）**
+
+```
+V = 0.5 * (近3天/3) + 0.3 * (近7天/7) + 0.2 * (近14天/14)
+days_left = avail / V   # 按「天」，不是周
+```
+
+**链接分配日销（仅跨店 Top3）**：`0.7*(近3天/3) + 0.3*(近7天/7)`，按比例分 `avail`。
+
+**畅销动作阈值**：≤7 预警；≤5 强告警 Top3 分配+其余调零；≤3 紧急同上。
+
+**周转天数阶梯（原周数×7）**
+
+- 健康 ≤ **98** 天（14 周）
+- 偏长 ≤ **182** 天（26 周）
+- 过长 ≤ **364** 天（52 周）
+- 积压 > 364 或 V=0
+
+**销量标签交叉（摘要）**
+
+- 畅销：V≥20 且 days_left≤98
+- 正常 / 滞销 / 清尾：按 V 档 × 天数档矩阵（见 `oversell/metrics.py`）
+
+**生命周期**
+
+- 新品：首次动销起 **≤90 天（3 个月）**
+- 中品：90～180 天；老品：>180 天
+
+**动作（DRY_RUN）**
+
+- 畅销：可卖天数≤3 建议保留销量 Top3，其余虚拟库存调零；≤1 天 Top1
+- 正常：≤5～7 天推送，等人确认保留几条
+- 滞销/清尾：积压/清仓建议为主，少自动超卖关链
+
+**运行**
+
+```bash
+cd tiktok/order
+python -m oversell.runner once
+python -m oversell.runner metrics
+python -m oversell.runner loop
+```
+
+数据：`oversell/data/oversell.db`、`sku_metrics.csv`
+
+### 4. 尚未做完
+
+- TikTok Product/Inventory API：真正调虚拟库存为 0
+- 企微/钉钉 Webhook、人工确认执行页
+- 多店铺 Open API token 体系
+- 节奏定价（按库存/可卖天数调价）— 仅设计过
+
+## 关键约定
+
+- 出库匹配以 Tracking ID 为准；无 tracking 可先挂起或用 seller_sku 历史映射预占
+- 蓝舸门户 Cookie 方案已废弃，统一 Open API
+- 密钥、Cookie、token 不要写进规则正文或提交仓库
+
+## 若在本仓库继续开发
+
+优先确认代码是：
+
+1. 直接引用/子模块挂载 `ziniao_multi_platform`，还是  
+2. 把 `tiktok/order`（含 oversell）拷贝进本仓库  
+
+再在现有 Django/`myapp` 结构上接定时任务与告警。

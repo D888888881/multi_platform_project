@@ -1,0 +1,23 @@
+{
+  "include": [
+    "portal_api",
+    "oversell_app",
+    "accounts",
+    "multi_platform_project",
+    "script/tiktok"
+  ],
+  "exclude": [
+    ".venv",
+    "**/node_modules",
+    "frontend/dist",
+    "**/__pycache__"
+  ],
+  "extraPaths": [
+    "script/tiktok",
+    "."
+  ],
+  "reportMissingImports": "warning",
+  "pythonVersion": "3.12",
+  "venvPath": ".",
+  "venv": ".venv"
+}

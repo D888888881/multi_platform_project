@@ -1,0 +1,1903 @@
+export type ApiOk<T> = { ok: true; data: T }
+export type ApiFail = { ok: false; error: string; data?: unknown }
+export type ApiResult<T> = ApiOk<T> | ApiFail
+
+export class ApiRequestError extends Error {
+  status: number
+  data?: unknown
+  constructor(message: string, status: number, data?: unknown) {
+    super(message)
+    this.name = 'ApiRequestError'
+    this.status = status
+    this.data = data
+  }
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'include',
+    headers: {
+      Accept: 'application/json',
+      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      ...options.headers,
+    },
+    ...options,
+  })
+  let body: ApiResult<T>
+  try {
+    body = (await res.json()) as ApiResult<T>
+  } catch {
+    throw new ApiRequestError(`请求失败（HTTP ${res.status}）`, res.status)
+  }
+  if (!res.ok || !body.ok) {
+    const msg = !body.ok ? body.error : `HTTP ${res.status}`
+    const data = !body.ok ? body.data : undefined
+    throw new ApiRequestError(msg, res.status, data)
+  }
+  return body.data
+}
+
+export type AuthUser = {
+  id: number
+  username: string
+  email: string
+  display_name: string
+  role: string
+  role_label?: string
+  operator_type: string
+  operator_type_label: string
+  status: string
+  is_super_admin: boolean
+  is_finance?: boolean
+  can_view_all_shops?: boolean
+  shop_id: string | null
+  shop_ids: string[]
+  feishu_notify_name?: string
+  feishu_receive_ids?: string
+  feishu_receive_id_type?: string
+}
+
+export type ShopManageRow = {
+  shop_id: string
+  name: string
+  platform: string
+  enabled: boolean
+  bind_status: string
+  operator: {
+    user_id: number
+    username: string
+    display_name: string
+  } | null
+  pending: {
+    id: number
+    action: string
+    user_id: number
+    username: string
+    created_at: string | null
+  } | null
+  team?: string
+  team_label?: string
+  shop_commission_rate?: number
+  effective_shop_commission_rate?: number
+  commission_exempt?: boolean
+  need_account_fee?: boolean
+  account_fee_cny?: number
+  registered_at?: string | null
+  can_edit_finance_fields?: boolean
+}
+
+export type HomeShopStatRow = {
+  shop_id: string
+  shop_name: string
+  operator: string
+  operator_user_id?: number | null
+  today_orders: number
+  today_sales: number
+  today_profit: number
+  profit_ready?: boolean
+  sales_source?: 'profit' | 'order_estimate' | 'none'
+  d7_orders: number
+  d7_sales: number
+  d7_profit: number
+}
+
+export type HomeOperatorOption = {
+  user_id: number
+  display_name: string
+  username: string
+}
+
+export type HomeDailyTrendPoint = {
+  date: string
+  sales: number
+  profit: number
+  orders: number
+}
+
+export type HomeProfitDetailRow = {
+  shop_id: string
+  shop_name: string
+  order_id?: string
+  seller_sku?: string
+  local_sku?: string
+  status?: string
+  create_date?: string
+  sales: number
+  gross_profit: number
+  tracking_id?: string
+  orders?: number
+  profit_orders?: number
+  profit_ready?: boolean
+}
+
+export type HomeProfitShopRow = {
+  shop_id: string
+  shop_name: string
+  orders: number
+  sales: number
+  gross_profit: number
+}
+
+export type LeaderboardRow = {
+  rank: number
+  user_id: number
+  username: string
+  display_name: string
+  operator_type: string
+  operator_type_label: string
+  shop_id: string
+  shop_name: string
+  shop_count?: number
+  today_sales: number
+  today_profit: number
+  today_orders: number
+  avg_order_sales: number
+  profit_rate: number
+  profit_ready?: boolean
+}
+
+export type LeaderboardOperatorOption = {
+  user_id: number
+  display_name: string
+  username: string
+}
+
+export type OversellSummary = {
+  sku_total: number
+  stock_sku_total: number
+  stock_langex_total?: number
+  stock_synced_at?: string | null
+  low_stock_count: number
+  low_stock_threshold: number
+  by_sales_tag: Record<string, number>
+  clearance_count: number
+  stockout_count?: number
+  pending_map_count: number
+  unpaid_pending_count: number
+  unpaid_reserved_count: number
+}
+
+export type ComboBundleInfo = {
+  members: string[]
+  member_avails: Record<string, number>
+  bundle_avail: number
+  bottleneck: string
+  seller_examples?: string[]
+}
+
+export type SkuMetric = {
+  local_sku: string
+  canonical_sku?: string
+  community_members?: string[]
+  avail: number | null
+  community_avail?: number | null
+  combo_bundles?: ComboBundleInfo[]
+  sold_3d: number | null
+  sold_7d: number | null
+  sold_14d: number | null
+  v: number | null
+  days_left: number | null
+  sales_tag: string
+  life_tag: string
+  v_band: string
+  days_band: string
+  first_sale_date: string | null
+  is_clearance: boolean
+  clearance_set_at: string | null
+  is_stockout?: boolean
+  stockout_set_at?: string | null
+  stockout_adjusted?: boolean
+  stockout_adjusted_at?: string | null
+  updated_at: string | null
+}
+
+export type StockoutEpisodeRow = {
+  id: number
+  local_sku: string
+  canonical_sku: string
+  community_members: string[]
+  opened_at: string | null
+  opened_by_user_id: number | null
+  opened_by_username: string
+  opened_by_display_name: string
+  canceled_at: string | null
+  cancel_source: string
+  cancel_source_label: string
+  canceled_by_user_id: number | null
+  canceled_by_username: string
+  canceled_by_display_name: string
+  cancel_note: string
+  is_open: boolean
+  status: string
+  status_label: string
+}
+
+export type InventoryAdjustLogRow = {
+  id: number
+  shop_id: string
+  shop_name: string
+  local_sku: string
+  seller_sku: string
+  product_id: string
+  sku_id: string
+  qty_before: number | null
+  qty_after: number
+  dry_run: boolean
+  ok: boolean
+  skipped: boolean
+  error: string
+  trigger: string
+  action_code: string
+  computed_at: string | null
+}
+
+export type ActionItem = {
+  id: number
+  local_sku: string
+  sales_tag: string
+  level: string
+  action: string
+  detail: string
+  dry_run: boolean
+  created_at: string | null
+}
+
+export type OversellJobStatus = {
+  label: string
+  hint: string
+  loop_alive: boolean
+  controller_running?: boolean
+  scheduler?: string
+  celery_hint?: string
+  loop_mode: string | null
+  poll_interval_minutes: number
+  last_start: string | null
+  last_end: string | null
+  last_status: string | null
+  last_error: string | null
+  last_duration_sec: string | null
+  stale_seconds: number | null
+}
+
+export type OversellStatus = {
+  dry_run: boolean
+  dry_run_note: string
+  cursors: Record<string, string>
+  job?: OversellJobStatus
+}
+
+export type ShopItem = {
+  shop_id: string
+  platform: string
+  name: string
+  timezone_offset_hours: number
+}
+
+export type ProfitSummary = {
+  shop_id: string
+  start: string | null
+  end: string | null
+  order_count: number
+  active_order_count: number
+  cancelled_count: number
+  counted_order_count?: number
+  profit_sum: number
+  avg_profit: number
+  sales_sum: number
+}
+
+export type ProfitOrderRow = {
+  order_id: string
+  shop_id?: string
+  seller_sku: string
+  local_sku: string
+  qty: number
+  status: string
+  langex_pack_state?: string
+  create_time: string
+  create_date: string
+  tracking_id: string
+  product_name?: string
+  warehouse?: string
+  origin_sale_price_mxn?: number
+  seller_discount_mxn?: number
+  net_sales_mxn: number
+  sales: number
+  refund?: number
+  platform_commission: number
+  influencer_commission: number
+  influencer_ad_commission?: number
+  last_mile_fee?: number
+  last_mile_extra_fee?: number
+  iva_tax?: number
+  isr_tax?: number
+  platform_net_receipt?: number
+  ad_fee?: number
+  warehouse_op_fee: number
+  warehouse_storage_fee?: number
+  purchase_cost_total: number
+  headway_cost_total: number
+  gross_profit: number
+  computed_at: string | null
+  calc_version: string
+}
+
+export type ProfitComputeRun = {
+  id: number
+  shop_id: string
+  shop_name: string
+  start_date: string
+  end_date: string
+  order_count: number
+  active_order_count: number
+  cancelled_count: number
+  profit_sum: number
+  sales_sum: number
+  avg_profit: number
+  source: string
+  calc_version: string
+  computed_at: string | null
+  updated_at: string | null
+}
+
+export type ProfitJob = {
+  id: number
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | string
+  start_date: string
+  end_date: string
+  shop_ids: string[]
+  total_shops: number
+  done_shops: number
+  failed_shops: number
+  progress_pct: number
+  current_shop_id: string
+  message: string
+  error: string
+  shop_results?: Array<{
+    shop_id: string
+    ok: boolean
+    written: number
+    profit_sum: number
+    sales_sum: number
+    error: string
+  }>
+  cancel_requested: boolean
+  created_by: string
+  created_by_user_id: number | null
+  celery_task_id: string
+  started_at: string | null
+  finished_at: string | null
+  created_at: string | null
+  updated_at: string | null
+  is_active: boolean
+}
+
+export type StockSyncJob = {
+  id: number
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | string
+  phase: string
+  progress_pct: number
+  total_units: number
+  done_units: number
+  force: boolean
+  skip_replenish: boolean
+  recompute: boolean
+  trigger: string
+  message: string
+  error: string
+  result?: {
+    upserted?: number
+    pruned?: number
+    changed?: number
+    metrics_rows?: number
+    replenish_skipped?: boolean
+    replenish_increases?: number
+    replenish_skus?: number
+    stock_synced_at?: string | null
+    [key: string]: unknown
+  }
+  cancel_requested: boolean
+  created_by: string
+  created_by_user_id: number | null
+  celery_task_id: string
+  started_at: string | null
+  finished_at: string | null
+  created_at: string | null
+  updated_at: string | null
+  is_active: boolean
+}
+
+export type SkuLinkItem = {
+  shop_id: string
+  product_id: string
+  sku_id: string
+  seller_sku: string
+  v: number
+  sold_3d: number
+  sold_7d: number
+  sold_qty: number
+  incomplete?: boolean
+  /** order | map | catalog */
+  link_source?: string
+  /** 订单 | 映射 | 商品同步 */
+  link_source_label?: string
+  is_combo_seller?: boolean
+  combo_local_parts?: string[]
+  combo_blocked?: boolean
+  combo_bundle_avail?: number
+  combo_bottleneck?: string
+  combo_member_avails?: Record<string, number>
+  inventory?: number | null
+  inventory_error?: string | null
+  product_status?: string | null
+  inventory_fetched_at?: string | null
+}
+
+export type SkuLinkGroup = {
+  local_sku: string
+  avail: number
+  community_avail?: number
+  self_avail?: number
+  community_members?: string[]
+  combo_bundles?: ComboBundleInfo[]
+  v: number | null
+  days_left: number | null
+  sales_tag: string
+  life_tag: string
+  is_clearance: boolean
+  listing_count: number
+  inventory_cached?: boolean
+  inventory_fetched_at?: string | null
+  links: SkuLinkItem[]
+  links_loaded?: boolean
+  match_sources?: string[]
+}
+
+export type SkuLinkUnmapped = {
+  shop_id: string
+  product_id: string
+  sku_id: string
+  seller_sku: string
+  product_status: string
+  is_active: boolean
+}
+
+export type SkuLinkProductLookup = {
+  product_id: string
+  items: SkuLinkGroup[]
+  unmapped: SkuLinkUnmapped[]
+  total: number
+  can_edit?: boolean
+}
+
+export type BulkZeroLinksJob = {
+  id: number
+  status: string
+  phase: string
+  progress_pct: number
+  total_units: number
+  done_units: number
+  mode: string
+  local_sku: string
+  limit_skus: number
+  dry_run: boolean
+  message: string
+  error: string
+  result?: Record<string, unknown>
+  cancel_requested: boolean
+  started_at: string | null
+  finished_at: string | null
+}
+
+export type OversellRuleField = {
+  key: string
+  group: string
+  group_label: string
+  label: string
+  hint: string
+  type: 'bool' | 'number' | 'int' | 'string' | string
+  min?: number
+  max?: number
+  secret?: boolean
+}
+
+export type OversellRuleConfig = {
+  values: Record<string, number | boolean | string>
+  fields: OversellRuleField[]
+  groups: Array<{ id: string; label: string }>
+  logic_summary: string
+  note: string
+  updated_by: string
+  updated_at: string | null
+  feishu_directory?: {
+    user_count: number
+    synced_at: string | null
+    fresh: boolean
+    last_error: string
+    sync_hours?: number
+    scope_dept_count?: number
+  }
+  product_catalog?: {
+    configured_full_schedule?: string
+    configured_timezone?: string
+    listing_count?: number
+    matched_count?: number
+    full?: {
+      enabled?: boolean
+      last_run_at?: string | null
+      live_schedule?: string | null
+    }
+    incremental?: {
+      enabled?: boolean
+      last_run_at?: string | null
+    }
+    sync_state?: {
+      last_mode?: string
+      last_ok?: boolean
+      last_full_at?: string | null
+      last_incremental_at?: string | null
+      last_error?: string
+    }
+  }
+}
+
+export type SkuAliasMemberItem = {
+  local_sku: string
+  role: 'multi' | 'tk' | 'supplier' | 'extra' | string
+}
+
+export type SkuAliasGroupItem = {
+  id: number
+  canonical_sku: string
+  multi_sku: string
+  tk_sku: string
+  supplier_sku: string
+  multi_skus?: string[]
+  tk_skus?: string[]
+  supplier_skus?: string[]
+  extra_skus?: string[]
+  member_count?: number
+  members: SkuAliasMemberItem[]
+  note: string
+  updated_by: string
+  updated_at: string
+}
+
+export type SkuNamingRuleItem = {
+  id: number
+  sort_order: number
+  category: string
+  title: string
+  rule_text: string
+  example_text: string
+  note: string
+  updated_by: string
+  updated_at: string
+}
+
+export type ProfitFormulaField = {
+  key: string
+  label: string
+  hint: string
+  percent: boolean
+}
+
+export type ProfitFormulaConfig = {
+  rates: Record<string, number>
+  version_label: string
+  fields: ProfitFormulaField[]
+  formula_text: string
+  note: string
+  updated_by: string
+  updated_at: string | null
+  exchange_rate_updated_at?: string | null
+  exchange_rate_source?: string
+  refresh?: {
+    exchange_rate: number
+    previous_rate: number
+    source: string
+    exchange_rate_updated_at?: string
+  }
+}
+
+export type PurchaseHeadwayItem = {
+  id: number
+  local_sku: string
+  platform: string
+  purchase_price: number
+  headway_price: number
+  total_cost: number
+  product_name: string
+  image_key: string
+  image_url: string
+  size_cm: string
+  volume_m3: number
+  weight_kg: number
+  warehouse_op_fee_mxn: number
+  listed_at: string | null
+  spu: string
+  spu_name: string
+  project_group: string
+  product_status: string
+  product_tag: string
+  updated_by: string
+  updated_at: string | null
+  created_at: string | null
+}
+
+export type RefundRateMonthCol = {
+  id: number
+  year: number
+  month: number
+  label: string
+  is_latest: boolean
+}
+
+export type RefundRateRow = {
+  project_group: string
+  rates: Record<string, number>
+  latest_rate: number | null
+}
+
+export type RefundRateMatrix = {
+  months: RefundRateMonthCol[]
+  latest_month_id: number | null
+  default_rate: number
+  rows: RefundRateRow[]
+  source_file: string
+  source_file_exists: boolean
+  import?: Record<string, unknown>
+}
+
+export type LangexProductItem = {
+  id: number
+  local_sku: string
+  product_name: string
+  weight_kg: number
+  length_cm: number
+  width_cm: number
+  height_cm: number
+  langex_item_id: string
+  source: string
+  updated_by: string
+  synced_at: string | null
+  updated_at: string | null
+  created_at: string | null
+}
+
+export type ProfitRecomputeResult = {
+  total: number
+  cancelled: number
+  written: number
+  profit_sum: number
+  sales_sum?: number
+  source?: string
+  start_date: string
+  end_date: string
+  shop_id: string
+}
+
+export type PortalMessageItem = {
+  id: number
+  shop_id: string
+  msg_type: 'notify' | 'command' | string
+  category: string
+  level: string
+  title: string
+  body: string
+  local_sku: string
+  action_code: string
+  payload: Record<string, unknown>
+  status: string
+  action_log_id: number | null
+  created_at: string | null
+  updated_at: string | null
+  executed_at: string | null
+}
+
+export type InventoryAdjustJob = {
+  id: number
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | string
+  phase: string
+  progress_pct: number
+  total_units: number
+  done_units: number
+  message_id: number
+  local_sku: string
+  keep_top_n: number | null
+  avail: number | null
+  dry_run: boolean
+  auto: boolean
+  trigger: string
+  message: string
+  error: string
+  result?: Record<string, unknown>
+  cancel_requested: boolean
+  celery_task_id: string
+  created_by: string
+  started_at: string | null
+  finished_at: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+import { mexicoDefaultDateRange } from '../time'
+
+function defaultDateRange(days = 14): { start: string; end: string } {
+  return mexicoDefaultDateRange(days)
+}
+
+export { defaultDateRange }
+
+export const api = {
+  health: () => request<{ service: string; status: string }>('/api/health/'),
+  shops: (platform = 'tiktok') =>
+    request<{ items: ShopItem[]; count: number }>(
+      `/api/tiktok/shops/?platform=${encodeURIComponent(platform)}`,
+    ),
+  summary: () => request<OversellSummary>('/api/tiktok/oversell/summary/'),
+  metrics: (params: {
+    sales_tag?: string
+    is_clearance?: boolean
+    is_stockout?: boolean
+    q?: string
+    page?: number
+    page_size?: number
+    limit?: number
+    sort?: string
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.sales_tag) sp.set('sales_tag', params.sales_tag)
+    if (params.is_clearance === true) sp.set('is_clearance', '1')
+    if (params.is_clearance === false) sp.set('is_clearance', '0')
+    if (params.is_stockout === true) sp.set('is_stockout', '1')
+    if (params.is_stockout === false) sp.set('is_stockout', '0')
+    if (params.q) sp.set('q', params.q)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    else if (params.limit) sp.set('limit', String(params.limit))
+    if (params.sort) sp.set('sort', params.sort)
+    const qs = sp.toString()
+    return request<{
+      items: SkuMetric[]
+      count: number
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      limit: number
+    }>(`/api/tiktok/oversell/metrics/${qs ? `?${qs}` : ''}`)
+  },
+  setClearance: (local_sku: string, is_clearance: boolean) =>
+    request<{
+      local_sku: string
+      sales_tag: string
+      is_clearance: boolean
+      clearance_set_at: string | null
+    }>('/api/tiktok/oversell/metrics/clearance/', {
+      method: 'POST',
+      body: JSON.stringify({ local_sku, is_clearance }),
+    }),
+  setStockout: (local_sku: string, is_stockout: boolean) =>
+    request<{
+      local_sku: string
+      is_stockout: boolean
+      stockout_adjusted: boolean
+      stockout_set_at: string | null
+      stockout_adjusted_at: string | null
+      community_members?: string[]
+      updated_count?: number
+    }>('/api/tiktok/oversell/metrics/stockout/', {
+      method: 'POST',
+      body: JSON.stringify({ local_sku, is_stockout }),
+    }),
+  stockoutLogs: (params: {
+    page?: number
+    page_size?: number
+    opened_by?: number | string
+    q?: string
+    status?: string
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    if (params.opened_by !== undefined && params.opened_by !== '') {
+      sp.set('opened_by', String(params.opened_by))
+    }
+    if (params.q) sp.set('q', params.q)
+    if (params.status) sp.set('status', params.status)
+    const qs = sp.toString()
+    return request<{
+      items: StockoutEpisodeRow[]
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      is_admin: boolean
+      status?: string
+      operators: Array<{
+        user_id: number
+        username: string
+        display_name: string
+      }>
+    }>(`/api/tiktok/oversell/stockout/logs/${qs ? `?${qs}` : ''}`)
+  },
+  adjustmentLogs: (params: {
+    page?: number
+    page_size?: number
+    shop_id?: string
+    local_sku?: string
+    seller_sku?: string
+    product_id?: string
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    if (params.shop_id) sp.set('shop_id', params.shop_id)
+    if (params.local_sku) sp.set('local_sku', params.local_sku)
+    if (params.seller_sku) sp.set('seller_sku', params.seller_sku)
+    if (params.product_id) sp.set('product_id', params.product_id)
+    const qs = sp.toString()
+    return request<{
+      items: InventoryAdjustLogRow[]
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      shops: Array<{ shop_id: string; shop_name: string }>
+    }>(`/api/tiktok/oversell/adjustment/logs/${qs ? `?${qs}` : ''}`)
+  },
+  actions: (limit = 20) =>
+    request<{ items: ActionItem[]; count: number }>(
+      `/api/tiktok/oversell/actions/?limit=${limit}`,
+    ),
+  status: () => request<OversellStatus>('/api/tiktok/oversell/status/'),
+  oversellRules: () =>
+    request<OversellRuleConfig>('/api/tiktok/oversell/rules/'),
+  oversellRulesUpdate: (body: {
+    values: Record<string, number | boolean | string>
+    note?: string
+  }) =>
+    request<OversellRuleConfig>('/api/tiktok/oversell/rules/update/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  oversellFeishuDirectoryRefresh: () =>
+    request<{
+      refresh: Record<string, unknown>
+      feishu_directory: OversellRuleConfig['feishu_directory']
+    }>('/api/tiktok/oversell/feishu-directory/refresh/', {
+      method: 'POST',
+      body: '{}',
+    }),
+  skuAliasGroups: (params: { q?: string; page?: number; page_size?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      items: SkuAliasGroupItem[]
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      seed: Record<string, unknown>
+      can_edit: boolean
+    }>(`/api/tiktok/sku-alias/groups/${qs ? `?${qs}` : ''}`)
+  },
+  skuAliasGroupUpsert: (body: {
+    id?: number
+    members?: SkuAliasMemberItem[]
+    multi_sku?: string
+    tk_sku?: string
+    supplier_sku?: string
+    note?: string
+  }) =>
+    request<{ id: number; created: boolean; member_count?: number }>(
+      '/api/tiktok/sku-alias/groups/upsert/',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  skuAliasGroupDelete: (id: number) =>
+    request<{ deleted: boolean }>('/api/tiktok/sku-alias/groups/delete/', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    }),
+  skuAliasImportDefault: () =>
+    request<{
+      alias: { groups?: number; members?: number; ok?: boolean }
+      naming: { count?: number; ok?: boolean }
+    }>('/api/tiktok/sku-alias/import/', {
+      method: 'POST',
+      body: '{}',
+    }),
+  skuAliasImportFile: async (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    const res = await fetch('/api/tiktok/sku-alias/import/', {
+      method: 'POST',
+      credentials: 'include',
+      body: fd,
+    })
+    const body = (await res.json()) as ApiResult<{
+      alias: { groups?: number; members?: number; ok?: boolean }
+      naming: { count?: number; ok?: boolean }
+    }>
+    if (!res.ok || !body.ok) {
+      throw new Error(!body.ok ? body.error : `HTTP ${res.status}`)
+    }
+    return body.data
+  },
+  skuNamingRules: () =>
+    request<{ items: SkuNamingRuleItem[]; can_edit: boolean }>(
+      '/api/tiktok/sku-alias/naming-rules/',
+    ),
+  skuNamingParse: (seller_sku: string) => {
+    const sp = new URLSearchParams({ seller_sku })
+    return request<{
+      raw: string
+      body: string
+      is_combo: boolean
+      parts: string[]
+      pcs: number
+      deduct_targets: { local_sku: string; qty: number }[]
+    }>(`/api/tiktok/sku-alias/naming-parse/?${sp}`)
+  },
+  jobStart: (minutes?: number) =>
+    request<{
+      ok: boolean
+      started: boolean
+      message: string
+      hint?: string
+      controller_running: boolean
+      interval_minutes: number
+      scheduler?: string
+    }>('/api/tiktok/oversell/job/start/', {
+      method: 'POST',
+      body: JSON.stringify(minutes != null ? { minutes } : {}),
+    }),
+  jobStop: () =>
+    request<{
+      ok: boolean
+      stopped: boolean
+      message: string
+      controller_running: boolean
+    }>('/api/tiktok/oversell/job/stop/', {
+      method: 'POST',
+      body: '{}',
+    }),
+  oversellStockSync: (body: { recompute?: boolean; replenish?: boolean } = {}) =>
+    request<{
+      async: boolean
+      job_id: number
+      job: StockSyncJob
+    }>('/api/tiktok/oversell/stock/sync/', {
+      method: 'POST',
+      body: JSON.stringify({
+        recompute: body.recompute !== false,
+        replenish: !!body.replenish,
+      }),
+    }),
+  oversellStockJobActive: () =>
+    request<{ job: StockSyncJob | null }>('/api/tiktok/oversell/stock/jobs/active/'),
+  oversellStockJobDetail: (jobId: number) =>
+    request<{ job: StockSyncJob }>(`/api/tiktok/oversell/stock/jobs/${jobId}/`),
+  oversellStockJobCancel: (jobId: number) =>
+    request<{ job: StockSyncJob; forced?: boolean }>(
+      `/api/tiktok/oversell/stock/jobs/${jobId}/cancel/`,
+      { method: 'POST', body: '{}' },
+    ),
+  oversellSkuLinks: (params: {
+    q?: string
+    avail_zero?: boolean
+    page?: number
+    page_size?: number
+    sort?: string
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.avail_zero) sp.set('avail_zero', '1')
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    if (params.sort) sp.set('sort', params.sort)
+    const qs = sp.toString()
+    return request<{
+      items: SkuLinkGroup[]
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      can_edit: boolean
+      avail_zero_only: boolean
+      q: string
+      sort?: string
+    }>(`/api/tiktok/oversell/sku-links/${qs ? `?${qs}` : ''}`)
+  },
+  oversellSkuLinksByProduct: (product_id: string) => {
+    const sp = new URLSearchParams({ product_id })
+    return request<SkuLinkProductLookup>(
+      `/api/tiktok/oversell/sku-links/by-product/?${sp}`,
+    )
+  },
+  oversellSkuLinksDetail: (local_sku: string) => {
+    const sp = new URLSearchParams({ local_sku })
+    return request<SkuLinkGroup & { can_edit?: boolean }>(
+      `/api/tiktok/oversell/sku-links/detail/?${sp}`,
+    )
+  },
+  oversellSkuLinksFetchInventory: (links: Array<{
+    shop_id: string
+    product_id: string
+    sku_id: string
+  }>) =>
+    request<{
+      items: Array<{
+        shop_id: string
+        product_id: string
+        sku_id: string
+        ok: boolean
+        inventory: number | null
+        product_status?: string
+        error?: string | null
+      }>
+      count: number
+    }>('/api/tiktok/oversell/sku-links/inventory/fetch/', {
+      method: 'POST',
+      body: JSON.stringify({ links }),
+    }),
+  oversellSkuLinksUpdateInventory: (body: {
+    shop_id: string
+    product_id: string
+    sku_id: string
+    quantity: number
+  }) =>
+    request<Record<string, unknown>>(
+      '/api/tiktok/oversell/sku-links/inventory/update/',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  oversellSkuLinksBulkSetInventory: (body: {
+    local_sku: string
+    quantity: number
+  }) =>
+    request<{
+      ok: boolean
+      local_sku: string
+      quantity: number
+      link_update_count: number
+      success_count: number
+      skipped_count: number
+      incomplete_count: number
+      rejected_cross_community_count?: number
+      note?: string
+      error?: string | null
+    }>('/api/tiktok/oversell/sku-links/inventory/bulk-set/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  oversellSkuLinksPlanPreview: (params: {
+    local_sku: string
+    mode?: 'zero' | 'bulk_set' | 'allocate'
+    quantity?: number
+    keep_top_n?: number
+  }) => {
+    const qs = new URLSearchParams({ local_sku: params.local_sku })
+    if (params.mode) qs.set('mode', params.mode)
+    if (params.quantity != null) qs.set('quantity', String(params.quantity))
+    if (params.keep_top_n != null) qs.set('keep_top_n', String(params.keep_top_n))
+    return request<{
+      ok: boolean
+      local_sku: string
+      mode: string
+      operable_count: number
+      operable_keep_count?: number
+      operable_zero_count?: number
+      rejected_cross_community_count: number
+      incomplete_count?: number
+      total_link_count?: number
+      quantity?: number
+    }>(`/api/tiktok/oversell/sku-links/plan-preview/?${qs.toString()}`)
+  },
+  oversellSkuLinksZeroEmpty: (body: { limit_skus?: number } = {}) =>
+    request<{
+      async?: boolean
+      job_id?: number
+      job?: BulkZeroLinksJob
+      enqueued?: boolean
+      reason?: string
+      ok?: boolean
+      sku_count?: number
+      link_update_count?: number
+      success_count?: number
+      skipped_count?: number
+      incomplete_count?: number
+      error?: string | null
+      warning?: string | null
+    }>('/api/tiktok/oversell/sku-links/zero-empty/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  oversellSkuLinksZeroOne: (local_sku: string) =>
+    request<{
+      async?: boolean
+      job_id?: number
+      job?: BulkZeroLinksJob
+      enqueued?: boolean
+      reason?: string
+      ok?: boolean
+      local_sku?: string
+      avail?: number
+      link_update_count?: number
+      success_count?: number
+      skipped_count?: number
+      incomplete_count?: number
+      error?: string | null
+      warning?: string | null
+    }>('/api/tiktok/oversell/sku-links/zero-one/', {
+      method: 'POST',
+      body: JSON.stringify({ local_sku }),
+    }),
+  oversellBulkZeroJob: (jobId: number) =>
+    request<{ job: BulkZeroLinksJob }>(
+      `/api/tiktok/oversell/sku-links/zero-jobs/${jobId}/`,
+    ),
+  oversellBulkZeroJobActive: () =>
+    request<{ job: BulkZeroLinksJob | null }>(
+      '/api/tiktok/oversell/sku-links/zero-jobs/active/',
+    ),
+  profitSummary: (params: { shop_id: string; start?: string; end?: string }) => {
+    const sp = new URLSearchParams()
+    sp.set('shop_id', params.shop_id)
+    if (params.start) sp.set('start', params.start)
+    if (params.end) sp.set('end', params.end)
+    return request<ProfitSummary>(`/api/tiktok/profit/summary/?${sp}`)
+  },
+  profitRuns: (params: {
+    shop_id?: string
+    start?: string
+    end?: string
+    computed_start?: string
+    computed_end?: string
+    page?: number
+    page_size?: number
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.shop_id) sp.set('shop_id', params.shop_id)
+    if (params.start) sp.set('start', params.start)
+    if (params.end) sp.set('end', params.end)
+    if (params.computed_start) sp.set('computed_start', params.computed_start)
+    if (params.computed_end) sp.set('computed_end', params.computed_end)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      items: ProfitComputeRun[]
+      count: number
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+    }>(`/api/tiktok/profit/runs/${qs ? `?${qs}` : ''}`)
+  },
+  profitRunDetail: (
+    runId: number,
+    params: {
+      q?: string
+      status?: string
+      langex_pack_state?: string
+      include_inactive?: boolean
+      page?: number
+      page_size?: number
+    } = {},
+  ) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.status) sp.set('status', params.status)
+    if (params.langex_pack_state) sp.set('langex_pack_state', params.langex_pack_state)
+    if (params.include_inactive) sp.set('include_inactive', '1')
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      run: ProfitComputeRun
+      summary: ProfitSummary
+      items: ProfitOrderRow[]
+      count: number
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+    }>(`/api/tiktok/profit/runs/${runId}/${qs ? `?${qs}` : ''}`)
+  },
+  profitRunExportUrl: (runId: number) => `/api/tiktok/profit/runs/${runId}/export/`,
+  profitRunsExportBatch: async (body: {
+    run_ids?: number[]
+    shop_id?: string
+    start?: string
+    end?: string
+    computed_start?: string
+    computed_end?: string
+  }) => {
+    const res = await fetch('/api/tiktok/profit/runs/export_batch/', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        Accept: 'application/zip',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = (await res.json()) as { error?: string }
+        if (j?.error) msg = j.error
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+    return res.blob()
+  },
+  profitRunsExportMerge: async (body: { run_ids: number[] }) => {
+    const res = await fetch('/api/tiktok/profit/runs/export_merge/', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        Accept:
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    })
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = (await res.json()) as { error?: string }
+        if (j?.error) msg = j.error
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+    return res.blob()
+  },
+  profitOrders: (params: {
+    shop_id: string
+    start?: string
+    end?: string
+    q?: string
+    status?: string
+    langex_pack_state?: string
+    page?: number
+    page_size?: number
+  }) => {
+    const sp = new URLSearchParams()
+    sp.set('shop_id', params.shop_id)
+    if (params.start) sp.set('start', params.start)
+    if (params.end) sp.set('end', params.end)
+    if (params.q) sp.set('q', params.q)
+    if (params.status) sp.set('status', params.status)
+    if (params.langex_pack_state) sp.set('langex_pack_state', params.langex_pack_state)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    return request<{
+      items: ProfitOrderRow[]
+      count: number
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      shop_id: string
+    }>(`/api/tiktok/profit/orders/?${sp}`)
+  },
+  profitRecompute: (body: {
+    shop_id?: string
+    shop_ids?: string[]
+    all_shops?: boolean
+    start_date: string
+    end_date: string
+    fetch_alliance?: boolean
+  }) =>
+    request<{
+      async: boolean
+      job_id: number
+      job: ProfitJob
+    }>('/api/tiktok/profit/recompute/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  profitJobActive: () =>
+    request<{ job: ProfitJob | null }>('/api/tiktok/profit/jobs/active/'),
+  profitJobDetail: (jobId: number) =>
+    request<{ job: ProfitJob }>(`/api/tiktok/profit/jobs/${jobId}/`),
+  profitJobCancel: (jobId: number) =>
+    request<{ job: ProfitJob }>(`/api/tiktok/profit/jobs/${jobId}/cancel/`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  profitFormula: () =>
+    request<ProfitFormulaConfig>('/api/tiktok/profit/formula/'),
+  profitFormulaUpdate: (body: {
+    rates: Record<string, number>
+    version_label?: string
+    note?: string
+  }) =>
+    request<ProfitFormulaConfig>('/api/tiktok/profit/formula/update/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  profitFormulaRefreshExchangeRate: () =>
+    request<ProfitFormulaConfig>('/api/tiktok/profit/formula/refresh-exchange-rate/', {
+      method: 'POST',
+      body: '{}',
+    }),
+  profitCosts: (params: {
+    q?: string
+    local_sku?: string
+    spu?: string
+    project_group?: string
+    product_status?: string
+    product_tag?: string
+    page?: number
+    page_size?: number
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.local_sku) sp.set('local_sku', params.local_sku)
+    if (params.spu) sp.set('spu', params.spu)
+    if (params.project_group) sp.set('project_group', params.project_group)
+    if (params.product_status) sp.set('product_status', params.product_status)
+    if (params.product_tag) sp.set('product_tag', params.product_tag)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      items: PurchaseHeadwayItem[]
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      source_file: string
+      source_file_exists: boolean
+      sku_info_file?: string
+      sku_info_file_exists?: boolean
+      filter_options: {
+        project_groups: string[]
+        product_statuses: string[]
+        product_tags: string[]
+      }
+      seed: Record<string, unknown> | null
+    }>(`/api/tiktok/profit/costs/${qs ? `?${qs}` : ''}`)
+  },
+  profitCostUpsert: (body: {
+    local_sku: string
+    purchase_price: number
+    headway_price: number
+    platform?: string
+    create_only?: boolean
+  }) =>
+    request<{ item: PurchaseHeadwayItem; created: boolean }>(
+      '/api/tiktok/profit/costs/upsert/',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  profitCostImportFile: async (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    const res = await fetch('/api/tiktok/profit/costs/import/', {
+      method: 'POST',
+      credentials: 'include',
+      body: fd,
+    })
+    const body = (await res.json()) as ApiResult<{
+      source: string
+      parsed: number
+      created: number
+      updated: number
+      skipped: number
+      total: number
+    }>
+    if (!res.ok || !body.ok) {
+      throw new Error(!body.ok ? body.error : `HTTP ${res.status}`)
+    }
+    return body.data
+  },
+  profitCostImportDefault: () =>
+    request<{
+      source: string
+      parsed: number
+      created: number
+      updated: number
+      skipped: number
+      total: number
+    }>('/api/tiktok/profit/costs/import/', {
+      method: 'POST',
+      body: JSON.stringify({ from_default: true }),
+    }),
+  profitRefundRates: () =>
+    request<RefundRateMatrix>('/api/tiktok/profit/refund-rates/'),
+  profitRefundRatesMutate: (body: Record<string, unknown>) =>
+    request<RefundRateMatrix>('/api/tiktok/profit/refund-rates/mutate/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  profitRefundRatesImportDefault: (year = 2025) =>
+    request<RefundRateMatrix>('/api/tiktok/profit/refund-rates/import/', {
+      method: 'POST',
+      body: JSON.stringify({ year }),
+    }),
+  profitRefundRatesImportFile: async (file: File, year = 2025) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    const res = await fetch(`/api/tiktok/profit/refund-rates/import/?year=${year}`, {
+      method: 'POST',
+      credentials: 'include',
+      body: fd,
+    })
+    const body = (await res.json()) as ApiResult<RefundRateMatrix>
+    if (!res.ok || !body.ok) {
+      throw new Error(!body.ok ? body.error : `HTTP ${res.status}`)
+    }
+    return body.data
+  },
+  profitProducts: (params: { q?: string; page?: number; page_size?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      items: LangexProductItem[]
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      last_synced_at: string | null
+    }>(`/api/tiktok/profit/products/${qs ? `?${qs}` : ''}`)
+  },
+  profitProductUpsert: (body: {
+    local_sku: string
+    product_name?: string
+    weight_kg: number
+    length_cm?: number
+    width_cm?: number
+    height_cm?: number
+    create_only?: boolean
+  }) =>
+    request<{ item: LangexProductItem; created: boolean }>(
+      '/api/tiktok/profit/products/upsert/',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  profitProductSync: () =>
+    request<{ created: number; updated: number; total: number; fetched: number }>(
+      '/api/tiktok/profit/products/sync/',
+      {
+        method: 'POST',
+        body: '{}',
+      },
+    ),
+  messages: (params: {
+    shop_id?: string
+    status?: string
+    msg_type?: string
+    category?: string
+    local_sku?: string
+    q?: string
+    start?: string
+    end?: string
+    page?: number
+    page_size?: number
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.shop_id) sp.set('shop_id', params.shop_id)
+    if (params.status) sp.set('status', params.status)
+    if (params.msg_type) sp.set('msg_type', params.msg_type)
+    if (params.category) sp.set('category', params.category)
+    const sku = (params.local_sku || params.q || '').trim()
+    if (sku) sp.set('local_sku', sku)
+    if (params.start) sp.set('start', params.start)
+    if (params.end) sp.set('end', params.end)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      items: PortalMessageItem[]
+      count: number
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      can_execute?: boolean
+      counts?: {
+        pending: number
+        unread: number
+        executed: number
+        dismissed: number
+        total: number
+      }
+    }>(`/api/tiktok/messages/${qs ? `?${qs}` : ''}`)
+  },
+  messagesUnreadCount: (shop_id?: string) => {
+    const qs = shop_id ? `?shop_id=${encodeURIComponent(shop_id)}` : ''
+    return request<{ unread_count: number }>(
+      `/api/tiktok/messages/unread_count/${qs}`,
+    )
+  },
+  messageRead: (id: number) =>
+    request<PortalMessageItem>(`/api/tiktok/messages/${id}/read/`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  messageExecute: (id: number, body: { acknowledge_stale?: boolean } = {}) =>
+    request<{
+      async?: boolean
+      job_id?: number
+      job?: InventoryAdjustJob
+      message?: PortalMessageItem
+      enqueued?: boolean
+      reason?: string
+      stale_message?: boolean
+      message_age_hours?: number
+    } & Partial<PortalMessageItem>>(`/api/tiktok/messages/${id}/execute/`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  inventoryAdjustJob: (jobId: number) =>
+    request<{ job: InventoryAdjustJob; message: PortalMessageItem | null }>(
+      `/api/tiktok/messages/adjust-jobs/${jobId}/`,
+    ),
+  messageDismiss: (id: number) =>
+    request<PortalMessageItem>(`/api/tiktok/messages/${id}/dismiss/`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  messageRefresh: (id: number) =>
+    request<{
+      message: PortalMessageItem
+      refreshed: boolean
+      avail?: number
+      keep_count?: number
+      zero_count?: number
+      listing_count?: number
+      stale_message?: boolean
+      message_age_hours?: number
+      days_left?: number | null
+      v?: number
+    }>(`/api/tiktok/messages/${id}/refresh/`, {
+      method: 'POST',
+      body: '{}',
+    }),
+
+  authCsrf: () => request<{ csrf: boolean }>('/api/auth/csrf/'),
+  authCaptcha: () =>
+    request<{ captcha_key: string; image_base64: string }>('/api/auth/captcha/'),
+  authSendEmailCode: (payload: {
+    email: string
+    captcha_key: string
+    captcha_code: string
+  }) =>
+    request<{ sent: boolean; message: string }>('/api/auth/send_email_code/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  authRegister: (payload: Record<string, string>) =>
+    request<{ pending: boolean; message: string }>('/api/auth/register/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  authLogin: (
+    username: string,
+    password: string,
+    captcha: { captcha_key: string; captcha_code: string },
+  ) =>
+    request<{ user: AuthUser }>('/api/auth/login/', {
+      method: 'POST',
+      body: JSON.stringify({
+        username,
+        password,
+        captcha_key: captcha.captcha_key,
+        captcha_code: captcha.captcha_code,
+      }),
+    }),
+  authLogout: () =>
+    request<{ logged_out: boolean }>('/api/auth/logout/', {
+      method: 'POST',
+      body: '{}',
+    }),
+  authMe: () => request<{ user: AuthUser }>('/api/auth/me/'),
+  authProfileUpdate: (body: {
+    display_name?: string
+    email?: string
+    feishu_notify_name?: string
+    feishu_receive_ids?: string
+    feishu_receive_id_type?: string
+  }) =>
+    request<{ user: AuthUser }>('/api/auth/profile/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  authPendingCounts: () =>
+    request<{ pending_registrations: number; pending_shop_binds: number }>(
+      '/api/auth/pending_counts/',
+    ),
+  authPendingRegistrations: () =>
+    request<{
+      items: Array<{
+        user_id: number
+        username: string
+        email: string
+        display_name: string
+        operator_type: string
+        operator_type_label: string
+        created_at: string | null
+      }>
+      total: number
+    }>('/api/auth/registrations/pending/'),
+  authRegistrationHistory: (params: { limit?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.limit) sp.set('limit', String(params.limit))
+    const qs = sp.toString()
+    return request<{
+      items: Array<{
+        user_id: number
+        username: string
+        email: string
+        display_name: string
+        operator_type: string
+        operator_type_label: string
+        status: string
+        status_label: string
+        reject_reason: string
+        reviewed_by: string
+        reviewed_at: string | null
+        created_at: string | null
+      }>
+      total: number
+    }>(`/api/auth/registrations/history/${qs ? `?${qs}` : ''}`)
+  },
+  authReviewRegistration: (userId: number, approve: boolean, reason = '') =>
+    request<{ status: string }>(`/api/auth/registrations/${userId}/review/`, {
+      method: 'POST',
+      body: JSON.stringify({ approve, reason }),
+    }),
+  authUsers: () =>
+    request<{
+      items: Array<{
+        user_id: number
+        username: string
+        email: string
+        display_name: string
+        role: string
+        role_label: string
+        operator_type: string
+        operator_type_label: string
+        status: string
+        status_label: string
+        is_active: boolean
+        is_super_admin: boolean
+        shop_ids: string[]
+        shop_count: number
+        created_at: string | null
+        last_login: string | null
+      }>
+      total: number
+    }>('/api/auth/users/'),
+  authUserSetActive: (userId: number, is_active: boolean) =>
+    request<{ user_id: number; is_active: boolean; status: string }>(
+      `/api/auth/users/${userId}/set_active/`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ is_active }),
+      },
+    ),
+  authUserDelete: (userId: number) =>
+    request<{ deleted: boolean; user_id: number; username: string }>(
+      `/api/auth/users/${userId}/delete/`,
+      {
+        method: 'POST',
+        body: '{}',
+      },
+    ),
+
+  shopsManage: (params: {
+    status?: string
+    team?: string
+    q?: string
+    page?: number
+    page_size?: number
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.status) sp.set('status', params.status)
+    if (params.team) sp.set('team', params.team)
+    if (params.q) sp.set('q', params.q)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      items: ShopManageRow[]
+      total: number
+      page: number
+      page_size: number
+      my_shop_ids: string[]
+      is_super_admin: boolean
+      can_edit_finance_fields?: boolean
+      team_options?: Array<{ value: string; label: string }>
+    }>(`/api/tiktok/shops/manage/${qs ? `?${qs}` : ''}`)
+  },
+  shopUpdateFinance: (body: {
+    shop_id: string
+    team?: string
+    shop_commission_rate?: number
+    need_account_fee?: boolean
+    account_fee_cny?: number
+    registered_at?: string | null
+  }) =>
+    request<{
+      shop_id: string
+      message: string
+      team: string
+      team_label: string
+      shop_commission_rate: number
+      effective_shop_commission_rate: number
+      commission_exempt: boolean
+      need_account_fee: boolean
+      account_fee_cny: number
+      registered_at: string | null
+      can_edit_finance_fields: boolean
+      updated_fields: string[]
+    }>('/api/tiktok/shops/update_finance/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  shopBindRequest: (shop_id: string, action: 'bind' | 'unbind', reason = '') =>
+    request<{ id: number; message: string }>('/api/tiktok/shops/bind_request/', {
+      method: 'POST',
+      body: JSON.stringify({ shop_id, action, reason }),
+    }),
+  shopBindReview: (requestId: number, approve: boolean, note = '') =>
+    request<{ status: string }>(
+      `/api/tiktok/shops/bind_requests/${requestId}/review/`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ approve, note }),
+      },
+    ),
+  shopAdminAssign: (shop_id: string, user_id: number, note = '') =>
+    request<{ shop_id: string; user_id: number }>(
+      '/api/tiktok/shops/admin_assign/',
+      {
+        method: 'POST',
+        body: JSON.stringify({ shop_id, user_id, note }),
+      },
+    ),
+  shopAdminUnbind: (shop_id: string) =>
+    request<{ unbound: boolean }>('/api/tiktok/shops/admin_unbind/', {
+      method: 'POST',
+      body: JSON.stringify({ shop_id }),
+    }),
+  shopOperators: () =>
+    request<{
+      items: Array<{
+        user_id: number
+        username: string
+        display_name: string
+        operator_type: string
+        shop_ids: string[]
+        shop_id: string | null
+      }>
+    }>('/api/tiktok/shops/operators/'),
+
+  homeShopStats: () =>
+    request<{
+      date: string
+      is_super_admin: boolean
+      profit_pending_shops?: number
+      items: HomeShopStatRow[]
+      operators?: HomeOperatorOption[]
+      daily_trend?: HomeDailyTrendPoint[]
+      monthly_trend?: HomeDailyTrendPoint[]
+      totals: {
+        today_sales: number
+        today_profit: number
+        today_orders: number
+      }
+    }>('/api/tiktok/home/stats/'),
+  homeProfitDetail: (params: {
+    shop_id?: string
+    start?: string
+    end?: string
+    date?: string
+    group_by?: 'order' | 'shop'
+    seller_sku?: string
+    local_sku?: string
+    page?: number
+    page_size?: number
+    sort?: string
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.shop_id) sp.set('shop_id', params.shop_id)
+    if (params.start) sp.set('start', params.start)
+    if (params.end) sp.set('end', params.end)
+    if (params.date) sp.set('date', params.date)
+    if (params.group_by) sp.set('group_by', params.group_by)
+    if (params.seller_sku) sp.set('seller_sku', params.seller_sku)
+    if (params.local_sku) sp.set('local_sku', params.local_sku)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    if (params.sort) sp.set('sort', params.sort)
+    const qs = sp.toString()
+    return request<{
+      mexico_today: string
+      start_date: string
+      end_date: string
+      date: string
+      group_by: 'order' | 'shop'
+      seller_sku: string
+      local_sku: string
+      page: number
+      page_size: number
+      total: number
+      total_pages: number
+      summary: { orders: number; sales: number; profit: number; profit_orders?: number }
+      items: HomeProfitDetailRow[]
+    }>(`/api/tiktok/home/profit_detail/${qs ? `?${qs}` : ''}`)
+  },
+  leaderboardToday: (params: {
+    date?: string
+    sort?: string
+    operator_user_id?: number | string
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.date) sp.set('date', params.date)
+    if (params.sort) sp.set('sort', params.sort)
+    if (params.operator_user_id !== undefined && params.operator_user_id !== '') {
+      sp.set('operator_user_id', String(params.operator_user_id))
+    }
+    const qs = sp.toString()
+    return request<{
+      date: string
+      mexico_today?: string
+      sort: string
+      operator_user_id?: number | null
+      items: LeaderboardRow[]
+      operator_items?: LeaderboardRow[]
+      operators?: LeaderboardOperatorOption[]
+      total: number
+      operator_total?: number
+    }>(`/api/tiktok/leaderboard/today/${qs ? `?${qs}` : ''}`)
+  },
+}

@@ -1,0 +1,179 @@
+:root {
+  --bg: #f5f5f7;
+  --bg-elevated: #ffffff;
+  --text: #1d1d1f;
+  --text-secondary: #86868b;
+  --accent: #0071e3;
+  --accent-hover: #0077ed;
+  --border: rgba(0, 0, 0, 0.08);
+  --sidebar-w: 212px;
+  --header-h: 52px;
+  --nav-bg: rgba(251, 251, 253, 0.78);
+  --menu-active-bg: rgba(0, 113, 227, 0.08);
+  --menu-active-text: #0071e3;
+  --sidebar-bg: #fbfbfd;
+  --shadow-soft: 0 2px 16px rgba(0, 0, 0, 0.04);
+  --radius: 18px;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  color-scheme: light;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  line-height: 1.47059;
+  letter-spacing: -0.022em;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+.muted {
+  color: var(--text-secondary);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: none;
+  border-radius: 980px;
+  padding: 12px 22px;
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform 0.2s var(--ease), background 0.2s var(--ease);
+}
+
+.btn:hover {
+  transform: scale(1.02);
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+.btn-primary:hover {
+  background: var(--accent-hover);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--accent);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 980px;
+  font-size: 12px;
+  font-weight: 500;
+  background: rgba(0, 0, 0, 0.05);
+  white-space: nowrap;
+}
+
+.pill-hot {
+  background: rgba(255, 59, 48, 0.12);
+  color: #d70015;
+}
+
+.pill-normal {
+  background: rgba(0, 113, 227, 0.12);
+  color: #0071e3;
+}
+
+.pill-slow {
+  background: rgba(255, 149, 0, 0.14);
+  color: #c93400;
+}
+
+.pill-clear {
+  background: rgba(142, 142, 147, 0.18);
+  color: #6e6e73;
+}
+
+.mono {
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+
+.fade-up {
+  animation: fadeUp 0.7s var(--ease) both;
+}
+
+/* KeepAlive 再次挂入 DOM 时会重播 animation；settled 后禁止从透明重播，避免闪一下 */
+.is-page-settled .fade-up {
+  animation: none !important;
+  opacity: 1;
+  transform: none;
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.eyebrow {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  margin: 0 0 12px;
+}
+
+/* 独立页面（个人中心、审批等）居中容器 */
+.page-shell {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 8px 4px 32px;
+}
+
+.page-shell-narrow {
+  max-width: 560px;
+}
+
+.btn-sm {
+  padding: 8px 14px;
+  font-size: 13px;
+}

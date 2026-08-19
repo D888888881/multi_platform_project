@@ -1,0 +1,88 @@
+.home {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: calc(100vh - 52px);
+  padding-top: 64px;
+  padding-bottom: 80px;
+}
+
+.home-hero {
+  text-align: center;
+  margin-bottom: 72px;
+}
+
+.home-brand {
+  font-size: clamp(56px, 10vw, 88px);
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 1.05;
+  margin-bottom: 18px;
+}
+
+.home-tagline {
+  font-size: clamp(17px, 2.4vw, 21px);
+  max-width: 22em;
+  margin: 0 auto;
+  line-height: 1.4;
+}
+
+.home-platforms {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1px;
+  background: var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: var(--shadow-soft);
+}
+
+.platform-link {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 36px 28px;
+  background: var(--bg-elevated);
+  min-height: 180px;
+  transition: background 0.25s var(--ease), transform 0.25s var(--ease);
+}
+
+a.platform-link:hover {
+  background: #fafafa;
+  transform: scale(1.01);
+  z-index: 1;
+}
+
+.platform-link.is-soon {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.platform-name {
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+
+.platform-blurb {
+  font-size: 15px;
+  flex: 1;
+}
+
+.platform-cta {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--accent);
+  margin-top: 8px;
+}
+
+@media (max-width: 800px) {
+  .home-platforms {
+    grid-template-columns: 1fr;
+  }
+
+  .home {
+    justify-content: flex-start;
+  }
+}

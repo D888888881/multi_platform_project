@@ -1,0 +1,94 @@
+{
+    "id": "2089586109298118656",
+    "createTime": "2026-08-18T13:32:05.74689522+08:00",
+    "updateTime": "2026-08-18T13:57:14.99120672+08:00",
+    "version": "2",
+    "shop": {
+        "id": "1944959530169405440",
+        "createTime": "2025-07-15T11:17:42.250904782+08:00",
+        "updateTime": "2026-08-18T00:00:43.158530404+08:00",
+        "version": "455",
+        "site": {
+            "id": "1802502186437969067",
+            "version": "0",
+            "dests": [],
+            "name": "TikTok",
+            "nameEn": "TikTok",
+            "label": "TikTok",
+            "value": "1802502186437969067"
+        },
+        "type": "普通",
+        "name": "TK-5-WaveBump (3C)",
+        "openId": "h7DvmAAAAACLQBoZ-qSUiCLYFrQ_kTqTF_o5VPIrRcjiRkG6X7aDsw",
+        "authorizeTime": "2026-08-18T00:00:43.157870172+08:00",
+        "active": true,
+        "review": false,
+        "label": "TK-5-WaveBump (3C)",
+        "value": "1944959530169405440"
+    },
+    "entries": [],
+    "packs": [
+        {
+            "id": "2089592439392047104",
+            "createTime": "2026-08-18T13:57:14.958628745+08:00",
+            "updateTime": "2026-08-18T13:57:14.958628745+08:00",
+            "version": "0",
+            "entries": [],
+            "status": "待处理",
+            "code": "C260818068380",
+            "size": 1,
+            "volume": 0,
+            "commitTime": "2026-08-18T13:57:14.904907407+08:00",
+            "tags": [],
+            "pods": [],
+            "medias": [],
+            "type": "一件代发",
+            "pickType": "11",
+            "trackNo": "JMX500765186132",
+            "waybillNo": "JMX500765186132",
+            "renewPdfs": [],
+            "renewSkuPdfs": [],
+            "renewSkus": [],
+            "entryHash": "7a063d4588a4824dfd943eb3de7f81ab",
+            "orderNo": "585603862278341746",
+            "pickupTime": "2026-08-27T13:59:59+08:00",
+            "entityId": "1933351979883429888",
+            "houseId": "1933351975852703744",
+            "expressId": "1802502186718989811",
+            "assets": [],
+            "tuples": [],
+            "state": "待处理",
+            "clazz": "Pack",
+            "value": "2089592439392047104"
+        }
+    ],
+    "status": "已下单",
+    "tags": [],
+    "mode": "平台派送",
+    "orderNo": "1207714631580615794",
+    "trackNos": [
+        "JMX500765186132"
+    ],
+    "waybillNos": [
+        "JMX500765186132"
+    ],
+    "orderIds": [
+        "585603862278341746"
+    ],
+    "orderTime": "2026-08-18T13:22:08+08:00",
+    "loadTime": "2026-08-18T13:22:08+08:00",
+    "pickupTime": "2026-08-27T13:59:59+08:00",
+    "products": [],
+    "skus": [
+        {
+            "version": "0",
+            "tuples": [],
+            "extras": [],
+            "code": "TK-X55-Black",
+            "amount": 1,
+            "label": "TK-X55-Black",
+            "value": ""
+        }
+    ],
+    "value": "2089586109298118656"
+}

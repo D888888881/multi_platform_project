@@ -1,0 +1,7 @@
+django-cors-headers>=4.3.0
+openpyxl>=3.1.0
+celery>=5.4.0
+django-celery-beat>=2.6.0
+# Redis 服务端若 <6.0（无 HELLO/RESP3），必须用 redis-py 4.x
+redis>=4.5.2,<5
+Pillow>=10.0.0
