@@ -35,6 +35,8 @@ from .stock import (
     deduct_stock_for_new_orders,
     stock_baseline_needs_sync,
     sync_langex_stock_baseline,
+    sync_lingxing_stock_baseline,
+    sync_xinhong_stock_baseline,
 )
 
 JOB_LAST_START = "oversell_job_last_start"
@@ -62,6 +64,7 @@ def run_once(
     full_outbound: bool = False,
     full_orders: bool = False,
     full_stock: bool = False,
+    stock_async: bool = True,
     verbose: bool = True,
 ) -> None:
     from .rule_settings import ensure_runtime_config
@@ -82,6 +85,7 @@ def run_once(
             full_outbound=full_outbound,
             full_orders=full_orders,
             full_stock=full_stock,
+            stock_async=stock_async,
             verbose=verbose,
         )
         set_cursor(JOB_LAST_STATUS, "ok")
@@ -233,15 +237,31 @@ def _run_once_body(
                         f"[oversell] 投递蓝舸库存任务失败，回退同步执行: {exc}"
                     )
                 sync_info = sync_langex_stock_baseline(
+                    force=full_stock, skip_replenish=True, verbose=verbose
+                )
+                lx_info = sync_lingxing_stock_baseline(
                     force=full_stock, verbose=verbose
                 )
-                if int(sync_info.get("upserted") or 0) > 0:
+                xh_info = sync_xinhong_stock_baseline(
+                    force=full_stock, verbose=verbose
+                )
+                if int(sync_info.get("upserted") or 0) > 0 or int(
+                    lx_info.get("upserted") or 0
+                ) > 0 or int(xh_info.get("upserted") or 0) > 0:
                     force_all_metrics = True
         else:
             sync_info = sync_langex_stock_baseline(
+                force=full_stock, skip_replenish=True, verbose=verbose
+            )
+            lx_info = sync_lingxing_stock_baseline(
                 force=full_stock, verbose=verbose
             )
-            if int(sync_info.get("upserted") or 0) > 0:
+            xh_info = sync_xinhong_stock_baseline(
+                force=full_stock, verbose=verbose
+            )
+            if int(sync_info.get("upserted") or 0) > 0 or int(
+                lx_info.get("upserted") or 0
+            ) > 0 or int(xh_info.get("upserted") or 0) > 0:
                 force_all_metrics = True
 
     if not skip_deduct:
@@ -356,6 +376,13 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("metrics", help="仅全量重算指标与动作（不拉单、不扣库存）")
 
+    p_phantom = sub.add_parser("purge-phantom-skus", help="清理假 local_sku（如 *-1PC-2HC）")
+    p_phantom.add_argument(
+        "--apply",
+        action="store_true",
+        help="实际删除（默认仅预览）",
+    )
+
     p_loop = sub.add_parser(
         "loop",
         help="启用 Celery Beat 周期任务（需另开 worker + beat 进程）",
@@ -405,6 +432,14 @@ def main(argv: list[str] | None = None) -> None:
         recompute_all_metrics(force_all=True, verbose=True)
         evaluate_actions(verbose=True)
         print(f"[oversell] 标签报表: {export_metrics_csv()}")
+        return
+
+    if args.cmd == "purge-phantom-skus":
+        from .phantom_sku import purge_phantom_local_skus
+
+        purge_phantom_local_skus(dry_run=not bool(args.apply), verbose=True)
+        if args.apply:
+            recompute_all_metrics(force_all=True, verbose=True)
         return
 
     if args.cmd == "once":

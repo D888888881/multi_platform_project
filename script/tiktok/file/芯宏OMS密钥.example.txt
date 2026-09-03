@@ -1,0 +1,20 @@
+# 芯宏 OMS 网页抓包凭证（复制为 芯宏OMS密钥.txt，勿提交 git）
+#
+# 出库仅走 OMS 网页接口（按日期拉 list + detail）。WMS OrderSearch 无法匹配 tracking，勿用。
+#
+# 抓包步骤：
+# 1. 浏览器登录 https://oms.xhsnw.com
+# 2. F12 → 网络 → 筛选 omsoutbound → 点任意 list 请求
+# 3. Request Headers 里复制 token（JWT，eyJ0eXAi 开头，含两个点号）
+#    ⚠️ 不要复制 Cookie 里的 laravel_session（eyJpdiI6 开头）
+# 4. 若仍 401，再复制 Cookie 到 cookies 块（可选）
+#
+# token 过期后重复上述步骤更新 token 行即可。
+#
+# token：
+# cookies：
+#
+# 可选：自动登录（需短信验证码 authCode，有时效）
+# mobile：
+# password：
+# authCode：

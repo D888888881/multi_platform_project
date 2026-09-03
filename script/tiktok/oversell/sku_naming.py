@@ -26,6 +26,9 @@ _COMBO_HEAD_RE = re.compile(
 # 件数单位：pcs / pieza(s)（西语店常用）
 _PCS = r"(?:pcs|piezas?)"
 
+# 美妆 MX 系列：MX-FHM03 末尾 03 = 发 3 件（02=2 件…），前缀 MX-FHM 映射同一本地 SKU
+_MX_FHM_SHIP_RE = re.compile(r"^MX-FHM(?P<n>\d{2})$", re.IGNORECASE)
+
 # 后缀：多件 / 重复上架（先匹配长模式）
 _SUFFIX_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # AAX010-2PCS--k1 / AAX010-2pcs--k1（双横杠 k 序号）
@@ -121,9 +124,12 @@ def _is_whole_local_sku(sku: str) -> bool:
     """
     整串是否即为本地仓 SKU（如 TK-ZS-2pcs 中 2pcs 是品名而非件数后缀）。
     命中则不再剥离 -Npcs。
+    含加号的多件组合（A+B+C）永不当整串本地 SKU。
     """
     s = str(sku or "").strip()
     if not s:
+        return False
+    if "+" in s and len(_combo_parts(s)) > 1:
         return False
     if _is_embedded_pcs_product_name(s):
         return True
@@ -222,11 +228,37 @@ def _apply_suffix_patterns(body: str) -> ParsedSellerSku | None:
     return None
 
 
+def mx_fhm_ship_qty(seller_sku: str) -> int | None:
+    """MX-FHM03 → 3 件；未命中返回 None。"""
+    body = strip_operator_prefix(str(seller_sku or "").strip())
+    m = _MX_FHM_SHIP_RE.match(body)
+    if not m:
+        return None
+    try:
+        return max(1, int(m.group("n")))
+    except (TypeError, ValueError):
+        return None
+
+
 def _parse_body_segment(body: str) -> ParsedSellerSku:
     """解析单段（无运营前缀、不再按 + 拆分）。"""
     seg = str(body or "").strip()
     if not seg:
         return ParsedSellerSku(raw="", body="", is_combo=False, parts=[], pcs=1)
+
+    m_fhm = _MX_FHM_SHIP_RE.match(seg)
+    if m_fhm:
+        try:
+            pcs = max(1, int(m_fhm.group("n")))
+        except (TypeError, ValueError):
+            pcs = 1
+        return ParsedSellerSku(
+            raw=seg,
+            body=seg,
+            is_combo=False,
+            parts=["MX-FHM"],
+            pcs=pcs,
+        )
 
     if _is_whole_local_sku(seg):
         return ParsedSellerSku(

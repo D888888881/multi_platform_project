@@ -16,6 +16,7 @@ const pageSize = ref(20)
 const total = ref(0)
 const status = ref('')
 const team = ref('')
+const enabledFilter = ref<'active' | 'disabled' | 'all'>('active')
 const q = ref('')
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -58,6 +59,12 @@ const statusOptions = [
   { value: 'pending_unbind', label: '待审解绑' },
 ]
 
+const enabledOptions = [
+  { value: 'active', label: '启用中' },
+  { value: 'disabled', label: '已停用' },
+  { value: 'all', label: '全部店铺' },
+] as const
+
 const showFinanceHint = computed(() => canEditFinance.value || isFinance.value)
 
 function statusLabel(s: string) {
@@ -79,7 +86,7 @@ function rowSignature(rows: ShopManageRow[]) {
   return rows
     .map(
       (r) =>
-        `${r.shop_id}:${r.bind_status}:${r.pending?.id ?? 0}:${r.operator?.user_id ?? 0}` +
+        `${r.shop_id}:${r.bind_status}:${r.enabled ? 1 : 0}:${r.pending?.id ?? 0}:${r.operator?.user_id ?? 0}` +
         `:${r.team}:${r.shop_commission_rate}:${r.need_account_fee}:${r.account_fee_cny}:${r.registered_at}`,
     )
     .join('|')
@@ -92,6 +99,7 @@ async function load(silent = false) {
     const data = await api.shopsManage({
       status: status.value || undefined,
       team: team.value || undefined,
+      enabled: isSuperAdmin.value || isFinance.value ? enabledFilter.value : undefined,
       q: q.value || undefined,
       page: page.value,
       page_size: pageSize.value,
@@ -228,6 +236,28 @@ async function adminUnbind(row: ShopManageRow) {
   }
 }
 
+async function toggleShopEnabled(row: ShopManageRow) {
+  const next = !row.enabled
+  const label = next ? '启用' : '停用'
+  if (
+    !confirm(
+      next
+        ? `确认重新启用店铺 ${row.shop_id}？启用后将恢复 Open API 拉单与库存操作。`
+        : `确认停用店铺 ${row.shop_id}？停用后系统将忽略该店（不再拉单/补货/调库存）。`,
+    )
+  ) {
+    return
+  }
+  msg.value = null
+  try {
+    const r = await api.shopSetEnabled(row.shop_id, next)
+    msg.value = r.message || `已${label}`
+    await load()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : `${label}失败`
+  }
+}
+
 function startPolling() {
   if (pollTimer) return
   pollTimer = setInterval(() => {
@@ -255,7 +285,7 @@ function stopPolling() {
   }
 }
 
-watch([status, team, page, pageSize], () => {
+watch([status, team, enabledFilter, page, pageSize], () => {
   void load()
 })
 
@@ -275,10 +305,11 @@ onUnmounted(() => {
 
 <template>
   <div class="shops">
-    <header class="head">
+    <header class="head hero-dark accent-blue">
       <div>
+        <p class="eyebrow">TikTok · Shops</p>
         <h1>店铺管理</h1>
-        <p class="muted">
+        <p class="hero-desc">
           <template v-if="isSuperAdmin">可查看全部店铺并分配/解绑 · </template>
           <template v-else-if="isFinance">可配置团队 / 佣金 / 账号费 / 注册时间 · </template>
           <template v-else>可查看未绑定店铺与自己的店铺，申请绑定/解绑 · </template>
@@ -293,6 +324,11 @@ onUnmounted(() => {
     <div class="filters">
       <select v-model="status">
         <option v-for="o in statusOptions" :key="o.value" :value="o.value">
+          {{ o.label }}
+        </option>
+      </select>
+      <select v-if="isSuperAdmin || isFinance" v-model="enabledFilter">
+        <option v-for="o in enabledOptions" :key="o.value" :value="o.value">
           {{ o.label }}
         </option>
       </select>
@@ -318,7 +354,8 @@ onUnmounted(() => {
             <th>店铺佣金</th>
             <th>账号费用</th>
             <th>注册时间</th>
-            <th>状态</th>
+            <th>店铺状态</th>
+            <th>绑定状态</th>
             <th>当前运营</th>
             <th v-if="isSuperAdmin">待审申请</th>
             <th>操作</th>
@@ -326,9 +363,9 @@ onUnmounted(() => {
         </thead>
         <tbody>
           <tr v-if="!loading && items.length === 0">
-            <td :colspan="isSuperAdmin ? 9 : 8" class="muted">暂无店铺</td>
+            <td :colspan="isSuperAdmin ? 10 : 9" class="muted">暂无店铺</td>
           </tr>
-          <tr v-for="row in items" :key="row.shop_id">
+          <tr v-for="row in items" :key="row.shop_id" :class="{ 'row-disabled': !row.enabled }">
             <td>
               <div class="strong">{{ row.name }}</div>
               <div class="muted mono">{{ row.shop_id }}</div>
@@ -346,6 +383,11 @@ onUnmounted(() => {
             <td>{{ formatFee(row) }}</td>
             <td class="mono">{{ row.registered_at || '—' }}</td>
             <td>
+              <span class="pill" :class="row.enabled ? 'pill-on' : 'pill-off'">
+                {{ row.enabled ? '启用' : '已停用' }}
+              </span>
+            </td>
+            <td>
               <span class="pill">{{ statusLabel(row.bind_status) }}</span>
             </td>
             <td>
@@ -359,6 +401,15 @@ onUnmounted(() => {
               <span v-else class="muted">—</span>
             </td>
             <td class="actions">
+              <button
+                v-if="isSuperAdmin"
+                type="button"
+                class="btn btn-sm"
+                :class="row.enabled ? 'btn-danger-soft' : 'btn-primary'"
+                @click="toggleShopEnabled(row)"
+              >
+                {{ row.enabled ? '停用' : '启用' }}
+              </button>
               <button
                 v-if="row.can_edit_finance_fields || canEditFinance"
                 type="button"
@@ -553,6 +604,22 @@ onUnmounted(() => {
   border-radius: 999px;
   background: #eef3ff;
   font-size: 12px;
+}
+.pill-on {
+  background: #e8f7ee;
+  color: #0a7a32;
+}
+.pill-off {
+  background: #f3f4f6;
+  color: #6b7280;
+}
+.row-disabled {
+  opacity: 0.72;
+}
+.btn-danger-soft {
+  color: #b42318;
+  border: 1px solid rgba(180, 35, 24, 0.25);
+  background: #fff5f5;
 }
 .tag-exempt {
   margin-left: 4px;

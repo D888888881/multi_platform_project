@@ -36,6 +36,27 @@ UNPAID_STATUSES = ("UNPAID", "ON_HOLD", "待付款", "挂起")
 LOW_STOCK_THRESHOLD = 5
 CANCELLED_STATUSES = ("CANCELLED", "已取消")
 INACTIVE_PROFIT_STATUSES = CANCELLED_STATUSES + UNPAID_STATUSES
+_PROFIT_CALC_VERSIONS_EXCLUDED = frozenset({"v1-unmapped", "v1-no-outbound"})
+
+_PROFIT_DISPLAY_ZERO_FIELDS = (
+    "net_sales_mxn",
+    "sales",
+    "refund",
+    "platform_commission",
+    "influencer_commission",
+    "influencer_ad_commission",
+    "last_mile_fee",
+    "last_mile_extra_fee",
+    "iva_tax",
+    "isr_tax",
+    "platform_net_receipt",
+    "ad_fee",
+    "warehouse_op_fee",
+    "warehouse_storage_fee",
+    "purchase_cost_total",
+    "headway_cost_total",
+    "gross_profit",
+)
 
 
 def _profit_active_only(request) -> bool:
@@ -50,6 +71,24 @@ def _apply_profit_active_filter(qs, *, active_only: bool):
     return qs
 
 
+def _profit_status_filter_q(status: str) -> Q:
+    """中英文 TK 状态均可筛：待揽收 ↔ AWAITING_COLLECTION。"""
+    s = (status or "").strip()
+    if not s:
+        return Q()
+    from . import tiktok_bridge  # noqa: F401
+    from tk_open_api_orders import OPEN_API_STATUS_MAP, map_open_api_status
+
+    variants: set[str] = {s, map_open_api_status(s)}
+    cn = map_open_api_status(s)
+    upper = s.upper()
+    for code, label in OPEN_API_STATUS_MAP.items():
+        if code == upper or label == s or label == cn:
+            variants.add(code)
+            variants.add(label)
+    return Q(status__in=list(variants))
+
+
 def _langex_ordered_q():
     from . import tiktok_bridge  # noqa: F401
     from langex_pack_state import LANGEX_PACK_STATES_EXCLUDED
@@ -57,30 +96,83 @@ def _langex_ordered_q():
     return ~Q(langex_pack_state__in=LANGEX_PACK_STATES_EXCLUDED)
 
 
-def _sum_profit_counted():
-    """毛利合计：排除出库「已作废/未提交」。"""
+def _sum_profit_field_counted(field: str):
+    """指定金额字段合计：排除出库「已作废/未提交/未匹配」及未映射/出库未匹配订单。"""
     from django.db.models import Case, FloatField, Value, When
 
     return Sum(
         Case(
-            When(_langex_ordered_q(), then="gross_profit"),
+            When(calc_version__in=_PROFIT_CALC_VERSIONS_EXCLUDED, then=Value(0.0)),
+            When(_langex_ordered_q(), then=field),
             default=Value(0.0),
             output_field=FloatField(),
         )
     )
 
 
+def _sum_profit_counted():
+    """毛利合计：排除出库「已作废/未提交/未匹配」及未映射/出库未匹配订单。"""
+    return _sum_profit_field_counted("gross_profit")
+
+
+_PROFIT_CNY_COLUMN_SUM_FIELDS = (
+    "refund",
+    "platform_commission",
+    "influencer_commission",
+    "influencer_ad_commission",
+    "last_mile_fee",
+    "last_mile_extra_fee",
+    "iva_tax",
+    "isr_tax",
+    "platform_net_receipt",
+    "ad_fee",
+    "warehouse_op_fee",
+    "warehouse_storage_fee",
+    "purchase_cost_total",
+    "headway_cost_total",
+    "gross_profit",
+)
+
+
+def _profit_column_totals_from_agg(agg: dict) -> dict:
+    out: dict[str, float] = {}
+    for field in _PROFIT_CNY_COLUMN_SUM_FIELDS:
+        out[field] = round(float(agg.get(field) or 0), 4)
+    return out
+
+
 def _sum_sales_counted():
-    """净销售合计：排除出库「已作废/未提交」。"""
+    """净销售合计：排除出库「已作废/未提交/未匹配」及未映射/出库未匹配订单。"""
     from django.db.models import Case, FloatField, Value, When
 
     return Sum(
         Case(
+            When(calc_version__in=_PROFIT_CALC_VERSIONS_EXCLUDED, then=Value(0.0)),
             When(_langex_ordered_q(), then="net_sales_mxn"),
             default=Value(0.0),
             output_field=FloatField(),
         )
     )
+
+
+def _profit_order_counts_toward_totals(r: ProfitOrder) -> bool:
+    from . import tiktok_bridge  # noqa: F401
+    from langex_pack_state import is_langex_pack_counted
+
+    if str(r.calc_version or "") in _PROFIT_CALC_VERSIONS_EXCLUDED:
+        return False
+    if r.status in INACTIVE_PROFIT_STATUSES:
+        return False
+    return is_langex_pack_counted(getattr(r, "langex_pack_state", ""))
+
+
+def _apply_profit_display_amounts(data: dict, *, counted: bool) -> dict:
+    if counted:
+        return data
+    for key in _PROFIT_DISPLAY_ZERO_FIELDS:
+        if key in data:
+            data[key] = 0
+    return data
 
 
 def _mexico_today_str() -> str:
@@ -227,6 +319,14 @@ def oversell_summary(_request):
         .count()
     )
 
+    pending_replenish_count = 0
+    try:
+        from oversell.replenish import count_pending_replenish
+
+        pending_replenish_count = count_pending_replenish()
+    except Exception:
+        pending_replenish_count = 0
+
     return ok(
         {
             "sku_total": sku_total,
@@ -241,6 +341,7 @@ def oversell_summary(_request):
             "pending_map_count": pending_map,
             "unpaid_pending_count": unpaid_pending,
             "unpaid_reserved_count": unpaid_reserved,
+            "pending_replenish_count": pending_replenish_count,
         }
     )
 
@@ -251,6 +352,7 @@ def oversell_metrics(request):
     from oversell.sku_alias import CommunityIndex
 
     sales_tag = (request.GET.get("sales_tag") or "").strip()
+    product_tag = (request.GET.get("product_tag") or "").strip()
     q = (request.GET.get("q") or "").strip()
     clearance_raw = (request.GET.get("is_clearance") or "").strip().lower()
     stockout_raw = (request.GET.get("is_stockout") or "").strip().lower()
@@ -283,6 +385,16 @@ def oversell_metrics(request):
 
     # 取出筛选后的行，按共同体折叠（成员指标相同，只保留代表行）
     idx = CommunityIndex()
+    from . import tiktok_bridge  # noqa: F401
+    from profit.cost_catalog import (
+        catalog_product_tag_options,
+        is_known_local_sku,
+        load_catalog_product_tag_map,
+        product_tag_for_local_sku,
+    )
+
+    tag_map = load_catalog_product_tag_map()
+
     raw_rows = list(
         qs.values(
             "local_sku",
@@ -309,7 +421,7 @@ def oversell_metrics(request):
     groups: dict[str, dict] = {}
     for row in raw_rows:
         sku = str(row.get("local_sku") or "").strip()
-        if not sku:
+        if not sku or not is_known_local_sku(sku):
             continue
         canon = idx.canonical(sku)
         key = canon.lower()
@@ -372,6 +484,14 @@ def oversell_metrics(request):
             )
             g["community_members"] = merged
 
+    for g in groups.values():
+        members = list(g.get("community_members") or [g["local_sku"]])
+        g["product_tag"] = product_tag_for_local_sku(
+            str(g.get("local_sku") or ""),
+            members=members,
+            tag_map=tag_map,
+        )
+
     sort_raw = (request.GET.get("sort") or "-avail").strip()
 
     def _sort_key(g: dict):
@@ -400,6 +520,8 @@ def oversell_metrics(request):
         return (-avail_k, days_k, -v_k, sku.lower())
 
     grouped = list(groups.values())
+    if product_tag:
+        grouped = [g for g in grouped if str(g.get("product_tag") or "") == product_tag]
     from oversell.combo_bundle import ComboBundleIndex
     from oversell.db import stock_avail_map
     from oversell.sku_alias import community_avail_sum
@@ -440,6 +562,7 @@ def oversell_metrics(request):
                 "v": m["v"],
                 "days_left": m["days_left"],
                 "sales_tag": "滞销" if m["sales_tag"] == "清尾" else m["sales_tag"],
+                "product_tag": str(m.get("product_tag") or "未匹配"),
                 "life_tag": m["life_tag"],
                 "v_band": m["v_band"],
                 "days_band": m["days_band"],
@@ -477,6 +600,7 @@ def oversell_metrics(request):
             "total_pages": total_pages,
             "limit": page_size,
             "grouped_by_community": True,
+            "product_tag_options": catalog_product_tag_options(),
         }
     )
 
@@ -583,6 +707,7 @@ def oversell_stockout_logs(request):
         return fail("page_size must be an integer", status=400)
     sku_q = (request.GET.get("q") or request.GET.get("local_sku") or "").strip()
     status_q = (request.GET.get("status") or "").strip()
+    raw_ep_id = (request.GET.get("id") or request.GET.get("episode_id") or "").strip()
 
     data = list_stockout_episodes(
         viewer=request.user,
@@ -590,6 +715,7 @@ def oversell_stockout_logs(request):
         opened_by_user_id=opened_by,
         local_sku=sku_q,
         status=status_q,
+        episode_id=int(raw_ep_id) if raw_ep_id.isdigit() else None,
         page=page,
         page_size=page_size,
     )
@@ -645,6 +771,7 @@ def oversell_adjustment_logs(request):
     ).strip()
     seller_sku = (request.GET.get("seller_sku") or "").strip()
     product_id = (request.GET.get("product_id") or "").strip()
+    action_kind = (request.GET.get("action_kind") or "").strip()
 
     try:
         from . import tiktok_bridge  # noqa: F401
@@ -656,6 +783,7 @@ def oversell_adjustment_logs(request):
             local_sku=local_sku,
             seller_sku=seller_sku,
             product_id=product_id,
+            action_kind=action_kind,
             page=page,
             page_size=page_size,
         )
@@ -864,6 +992,7 @@ def _serialize_stock_sync_job(job) -> dict:
         "force": bool(job.force),
         "skip_replenish": bool(job.skip_replenish),
         "recompute": bool(job.recompute),
+        "stock_source": getattr(job, "stock_source", None) or "langex",
         "trigger": job.trigger or "",
         "message": job.message or "",
         "error": job.error or "",
@@ -888,16 +1017,13 @@ def oversell_stock_sync(request):
     """
     手动强制拉取蓝舸全量库存（异步 Celery + 进度条）。
 
-    - 默认只同步本地基线数量（body.replenish=false）
-    - 勾选补货时（replenish=true）：仅对相对上次基线 avail 增加的 SKU 推 TikTok
-      （无增量的 SKU 只写本地数量，不打补货 API；仍受 DRY_RUN 约束）
+    仅同步本地基线并对「蓝舸真增量」打待补货标记；推 TikTok 请调用 pending_replenish/execute/。
     """
     try:
         body = json.loads(request.body.decode("utf-8") or "{}")
     except json.JSONDecodeError:
         body = {}
     recompute = bool(body.get("recompute", True))
-    do_replenish = bool(body.get("replenish", False))
 
     try:
         from oversell_app.tasks import (
@@ -913,8 +1039,9 @@ def oversell_stock_sync(request):
         )
         info = enqueue_stock_sync_job(
             force=True,
-            skip_replenish=not do_replenish,
+            skip_replenish=True,
             recompute=recompute,
+            stock_source="langex",
             trigger="portal",
             created_by=str(display)[:64],
             created_by_user_id=int(getattr(request.user, "id", 0) or 0) or None,
@@ -948,6 +1075,134 @@ def oversell_stock_sync(request):
         return fail(f"未能创建同步任务（{reason or 'unknown'}）", status=500)
     except Exception as e:
         return fail(f"蓝舸库存同步失败: {e}", status=500)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_admin
+def oversell_stock_sync_lingxing(request):
+    """手动拉取领星 OMS 三账号库存（异步 Celery + 进度条）。"""
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        body = {}
+    recompute = bool(body.get("recompute", True))
+
+    try:
+        from oversell_app.tasks import (
+            STOCK_SYNC_LOCK_KEY,
+            enqueue_stock_sync_job,
+            mark_stale_stock_sync_jobs,
+        )
+
+        mark_stale_stock_sync_jobs()
+        display = (
+            getattr(request.user, "username", "")
+            or str(getattr(request.user, "id", "") or "")
+        )
+        info = enqueue_stock_sync_job(
+            force=True,
+            skip_replenish=True,
+            recompute=recompute,
+            stock_source="lingxing",
+            trigger="portal_lingxing",
+            created_by=str(display)[:64],
+            created_by_user_id=int(getattr(request.user, "id", 0) or 0) or None,
+            only_if_needed=False,
+        )
+        job = info.get("job")
+        if info.get("enqueued") and job is not None:
+            return ok(
+                {
+                    "async": True,
+                    "job_id": job.id,
+                    "job": _serialize_stock_sync_job(job),
+                },
+                status=202,
+            )
+        reason = str(info.get("reason") or "")
+        if reason == "already_running" and job is not None:
+            return fail(
+                "已有库存同步任务进行中，请勿重复提交",
+                status=409,
+                data={"job": _serialize_stock_sync_job(job)},
+            )
+        if reason == "lock_busy":
+            from django.core.cache import cache
+
+            return fail(
+                f"后台库存同步占用中（lock={cache.get(STOCK_SYNC_LOCK_KEY)}），请稍后再试",
+                status=409,
+                data={"job": None, "reason": "stock_lock_busy"},
+            )
+        return fail(f"未能创建同步任务（{reason or 'unknown'}）", status=500)
+    except Exception as e:
+        return fail(f"领星库存同步失败: {e}", status=500)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_admin
+def oversell_stock_sync_xinhong(request):
+    """手动拉取芯宏 WMS 库存（异步 Celery + 进度条）。"""
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        body = {}
+    recompute = bool(body.get("recompute", True))
+
+    try:
+        from oversell_app.tasks import (
+            STOCK_SYNC_LOCK_KEY,
+            enqueue_stock_sync_job,
+            mark_stale_stock_sync_jobs,
+        )
+
+        mark_stale_stock_sync_jobs()
+        display = (
+            getattr(request.user, "username", "")
+            or str(getattr(request.user, "id", "") or "")
+        )
+        info = enqueue_stock_sync_job(
+            force=True,
+            skip_replenish=True,
+            recompute=recompute,
+            stock_source="xinhong",
+            trigger="portal_xinhong",
+            created_by=str(display)[:64],
+            created_by_user_id=int(getattr(request.user, "id", 0) or 0) or None,
+            only_if_needed=False,
+        )
+        job = info.get("job")
+        if info.get("enqueued") and job is not None:
+            return ok(
+                {
+                    "async": True,
+                    "job_id": job.id,
+                    "job": _serialize_stock_sync_job(job),
+                },
+                status=202,
+            )
+        reason = str(info.get("reason") or "")
+        if reason == "already_running" and job is not None:
+            return fail(
+                "已有库存同步任务进行中，请勿重复提交",
+                status=409,
+                data={"job": _serialize_stock_sync_job(job)},
+            )
+        if reason == "lock_busy":
+            from django.core.cache import cache
+
+            return fail(
+                f"后台库存同步占用中（lock={cache.get(STOCK_SYNC_LOCK_KEY)}），请稍后再试",
+                status=409,
+                data={"job": None, "reason": "stock_lock_busy"},
+            )
+        return fail(f"未能创建同步任务（{reason or 'unknown'}）", status=500)
+    except Exception as e:
+        return fail(f"芯宏库存同步失败: {e}", status=500)
 
 
 @require_GET
@@ -1024,6 +1279,146 @@ def oversell_stock_job_cancel(request, job_id: int):
     job.updated_at = now
     job.save(update_fields=["cancel_requested", "message", "updated_at"])
     return ok({"job": _serialize_stock_sync_job(job), "forced": False})
+
+
+@require_GET
+@require_login
+@require_super_admin
+def oversell_pending_replenish_list(request):
+    """待补货 SKU 清单（蓝舸真增量打标，未推 TikTok）。"""
+    try:
+        from oversell.replenish import count_pending_replenish, count_pending_replenish_eligible, list_pending_replenish_items
+
+        try:
+            limit = min(max(int(request.GET.get("limit") or 500), 1), 2000)
+        except (TypeError, ValueError):
+            limit = 500
+        q = (request.GET.get("q") or "").strip()
+        items = list_pending_replenish_items(limit=limit, q=q)
+        total_all = count_pending_replenish()
+        eligible_all = count_pending_replenish_eligible()
+        total = count_pending_replenish(q=q) if q else total_all
+        eligible_total = count_pending_replenish_eligible(q=q) if q else eligible_all
+        return ok({
+            "total": total,
+            "total_all": total_all,
+            "eligible_total": eligible_total,
+            "eligible_all": eligible_all,
+            "items": items,
+            "q": q or None,
+        })
+    except Exception as e:
+        return fail(f"读取待补货清单失败: {e}", status=500)
+
+
+@require_GET
+@require_login
+@require_super_admin
+def oversell_pending_replenish_detail(request):
+    """待补 SKU 将推送的链接明细。"""
+    local_sku = (request.GET.get("local_sku") or "").strip()
+    if not local_sku:
+        return fail("local_sku required", status=400)
+    try:
+        from oversell.replenish import list_pending_replenish_links
+
+        data = list_pending_replenish_links(local_sku)
+        if not data.get("ok"):
+            return fail(str(data.get("error") or "not found"), status=404)
+        return ok(data)
+    except Exception as e:
+        return fail(f"读取待补链接失败: {e}", status=500)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_admin
+def oversell_pending_replenish_dismiss(request):
+    """标记人工已补货：清除待补标记并抬升水位（不调 TikTok）。"""
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        body = {}
+    all_pending = bool(body.get("all"))
+    local_skus = body.get("local_skus")
+    if local_skus is not None and not isinstance(local_skus, list):
+        return fail("local_skus 须为数组", status=400)
+    try:
+        from oversell.replenish import dismiss_pending_replenish
+
+        data = dismiss_pending_replenish(
+            local_skus if isinstance(local_skus, list) else None,
+            all_pending=all_pending,
+        )
+        if not data.get("ok"):
+            return fail(str(data.get("error") or "dismiss failed"), status=400)
+        return ok(data)
+    except Exception as e:
+        return fail(f"标记已补货失败: {e}", status=500)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_admin
+def oversell_pending_replenish_execute(request):
+    """异步执行待补货推送（仅 pending 标记且当前蓝舸仍达标的 SKU）。"""
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        body = {}
+    local_skus = body.get("local_skus")
+    if local_skus is not None and not isinstance(local_skus, list):
+        return fail("local_skus 须为数组", status=400)
+
+    try:
+        from oversell_app.tasks import (
+            STOCK_SYNC_LOCK_KEY,
+            enqueue_pending_replenish_job,
+            mark_stale_stock_sync_jobs,
+        )
+
+        mark_stale_stock_sync_jobs()
+        display = (
+            getattr(request.user, "username", "")
+            or str(getattr(request.user, "id", "") or "")
+        )
+        info = enqueue_pending_replenish_job(
+            trigger="portal",
+            created_by=str(display)[:64],
+            created_by_user_id=int(getattr(request.user, "id", 0) or 0) or None,
+            local_skus=local_skus if isinstance(local_skus, list) else None,
+        )
+        job = info.get("job")
+        reason = str(info.get("reason") or "")
+        if info.get("enqueued") and job is not None:
+            return ok(
+                {
+                    "async": True,
+                    "job_id": job.id,
+                    "job": _serialize_stock_sync_job(job),
+                },
+                status=202,
+            )
+        if reason == "no_pending":
+            return fail("当前没有待补货 SKU", status=400)
+        if reason == "already_running" and job is not None:
+            return fail(
+                "已有库存/补货任务进行中，请勿重复提交",
+                status=409,
+                data={"job": _serialize_stock_sync_job(job)},
+            )
+        if reason == "lock_busy":
+            from django.core.cache import cache
+
+            return fail(
+                f"后台任务占用中（lock={cache.get(STOCK_SYNC_LOCK_KEY)}），请稍后再试",
+                status=409,
+            )
+        return fail(f"未能创建补货任务（{reason or 'unknown'}）", status=500)
+    except Exception as e:
+        return fail(f"待补货推送失败: {e}", status=500)
 
 
 @require_GET
@@ -1219,6 +1614,50 @@ def oversell_sku_links_plan_preview(request):
         return fail(f"方案预览失败: {e}", status=500)
 
 
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_admin
+def oversell_sku_links_zero_simulate(request):
+    """调零演练：展示将调整的链接清单，不修改线上库存。"""
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return fail("invalid JSON body", status=400)
+
+    local_skus: list[str] = []
+    raw_list = body.get("local_skus")
+    if isinstance(raw_list, list):
+        local_skus.extend(str(x).strip() for x in raw_list if str(x).strip())
+    raw_text = str(body.get("text") or "").strip()
+    if raw_text:
+        for line in raw_text.replace(",", "\n").splitlines():
+            sku = line.strip()
+            if sku:
+                local_skus.append(sku)
+
+    if not local_skus:
+        return fail("请提供 local_skus 数组或 text 文本（每行一个 SKU）", status=400)
+    if len(local_skus) > 500:
+        return fail("单次最多演练 500 个 SKU", status=400)
+
+    try:
+        from . import tiktok_bridge  # noqa: F401
+        from oversell.sku_links import simulate_zero_inventory_for_skus
+
+        data = simulate_zero_inventory_for_skus(
+            local_skus,
+            require_empty_community=True,
+            skip_already_zero=True,
+        )
+        if not data.get("ok"):
+            return fail(str(data.get("error") or "simulate failed"), status=400)
+        data["can_edit"] = True
+        return ok(data)
+    except Exception as e:
+        return fail(f"调零演练失败: {e}", status=500)
+
+
 @require_GET
 @require_login
 def oversell_sku_links_detail(request):
@@ -1232,6 +1671,13 @@ def oversell_sku_links_detail(request):
 
         data = get_sku_link_detail(local_sku)
         if not data:
+            from profit.cost_catalog import is_known_local_sku
+
+            if not is_known_local_sku(local_sku):
+                return fail(
+                    "该 SKU 不在毛利配置的产品信息或产品管理中（可能是历史脏数据）",
+                    status=404,
+                )
             return fail("SKU 不存在", status=404)
         data["can_edit"] = is_super_admin(request.user)
         return ok(data)
@@ -1255,7 +1701,13 @@ def oversell_sku_links_fetch_inventory(request):
         from . import tiktok_bridge  # noqa: F401
         from oversell.sku_links import fetch_listing_inventories
 
-        raw = [x for x in links[:200] if isinstance(x, dict)]
+        from oversell import config as oversell_cfg
+
+        max_links = int(getattr(oversell_cfg, "INVENTORY_FETCH_MAX_LINKS", 10000) or 10000)
+        max_links = max(1, min(max_links, 50000))
+        raw_all = [x for x in links if isinstance(x, dict)]
+        truncated = len(raw_all) > max_links
+        raw = raw_all[:max_links]
         results = fetch_listing_inventories(raw)
         skipped_n = sum(1 for r in results if r.get("skipped"))
         return ok(
@@ -1263,6 +1715,8 @@ def oversell_sku_links_fetch_inventory(request):
                 "items": results,
                 "count": len(results),
                 "requested": len(raw),
+                "total_sent": len(raw_all),
+                "truncated": truncated,
                 "incomplete_skipped": skipped_n,
             }
         )
@@ -1525,6 +1979,231 @@ def oversell_bulk_zero_job_active(_request):
     return ok({"job": _serialize_bulk_zero_job(job) if job else None})
 
 
+def _serialize_pending_add_inv_job(job) -> dict:
+    from oversell_app.tasks import _serialize_pending_add_inv_job as _ser
+
+    return _ser(job)
+
+
+def _latest_pending_add_inv_list() -> dict:
+    from oversell_app.models import PendingAddInvDismiss, PendingAddInvScanJob
+
+    dismissed = {
+        str(x).strip()
+        for x in PendingAddInvDismiss.objects.values_list("local_sku", flat=True)
+        if str(x).strip()
+    }
+    job = (
+        PendingAddInvScanJob.objects.filter(status=PendingAddInvScanJob.ST_SUCCEEDED)
+        .order_by("-id")
+        .first()
+    )
+    if job is None or not isinstance(job.result, dict):
+        return {
+            "items": [],
+            "summary": None,
+            "last_job": None,
+            "dismissed_skus": sorted(dismissed),
+        }
+    raw_items = list(job.result.get("items") or [])
+    items = [x for x in raw_items if str(x.get("local_sku") or "") not in dismissed]
+    summary = dict(job.result.get("summary") or {})
+    summary["visible_zero_link_skus"] = len(items)
+    summary["visible_zero_links"] = sum(int(x.get("zero_link_count") or 0) for x in items)
+    return {
+        "items": items,
+        "summary": summary,
+        "last_job": _serialize_pending_add_inv_job(job),
+        "dismissed_skus": sorted(dismissed),
+    }
+
+
+@require_GET
+@require_login
+def oversell_pending_add_inv_list(_request):
+    """最近一次成功的待加库存扫描结果（剔除已忽略 SKU）。"""
+    try:
+        from oversell_app.tasks import mark_stale_pending_add_inv_jobs
+
+        mark_stale_pending_add_inv_jobs()
+        return ok(_latest_pending_add_inv_list())
+    except Exception as e:
+        err = str(e)
+        if "oversell_pending_add_inv" in err or "doesn't exist" in err.lower():
+            return fail(
+                "待加库存功能尚未初始化，请在后端执行：python manage.py migrate oversell_app",
+                status=503,
+            )
+        return fail(f"加载清单失败: {err}", status=500)
+
+
+@require_GET
+@require_login
+def oversell_pending_add_inv_detail(request):
+    local_sku = str(request.GET.get("local_sku") or "").strip()
+    if not local_sku:
+        return fail("local_sku required", status=400)
+    try:
+        from . import tiktok_bridge  # noqa: F401
+        from oversell.pending_add_inventory import pending_add_inv_detail
+
+        return ok(pending_add_inv_detail(local_sku))
+    except Exception as e:
+        return fail(f"加载详情失败: {e}", status=500)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_admin
+def oversell_pending_add_inv_scan(request):
+    """触发异步扫描：蓝舸有库存 + 线上缓存为 0 的链接。"""
+    try:
+        from oversell_app.tasks import enqueue_pending_add_inv_scan_job
+
+        profile = getattr(request.user, "operator_profile", None)
+        display = (
+            (profile.display_name if profile and profile.display_name else "")
+            or request.user.username
+            or str(getattr(request.user, "id", "") or "")
+        )
+        info = enqueue_pending_add_inv_scan_job(
+            trigger="portal",
+            created_by=str(display)[:64],
+            created_by_user_id=int(getattr(request.user, "id", 0) or 0) or None,
+        )
+        return ok(info)
+    except Exception as e:
+        return fail(f"提交扫描失败: {e}", status=500)
+
+
+@require_GET
+@require_login
+def oversell_pending_add_inv_job_active(_request):
+    from oversell_app.models import PendingAddInvScanJob
+    from oversell_app.tasks import mark_stale_pending_add_inv_jobs
+
+    mark_stale_pending_add_inv_jobs()
+    job = (
+        PendingAddInvScanJob.objects.filter(
+            status__in=PendingAddInvScanJob.ACTIVE_STATUSES
+        )
+        .order_by("-id")
+        .first()
+    )
+    return ok({"job": _serialize_pending_add_inv_job(job) if job else None})
+
+
+@require_GET
+@require_login
+def oversell_pending_add_inv_job_detail(_request, job_id: int):
+    from oversell_app.models import PendingAddInvScanJob
+    from oversell_app.tasks import mark_stale_pending_add_inv_jobs
+
+    mark_stale_pending_add_inv_jobs()
+    job = PendingAddInvScanJob.objects.filter(pk=job_id).first()
+    if job is None:
+        return fail("job not found", status=404)
+    return ok({"job": _serialize_pending_add_inv_job(job)})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_admin
+def oversell_pending_add_inv_job_cancel(request, job_id: int):
+    """请求取消待加库存任务（刷新库存 / 分析阶段均可；再次点击可强制结束）。"""
+    from django.core.cache import cache
+    from django.utils import timezone
+    from oversell_app.models import PendingAddInvScanJob
+    from oversell_app.tasks import PENDING_ADD_INV_LOCK_KEY
+
+    job = PendingAddInvScanJob.objects.filter(pk=job_id).first()
+    if job is None:
+        return fail("job not found", status=404)
+    if job.status not in PendingAddInvScanJob.ACTIVE_STATUSES:
+        return fail(f"任务已结束（{job.status}）", status=400)
+
+    now = timezone.now()
+    if job.cancel_requested:
+        job.status = PendingAddInvScanJob.ST_CANCELLED
+        job.phase = PendingAddInvScanJob.PHASE_DONE
+        job.message = "已强制结束（二次取消）"
+        job.finished_at = now
+        job.updated_at = now
+        job.save(
+            update_fields=[
+                "status",
+                "phase",
+                "message",
+                "finished_at",
+                "updated_at",
+            ]
+        )
+        cache.delete(PENDING_ADD_INV_LOCK_KEY)
+        return ok({"job": _serialize_pending_add_inv_job(job), "forced": True})
+
+    phase_hint = (
+        "等待当前批次刷新完成…"
+        if job.phase == PendingAddInvScanJob.PHASE_REFRESH
+        else "等待当前步骤结束…"
+    )
+    job.cancel_requested = True
+    job.message = f"取消请求已提交，{phase_hint}"
+    job.updated_at = now
+    job.save(update_fields=["cancel_requested", "message", "updated_at"])
+    return ok({"job": _serialize_pending_add_inv_job(job), "forced": False})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_admin
+def oversell_pending_add_inv_dismiss(request):
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return fail("invalid JSON body", status=400)
+    local_sku = str(body.get("local_sku") or "").strip()
+    if not local_sku:
+        return fail("local_sku required", status=400)
+    from oversell_app.models import PendingAddInvDismiss
+
+    profile = getattr(request.user, "operator_profile", None)
+    display = (
+        (profile.display_name if profile and profile.display_name else "")
+        or request.user.username
+        or ""
+    )
+    PendingAddInvDismiss.objects.update_or_create(
+        local_sku=local_sku,
+        defaults={
+            "note": str(body.get("note") or "")[:256],
+            "created_by": str(display)[:64],
+            "created_by_user_id": int(getattr(request.user, "id", 0) or 0) or None,
+        },
+    )
+    return ok({"local_sku": local_sku, "dismissed": True})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_admin
+def oversell_pending_add_inv_restore(request):
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return fail("invalid JSON body", status=400)
+    local_sku = str(body.get("local_sku") or "").strip()
+    if not local_sku:
+        return fail("local_sku required", status=400)
+    from oversell_app.models import PendingAddInvDismiss
+
+    PendingAddInvDismiss.objects.filter(local_sku=local_sku).delete()
+    return ok({"local_sku": local_sku, "dismissed": False})
+
+
 @require_GET
 @require_login
 def shops_list(request):
@@ -1542,6 +2221,8 @@ def shops_list(request):
             "shop_id": s.shop_id,
             "platform": s.platform,
             "name": s.name or s.shop_id,
+            "team": s.team or "",
+            "team_label": s.team_label(),
             "timezone_offset_hours": s.timezone_offset_hours,
         }
         for s in qs
@@ -1553,6 +2234,19 @@ def shops_list(request):
             "can_view_all_shops": can_view_all_shops(request.user),
         }
     )
+
+
+def _apply_profit_team_filter(qs, team: str):
+    """按店铺团队（hongge / liping）收窄毛利计算记录。"""
+    team = (team or "").strip()
+    if team not in {Shop.TEAM_HONGGE, Shop.TEAM_LIPING}:
+        return qs
+    shop_ids = list(
+        Shop.objects.filter(enabled=True, team=team).values_list("shop_id", flat=True)
+    )
+    if not shop_ids:
+        return qs.none()
+    return qs.filter(shop_id__in=shop_ids)
 
 
 def _profit_date_filters(qs, start: str, end: str):
@@ -1589,13 +2283,16 @@ def _serialize_profit_run(r: ProfitComputeRun, shop_name: str | None = None) -> 
 
 
 def _serialize_profit_order_full(r: ProfitOrder) -> dict:
-    return {
+    from . import tiktok_bridge  # noqa: F401 — script/tiktok on path
+    from tk_open_api_orders import map_open_api_status
+
+    data = {
         "order_id": r.order_id,
         "shop_id": r.shop_id,
         "seller_sku": r.seller_sku,
         "local_sku": r.local_sku,
         "qty": r.qty,
-        "status": r.status,
+        "status": map_open_api_status(r.status),
         "langex_pack_state": getattr(r, "langex_pack_state", "") or "",
         "create_time": r.create_time,
         "create_date": r.create_date,
@@ -1624,6 +2321,9 @@ def _serialize_profit_order_full(r: ProfitOrder) -> dict:
         "calc_version": r.calc_version,
         "computed_at": r.computed_at.isoformat() if r.computed_at else None,
     }
+    return _apply_profit_display_amounts(
+        data, counted=_profit_order_counts_toward_totals(r)
+    )
 
 
 PROFIT_EXPORT_COLUMNS = [
@@ -1838,6 +2538,8 @@ def _resolve_export_runs(request, body: dict, *, min_count: int = 1, max_count: 
             if not shop_allowed(request.user, shop_id):
                 return None, "无权导出该店铺"
             qs = qs.filter(shop_id=shop_id)
+        team = str(body.get("team") or "").strip()
+        qs = _apply_profit_team_filter(qs, team)
         if range_start:
             qs = qs.filter(start_date__gte=range_start)
         if range_end:
@@ -1865,6 +2567,7 @@ def _resolve_export_runs(request, body: dict, *, min_count: int = 1, max_count: 
 def profit_runs(request):
     """毛利计算区间列表（运营仅自己店；超管/财务全店）。"""
     shop_id = (request.GET.get("shop_id") or "").strip()
+    team = (request.GET.get("team") or "").strip()
     range_start = (request.GET.get("start") or request.GET.get("range_start") or "").strip()
     range_end = (request.GET.get("end") or request.GET.get("range_end") or "").strip()
     try:
@@ -1891,6 +2594,7 @@ def profit_runs(request):
         if not shop_allowed(request.user, shop_id):
             return fail("无权查看该店铺", status=403)
         qs = qs.filter(shop_id=shop_id)
+    qs = _apply_profit_team_filter(qs, team)
     # 筛选日期按墨西哥今日钳制（不可选未来日）
     today_mx = _mexico_today_str()
     if range_start and range_start > today_mx:
@@ -1970,7 +2674,7 @@ def profit_run_detail(request, run_id: int):
     qs = _profit_date_filters(qs, run.start_date, run.end_date)
     qs = _apply_profit_active_filter(qs, active_only=active_only)
     if status:
-        qs = qs.filter(status=status)
+        qs = qs.filter(_profit_status_filter_q(status))
     if langex_pack_state:
         qs = qs.filter(langex_pack_state=langex_pack_state)
     if q:
@@ -1981,14 +2685,19 @@ def profit_run_detail(request, run_id: int):
             | Q(tracking_id__icontains=q)
         )
 
-    # 列表可含全部出库状态；销售额/毛利排除「已作废/未提交」
+    # 列表可含全部出库状态；销售额/毛利排除「已作废/未提交/未匹配」
     agg = qs.aggregate(
         order_count=Count("id"),
         profit_sum=_sum_profit_counted(),
         sales_sum=_sum_sales_counted(),
         cancelled_count=Count("id", filter=Q(status__in=CANCELLED_STATUSES)),
         counted_order_count=Count("id", filter=_langex_ordered_q()),
+        **{
+            field: _sum_profit_field_counted(field)
+            for field in _PROFIT_CNY_COLUMN_SUM_FIELDS
+        },
     )
+    column_totals = _profit_column_totals_from_agg(agg)
     order_count = int(agg["order_count"] or 0)
     cancelled_count = int(agg["cancelled_count"] or 0)
     active_count = max(0, order_count - cancelled_count)
@@ -2023,6 +2732,7 @@ def profit_run_detail(request, run_id: int):
                     else 0.0
                 ),
                 "sales_sum": round(sales_sum, 4),
+                "column_totals": column_totals,
             },
             "items": [_serialize_profit_order_full(r) for r in rows],
             "count": len(rows),
@@ -2215,7 +2925,7 @@ def profit_orders(request):
     qs = ProfitOrder.objects.filter(shop_id=shop_id)
     qs = _profit_date_filters(qs, start, end)
     if status:
-        qs = qs.filter(status=status)
+        qs = qs.filter(_profit_status_filter_q(status))
     if langex_pack_state:
         qs = qs.filter(langex_pack_state=langex_pack_state)
     if q:
@@ -2234,27 +2944,30 @@ def profit_orders(request):
     offset = (page - 1) * page_size
     rows = qs[offset : offset + page_size]
     items = [
-        {
-            "order_id": r.order_id,
-            "seller_sku": r.seller_sku,
-            "local_sku": r.local_sku,
-            "qty": r.qty,
-            "status": r.status,
-            "langex_pack_state": getattr(r, "langex_pack_state", "") or "",
-            "create_time": r.create_time,
-            "create_date": r.create_date,
-            "tracking_id": r.tracking_id,
-            "net_sales_mxn": r.net_sales_mxn,
-            "sales": r.sales,
-            "platform_commission": r.platform_commission,
-            "influencer_commission": r.influencer_commission,
-            "warehouse_op_fee": r.warehouse_op_fee,
-            "purchase_cost_total": r.purchase_cost_total,
-            "headway_cost_total": r.headway_cost_total,
-            "gross_profit": r.gross_profit,
-            "computed_at": r.computed_at.isoformat() if r.computed_at else None,
-            "calc_version": r.calc_version,
-        }
+        _apply_profit_display_amounts(
+            {
+                "order_id": r.order_id,
+                "seller_sku": r.seller_sku,
+                "local_sku": r.local_sku,
+                "qty": r.qty,
+                "status": r.status,
+                "langex_pack_state": getattr(r, "langex_pack_state", "") or "",
+                "create_time": r.create_time,
+                "create_date": r.create_date,
+                "tracking_id": r.tracking_id,
+                "net_sales_mxn": r.net_sales_mxn,
+                "sales": r.sales,
+                "platform_commission": r.platform_commission,
+                "influencer_commission": r.influencer_commission,
+                "warehouse_op_fee": r.warehouse_op_fee,
+                "purchase_cost_total": r.purchase_cost_total,
+                "headway_cost_total": r.headway_cost_total,
+                "gross_profit": r.gross_profit,
+                "computed_at": r.computed_at.isoformat() if r.computed_at else None,
+                "calc_version": r.calc_version,
+            },
+            counted=_profit_order_counts_toward_totals(r),
+        )
         for r in rows
     ]
     return ok(
@@ -2555,6 +3268,65 @@ def _actor_name(request) -> str:
     )
 
 
+def _enrich_profit_cost_stock(items: list[dict]) -> None:
+    """为产品信息列表附加库存快照、可卖天数；重量空时回填蓝舸主数据。"""
+    if not items:
+        return
+    from oversell_app.models import LangexProduct, SkuMetrics, StockSnapshot
+    from portal_api.tianyan_views import (
+        LOW_STOCK_DAYS,
+        URGENT_STOCK_DAYS,
+        _product_tag_by_sku,
+        is_inventory_managed_product_tag,
+    )
+
+    skus = [str(it.get("local_sku") or "") for it in items if it.get("local_sku")]
+    if not skus:
+        return
+    tag_map = _product_tag_by_sku()
+    snaps = {
+        str(s.local_sku): s
+        for s in StockSnapshot.objects.filter(local_sku__in=skus).only(
+            "local_sku",
+            "avail",
+        )
+    }
+    metrics = {
+        str(m.local_sku): m
+        for m in SkuMetrics.objects.filter(local_sku__in=skus).only(
+            "local_sku", "days_left"
+        )
+    }
+    need_weight = [sku for sku, it in ((str(i.get("local_sku") or ""), i) for i in items) if sku and not float(it.get("weight_kg") or 0)]
+    weight_map = {}
+    if need_weight:
+        weight_map = {
+            str(p.local_sku): float(p.weight_kg or 0)
+            for p in LangexProduct.objects.filter(local_sku__in=need_weight).only(
+                "local_sku", "weight_kg"
+            )
+            if float(p.weight_kg or 0) > 0
+        }
+    for it in items:
+        sku = str(it.get("local_sku") or "")
+        snap = snaps.get(sku)
+        metric = metrics.get(sku)
+        avail = int(snap.avail) if snap and snap.avail is not None else None
+        days_left = float(metric.days_left) if metric and metric.days_left is not None else None
+        attention = ""
+        managed = is_inventory_managed_product_tag(tag_map.get(sku))
+        if managed and days_left is not None:
+            if days_left <= URGENT_STOCK_DAYS:
+                attention = "urgent"
+            elif days_left <= LOW_STOCK_DAYS:
+                attention = "low"
+        it["stock_avail"] = avail
+        it["days_left"] = days_left
+        it["stock_attention"] = attention
+        if not float(it.get("weight_kg") or 0) and sku in weight_map:
+            it["weight_kg"] = weight_map[sku]
+
+
 @require_GET
 @require_super_or_finance
 def profit_cost_list(request):
@@ -2578,6 +3350,7 @@ def profit_cost_list(request):
         project_group = (request.GET.get("project_group") or "").strip()
         product_status = (request.GET.get("product_status") or "").strip()
         product_tag = (request.GET.get("product_tag") or "").strip()
+        stock_attention = (request.GET.get("stock_attention") or "").strip().lower()
         try:
             page = max(1, int(request.GET.get("page") or 1))
         except (TypeError, ValueError):
@@ -2588,6 +3361,28 @@ def profit_cost_list(request):
             page_size = 20
 
         qs = PurchaseHeadwayCost.objects.all()
+        if stock_attention:
+            from oversell_app.models import SkuMetrics
+            from portal_api.tianyan_views import (
+                LOW_STOCK_DAYS,
+                URGENT_STOCK_DAYS,
+                _managed_local_skus,
+            )
+
+            managed = _managed_local_skus()
+            metrics_qs = SkuMetrics.objects.filter(local_sku__in=managed)
+            if stock_attention in ("attention", "need", "focus"):
+                metrics_qs = metrics_qs.filter(days_left__lte=LOW_STOCK_DAYS)
+            elif stock_attention == "urgent":
+                metrics_qs = metrics_qs.filter(days_left__lte=URGENT_STOCK_DAYS)
+            elif stock_attention == "low":
+                metrics_qs = metrics_qs.filter(
+                    days_left__gt=URGENT_STOCK_DAYS,
+                    days_left__lte=LOW_STOCK_DAYS,
+                )
+            else:
+                metrics_qs = metrics_qs.none()
+            qs = qs.filter(local_sku__in=metrics_qs.values_list("local_sku", flat=True))
         if q:
             qs = qs.filter(
                 Q(local_sku__icontains=q)
@@ -2606,9 +3401,11 @@ def profit_cost_list(request):
         total = qs.count()
         start = (page - 1) * page_size
         rows = list(qs.order_by("local_sku")[start : start + page_size])
+        items = [serialize_item(r, request=request) for r in rows]
+        _enrich_profit_cost_stock(items)
         return ok(
             {
-                "items": [serialize_item(r) for r in rows],
+                "items": items,
                 "total": total,
                 "page": page,
                 "page_size": page_size,
@@ -2953,13 +3750,14 @@ def profit_refund_rates_import(request):
 @require_GET
 @require_super_or_finance
 def profit_product_list(request):
-    """蓝舸 SKU 产品列表（重量/尺寸）。"""
+    """多仓 SKU 产品列表（重量/尺寸 + 来源仓库）。"""
     try:
         from . import tiktok_bridge  # noqa: F401
-        from profit.product_catalog import serialize_product
+        from profit.product_catalog import product_source_options, serialize_product
         from oversell_app.models import LangexProduct
 
         q = (request.GET.get("q") or "").strip()
+        source = (request.GET.get("source") or "").strip()
         try:
             page = max(1, int(request.GET.get("page") or 1))
         except (TypeError, ValueError):
@@ -2974,6 +3772,8 @@ def profit_product_list(request):
             qs = qs.filter(
                 Q(local_sku__icontains=q) | Q(product_name__icontains=q)
             )
+        if source:
+            qs = qs.filter(source__icontains=source)
         total = qs.count()
         start = (page - 1) * page_size
         rows = list(qs.order_by("local_sku")[start : start + page_size])
@@ -2991,6 +3791,7 @@ def profit_product_list(request):
                 "page_size": page_size,
                 "total_pages": (total + page_size - 1) // page_size if page_size else 1,
                 "last_synced_at": last_sync.isoformat() if last_sync else None,
+                "source_options": product_source_options(),
             }
         )
     except Exception as e:
@@ -3044,12 +3845,12 @@ def profit_product_upsert(request):
 @require_http_methods(["POST"])
 @require_super_or_finance
 def profit_product_sync(request):
-    """从蓝舸 Open API 全量同步 SKU 主数据。"""
+    """从蓝舸 / 芯宏 / 领星 全量同步 SKU 主数据到产品管理。"""
     try:
         from . import tiktok_bridge  # noqa: F401
-        from profit.product_catalog import sync_from_langex
+        from profit.product_catalog import sync_all_warehouses
 
-        stats = sync_from_langex(updated_by=_actor_name(request), verbose=False)
+        stats = sync_all_warehouses(updated_by=_actor_name(request), verbose=False)
         return ok(stats)
     except Exception as e:
         return fail(f"蓝舸同步失败: {e}", status=500)
@@ -3115,6 +3916,12 @@ def messages_list(request):
         return fail("page_size must be an integer", status=400)
 
     qs = _messages_qs_for_user(request.user)
+    raw_id = (request.GET.get("id") or request.GET.get("message_id") or "").strip()
+    if raw_id:
+        try:
+            qs = qs.filter(pk=int(raw_id))
+        except ValueError:
+            return fail("id must be an integer", status=400)
     if shop_id:
         if not is_super_admin(request.user):
             allowed = set(visible_shop_ids(request.user) or [])
@@ -3848,3 +4655,99 @@ def sku_naming_parse(request):
             ],
         }
     )
+
+
+@require_GET
+@require_login
+def seller_sku_maps_list(request):
+    """卖家 SKU → 本地 SKU 字典（含跨店冲突 / tracking 提示）。"""
+    q = (request.GET.get("q") or "").strip()
+    shop_id = (request.GET.get("shop_id") or "").strip()
+    conflict_only = (request.GET.get("conflict_only") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    suspicious_only = (request.GET.get("suspicious_only") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    try:
+        page = max(int(request.GET.get("page") or 1), 1)
+    except ValueError:
+        return fail("page must be an integer", status=400)
+    try:
+        page_size = min(max(int(request.GET.get("page_size") or 20), 1), 200)
+    except ValueError:
+        return fail("page_size must be an integer", status=400)
+
+    from oversell.seller_sku_maps import list_seller_sku_maps
+
+    data = list_seller_sku_maps(
+        q=q,
+        shop_id=shop_id,
+        conflict_only=conflict_only,
+        suspicious_only=suspicious_only,
+        page=page,
+        page_size=page_size,
+    )
+    can_edit = is_super_admin(request.user) or is_finance(request.user)
+    return ok({**data, "can_edit": can_edit})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_or_finance
+def seller_sku_maps_upsert(request):
+    """更新单店 seller_sku → local_sku，并回填订单行。"""
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        body = {}
+    shop_id = str(body.get("shop_id") or "").strip()
+    seller_sku = str(body.get("seller_sku") or "").strip()
+    local_sku = str(body.get("local_sku") or "").strip()
+    reapply = body.get("reapply_orders", True)
+    if not shop_id or not seller_sku or not local_sku:
+        return fail("shop_id、seller_sku、local_sku 必填", status=400)
+    try:
+        from oversell.seller_sku_maps import upsert_seller_sku_map
+
+        info = upsert_seller_sku_map(
+            shop_id=shop_id,
+            seller_sku=seller_sku,
+            local_sku=local_sku,
+            reapply_orders=bool(reapply),
+        )
+        return ok(info)
+    except ValueError as e:
+        return fail(str(e), status=400)
+    except Exception as e:
+        return fail(f"更新失败: {e}", status=500)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_or_finance
+def seller_sku_maps_fix_all_shops(request):
+    """同一 seller_sku 全店统一 local_sku（如 MX-FHM01 纠偏）。"""
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        body = {}
+    seller_sku = str(body.get("seller_sku") or "").strip()
+    local_sku = str(body.get("local_sku") or "").strip()
+    if not seller_sku or not local_sku:
+        return fail("seller_sku、local_sku 必填", status=400)
+    try:
+        from oversell.seller_sku_maps import fix_seller_sku_all_shops
+
+        info = fix_seller_sku_all_shops(seller_sku, local_sku)
+        return ok(info)
+    except ValueError as e:
+        return fail(str(e), status=400)
+    except Exception as e:
+        return fail(f"更新失败: {e}", status=500)

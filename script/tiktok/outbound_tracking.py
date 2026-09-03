@@ -57,9 +57,23 @@ def build_tracking_index(
             print(f"[出库索引] {label}: 新增 {added} 条，累计 {len(index)} 条")
 
     if fetch_lingxing:
-        _merge(fetch_lingxing_outbound_index(start_time, end_time, verbose=verbose), "领星(3账号)")
+        try:
+            _merge(
+                fetch_lingxing_outbound_index(start_time, end_time, verbose=verbose),
+                "领星(3账号)",
+            )
+        except Exception as exc:
+            if verbose:
+                print(f"⚠️ [出库索引] 领星拉取失败，已跳过: {exc}")
     if fetch_xinhong:
-        _merge(fetch_xinhong_outbound_index(start_time, end_time, verbose=verbose), "芯宏(3号仓)")
+        try:
+            _merge(
+                fetch_xinhong_outbound_index(start_time, end_time, verbose=verbose),
+                "芯宏(3号仓)",
+            )
+        except Exception as exc:
+            if verbose:
+                print(f"⚠️ [出库索引] 芯宏 OMS 拉取失败，已跳过: {exc}")
     if fetch_langex:
         langex_start = langex_start_date or start_time[:10]
         langex_end = langex_end_date or end_time[:10]
@@ -89,3 +103,25 @@ def lookup_outbound_match(
     if not key:
         return None
     return tracking_index.get(key)
+
+
+def lookup_outbound_match_for_order(
+    order: dict[str, Any] | None,
+    tracking_index: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    """先物流 tracking；未命中再按 TikTok 平台单号（芯宏等平台单索引）。"""
+    if not tracking_index or not isinstance(order, dict):
+        return None
+    match = lookup_outbound_match(order.get("tracking_id"), tracking_index)
+    if match:
+        return match
+    for key in ("main_order_id", "order_id"):
+        oid = str(order.get(key) or "").strip()
+        if not oid:
+            continue
+        if oid in tracking_index:
+            return tracking_index[oid]
+        oid_n = normalize_tracking_id(oid)
+        if oid_n and oid_n in tracking_index:
+            return tracking_index[oid_n]
+    return None

@@ -7,7 +7,7 @@ import sys
 from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _ORDER_DIR = Path(__file__).resolve().parent.parent
 _PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -465,9 +465,14 @@ def list_links_for_local_sku(
             str(x.get("shop_id") or ""),
         )
     )
-    # 展示与后续调库存：只保留在售（ACTIVATE）
+    # 展示与后续调库存：只保留在售（ACTIVATE）且店铺仍启用
+    from oversell_app.models import Shop
+
     from .listing_status import filter_onsale_links
 
+    enabled_ids = set(Shop.objects.filter(enabled=True).values_list("shop_id", flat=True))
+    if enabled_ids:
+        out = [x for x in out if str(x.get("shop_id") or "") in enabled_ids]
     return filter_onsale_links(out)
 
 
@@ -483,44 +488,56 @@ def load_inventory_cache(
     links: list[dict[str, Any]],
 ) -> dict[tuple[str, str, str], dict[str, Any]]:
     """批量读缓存 → {(shop, product, sku): {...}}."""
-    _setup_django()
-    from oversell_app.models import ListingInventoryCache
-
-    keys = []
+    keys: list[tuple[str, str, str]] = []
     for lk in links:
         k = _cache_key(lk.get("shop_id", ""), lk.get("product_id", ""), lk.get("sku_id", ""))
         if all(k):
             keys.append(k)
-    if not keys:
+    return load_inventory_cache_for_keys(keys)
+
+
+def load_inventory_cache_for_keys(
+    keys: list[tuple[str, str, str]] | set[tuple[str, str, str]],
+    *,
+    chunk_size: int = 400,
+) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """按链接键批量读 ListingInventoryCache（分块 OR 查询，适合万级链接）。"""
+    _setup_django()
+    from django.db.models import Q
+
+    from oversell_app.models import ListingInventoryCache
+
+    keys_list = list({k for k in keys if k and all(k)})
+    if not keys_list:
         return {}
-    shops = {k[0] for k in keys}
-    products = {k[1] for k in keys}
-    skus = {k[2] for k in keys}
-    wanted = set(keys)
+
     out: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for row in ListingInventoryCache.objects.filter(
-        shop_id__in=shops, product_id__in=products, sku_id__in=skus
-    ):
-        key = (row.shop_id, row.product_id, row.sku_id)
-        if key not in wanted:
-            continue
-        out[key] = {
-            "inventory": row.inventory,
-            "inventory_error": row.error or None,
-            "product_status": row.product_status or None,
-            "inventory_fetched_at": row.fetched_at.isoformat() if row.fetched_at else None,
-        }
+    chunk_size = max(50, int(chunk_size or 400))
+    for i in range(0, len(keys_list), chunk_size):
+        chunk = keys_list[i : i + chunk_size]
+        q = Q()
+        for shop_id, product_id, sku_id in chunk:
+            q |= Q(shop_id=shop_id, product_id=product_id, sku_id=sku_id)
+        for row in ListingInventoryCache.objects.filter(q):
+            key = (row.shop_id, row.product_id, row.sku_id)
+            out[key] = {
+                "inventory": row.inventory,
+                "inventory_error": row.error or None,
+                "product_status": row.product_status or None,
+                "inventory_fetched_at": row.fetched_at.isoformat() if row.fetched_at else None,
+            }
     return out
 
 
 def save_inventory_cache(results: list[dict[str, Any]]) -> int:
-    """把拉取结果 upsert 到缓存表。"""
+    """把拉取结果 upsert 到缓存表（批量写入）。"""
     _setup_django()
+    from django.db.models import Q
     from django.utils import timezone
     from oversell_app.models import ListingInventoryCache
 
     now = timezone.now()
-    n = 0
+    parsed: list[dict[str, Any]] = []
     for r in results:
         sh = str(r.get("shop_id") or "").strip()
         pid = str(r.get("product_id") or "").strip()
@@ -532,21 +549,64 @@ def save_inventory_cache(results: list[dict[str, Any]]) -> int:
             inv_i = int(inv) if inv is not None else None
         except (TypeError, ValueError):
             inv_i = None
-        err = str(r.get("error") or "")[:512]
-        status = str(r.get("product_status") or "")[:64]
-        ListingInventoryCache.objects.update_or_create(
-            shop_id=sh,
-            product_id=pid,
-            sku_id=sid,
-            defaults={
+        parsed.append(
+            {
+                "shop_id": sh,
+                "product_id": pid,
+                "sku_id": sid,
                 "inventory": inv_i,
-                "product_status": status,
-                "error": err,
-                "fetched_at": now,
-            },
+                "product_status": str(r.get("product_status") or "")[:64],
+                "error": str(r.get("error") or "")[:512],
+            }
         )
-        n += 1
-    return n
+    if not parsed:
+        return 0
+
+    q = Q()
+    for row in parsed:
+        q |= Q(
+            shop_id=row["shop_id"],
+            product_id=row["product_id"],
+            sku_id=row["sku_id"],
+        )
+    existing = {
+        (r.shop_id, r.product_id, r.sku_id): r
+        for r in ListingInventoryCache.objects.filter(q)
+    }
+
+    to_create: list[ListingInventoryCache] = []
+    to_update: list[ListingInventoryCache] = []
+    for row in parsed:
+        key = (row["shop_id"], row["product_id"], row["sku_id"])
+        obj = existing.get(key)
+        if obj is None:
+            to_create.append(
+                ListingInventoryCache(
+                    shop_id=row["shop_id"],
+                    product_id=row["product_id"],
+                    sku_id=row["sku_id"],
+                    inventory=row["inventory"],
+                    product_status=row["product_status"],
+                    error=row["error"],
+                    fetched_at=now,
+                )
+            )
+        else:
+            obj.inventory = row["inventory"]
+            obj.product_status = row["product_status"]
+            obj.error = row["error"]
+            obj.fetched_at = now
+            to_update.append(obj)
+
+    if to_create:
+        ListingInventoryCache.objects.bulk_create(to_create, batch_size=500)
+    if to_update:
+        ListingInventoryCache.objects.bulk_update(
+            to_update,
+            ["inventory", "product_status", "error", "fetched_at"],
+            batch_size=500,
+        )
+    return len(parsed)
 
 
 def _attach_inventory_cache(links: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -683,6 +743,7 @@ def list_sku_link_groups(
     _setup_django()
     from oversell_app.models import SkuMetrics, StockSnapshot
 
+    from profit.cost_catalog import catalog_local_sku_key, is_known_local_sku, known_local_sku_key
     from .db import stock_avail_map
 
     page = max(1, int(page or 1))
@@ -709,11 +770,16 @@ def list_sku_link_groups(
     if q:
         qs = qs.filter(local_sku__icontains=q)
 
+    def _catalog_snap(snap) -> bool:
+        return is_known_local_sku(str(getattr(snap, "local_sku", "") or ""))
+
     listing_counts: dict[str, int] = {}
 
     if avail_zero_only or sort_by_links:
         # 需先拿齐候选再过滤/按链接数排序，再分页
-        candidates = list(qs.only("local_sku", "avail").order_by("local_sku"))
+        candidates = [
+            s for s in qs.only("local_sku", "avail").order_by("local_sku") if _catalog_snap(s)
+        ]
         if avail_zero_only:
             snaps_all = [
                 s
@@ -751,12 +817,13 @@ def list_sku_link_groups(
             qs = qs.order_by("-local_sku")
         else:
             qs = qs.order_by("local_sku")
-        total = qs.count()
+        catalog_snaps = [s for s in qs.only("local_sku", "avail") if _catalog_snap(s)]
+        total = len(catalog_snaps)
         total_pages = max(1, (total + page_size - 1) // page_size) if total else 1
         if page > total_pages:
             page = total_pages
         offset = (page - 1) * page_size
-        snaps = list(qs[offset : offset + page_size])
+        snaps = catalog_snaps[offset : offset + page_size]
 
     skus = [s.local_sku for s in snaps]
     metrics = {
@@ -844,11 +911,15 @@ def get_sku_link_detail(
     _setup_django()
     from oversell_app.models import SkuMetrics, StockSnapshot
 
+    from profit.cost_catalog import catalog_local_sku_key, is_known_local_sku, known_local_sku_key
     from .db import stock_avail_map
 
     sku = str(local_sku or "").strip()
     if not sku:
         return None
+    if not is_known_local_sku(sku):
+        return None
+    sku = known_local_sku_key(sku) or catalog_local_sku_key(sku) or sku
     snap = StockSnapshot.objects.filter(local_sku=sku).first()
     if not snap:
         return None
@@ -1093,11 +1164,18 @@ def fetch_listing_inventories(
     links: list[dict[str, Any]],
     *,
     persist: bool = True,
+    max_workers: int | None = None,
+    product_batch_size: int | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """批量拉取链接当前 TikTok 虚拟库存；persist 时写入缓存。
 
     缺 product_id/sku_id 的链接直接记为 skipped，不发 get_product 请求。
+    按 (shop, product) 去重后并发 get_product；支持按商品分批与进度回调。
     """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     from tiktok_open_api_client import TikTokOpenAPIClient, TikTokOpenAPIError
 
     complete, incomplete = partition_listings_by_ids(links)
@@ -1127,56 +1205,75 @@ def fetch_listing_inventories(
             order.append(key)
         by_sp[(sh, pid)].add(sid)
 
-    clients: dict[str, Any] = {}
+    if not by_sp:
+        return results
+
+    cap = int(
+        max_workers
+        if max_workers is not None
+        else getattr(cfg, "INVENTORY_FETCH_MAX_WORKERS", 16) or 16
+    )
+    batch_size = max(
+        1,
+        int(
+            product_batch_size
+            if product_batch_size is not None
+            else getattr(cfg, "INVENTORY_FETCH_PRODUCT_BATCH", 400) or 400
+        ),
+    )
+    product_keys = list(by_sp.keys())
+    total_products = len(product_keys)
+    products_done = 0
     product_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
-    for (sh, pid), sku_ids in by_sp.items():
+    def _fetch_product(sh: str, pid: str) -> tuple[tuple[str, str], dict[str, Any]]:
         try:
-            if sh not in clients:
+            client = TikTokOpenAPIClient.from_shop(sh)
+        except Exception:
+            client = TikTokOpenAPIClient()
+        client.ensure_ready()
+        resp = client.get_product(pid)
+        data = resp.get("data") if isinstance(resp, dict) else None
+        return (sh, pid), data if isinstance(data, dict) else {}
+
+    for batch_start in range(0, total_products, batch_size):
+        if cancel_check and cancel_check():
+            raise RuntimeError("cancelled")
+        batch_products = product_keys[batch_start : batch_start + batch_size]
+        max_workers_batch = min(max(1, cap), max(1, len(batch_products)))
+        with ThreadPoolExecutor(max_workers=max_workers_batch) as pool:
+            futures = {
+                pool.submit(_fetch_product, sh, pid): (sh, pid)
+                for (sh, pid) in batch_products
+            }
+            for fut in as_completed(futures):
+                sh, pid = futures[fut]
                 try:
-                    clients[sh] = TikTokOpenAPIClient.from_shop(sh)
-                except Exception:
-                    clients[sh] = TikTokOpenAPIClient()
-                clients[sh].ensure_ready()
-            resp = clients[sh].get_product(pid)
-            data = resp.get("data") if isinstance(resp, dict) else None
-            product_cache[(sh, pid)] = data if isinstance(data, dict) else {}
-        except TikTokOpenAPIError as e:
-            for sid in sku_ids:
-                results.append(
-                    {
-                        "shop_id": sh,
-                        "product_id": pid,
-                        "sku_id": sid,
-                        "ok": False,
-                        "inventory": None,
-                        "error": str(e),
-                    }
-                )
-            product_cache[(sh, pid)] = {"__error__": str(e)}
-        except Exception as e:
-            for sid in sku_ids:
-                results.append(
-                    {
-                        "shop_id": sh,
-                        "product_id": pid,
-                        "sku_id": sid,
-                        "ok": False,
-                        "inventory": None,
-                        "error": str(e),
-                    }
-                )
-            product_cache[(sh, pid)] = {"__error__": str(e)}
+                    key, data = fut.result()
+                    product_cache[key] = data
+                except TikTokOpenAPIError as e:
+                    product_cache[(sh, pid)] = {"__error__": str(e)}
+                except Exception as e:
+                    product_cache[(sh, pid)] = {"__error__": str(e)}
+
+        products_done = min(total_products, batch_start + len(batch_products))
+        if progress_cb:
+            progress_cb(
+                products_done,
+                total_products,
+                f"刷新商品库存 {products_done}/{total_products}（{len(order)} 条链接）…",
+            )
 
     done: set[tuple[str, str, str]] = {
         (r["shop_id"], r["product_id"], r["sku_id"]) for r in results
     }
+    batch_results: list[dict[str, Any]] = []
     for sh, pid, sid in order:
         if (sh, pid, sid) in done:
             continue
         data = product_cache.get((sh, pid)) or {}
         if data.get("__error__"):
-            results.append(
+            batch_results.append(
                 {
                     "shop_id": sh,
                     "product_id": pid,
@@ -1195,7 +1292,7 @@ def fetch_listing_inventories(
             if str(s.get("id") or "") == sid:
                 qty = _parse_sku_inventory_qty(s)
                 break
-        results.append(
+        batch_results.append(
             {
                 "shop_id": sh,
                 "product_id": pid,
@@ -1206,8 +1303,9 @@ def fetch_listing_inventories(
                 "error": None if qty is not None else "未在商品中找到该 sku_id",
             }
         )
-    # 仅缓存真正请求过的结果（不含缺 ID 跳过）
-    cacheable = [r for r in results if not r.get("skipped")]
+
+    results.extend(batch_results)
+    cacheable = [r for r in batch_results if not r.get("skipped")]
     if persist and cacheable:
         save_inventory_cache(cacheable)
     return results
@@ -1270,6 +1368,23 @@ def update_one_listing_inventory(
                 }
             ]
         )
+    if not dry_run:
+        try:
+            from .feishu_notify import notify_sku_links_inventory_action
+
+            notify_sku_links_inventory_action(
+                action_code="manual_one",
+                local_sku=str((log_meta or {}).get("local_sku") or ""),
+                quantity=int(quantity),
+                dry_run=dry_run,
+                ok=ok and not bool(row.get("skipped")),
+                created_by=str((log_meta or {}).get("created_by") or ""),
+                updates=[{**row_ids, "quantity": int(quantity)}],
+                api_results=list(api or []),
+                error=str(row.get("error") or ""),
+            )
+        except Exception as exc:
+            print(f"[oversell] SKU链接飞书通知失败: {exc}")
     return {
         "ok": ok,
         "skipped": bool(row.get("skipped")),
@@ -1437,6 +1552,30 @@ def bulk_set_inventory_for_local_sku(
         note += f"；不可改状态跳过 {len(skipped)} 条"
     if combo_forced_zero:
         note += f"；组合链接成员缺货强制设 0：{combo_forced_zero} 条"
+
+    if not dry_run:
+        try:
+            from .feishu_notify import notify_sku_links_inventory_action
+
+            notify_sku_links_inventory_action(
+                action_code="bulk_set",
+                local_sku=sku,
+                quantity=qty,
+                dry_run=dry_run,
+                ok=len(hard_failed) == 0,
+                created_by=str((log_meta or {}).get("created_by") or ""),
+                updates=updates,
+                api_results=list(api_results or []),
+                note=note,
+                error=str(hard_failed[0].get("error") or "") if hard_failed else "",
+                extra={
+                    "rejected_cross_community_count": len(rejected),
+                    "combo_forced_zero_count": combo_forced_zero,
+                    "incomplete_count": len(skipped_incomplete),
+                },
+            )
+        except Exception as exc:
+            print(f"[oversell] SKU链接飞书通知失败: {exc}")
 
     return {
         "ok": len(hard_failed) == 0,
@@ -1716,7 +1855,27 @@ def _batch_collect_zero_listings(
             continue
         seen_inc.add(k)
         uniq_inc.append(row)
-    return updates, uniq_inc, sku_link_counts
+
+    by_canon_links: dict[str, list[dict[str, Any]]] = {c: [] for c in canons}
+    if global_seen:
+        from .link_guard import load_catalog_by_listing_keys
+
+        cmap = load_catalog_by_listing_keys(global_seen)
+        for canon in canons:
+            for sh, pid, sid in by_canon.get(canon) or set():
+                if (sh, pid, sid) not in global_seen:
+                    continue
+                cat = cmap.get((sh, pid, sid)) or {}
+                by_canon_links[canon].append(
+                    {
+                        "shop_id": sh,
+                        "product_id": pid,
+                        "sku_id": sid,
+                        "seller_sku": str(cat.get("seller_sku") or ""),
+                    }
+                )
+
+    return updates, uniq_inc, sku_link_counts, by_canon_links
 
 
 def _cache_rows_from_zero_api_results(
@@ -1744,6 +1903,204 @@ def _cache_rows_from_zero_api_results(
                 }
             )
     return rows
+
+
+def simulate_zero_inventory_for_skus(
+    local_skus: list[str],
+    *,
+    require_empty_community: bool = True,
+    skip_already_zero: bool = True,
+) -> dict[str, Any]:
+    """
+    调零演练：与 zero_links_for_local_sku 相同选链规则，不调用 TikTok API、不写日志。
+    """
+    _setup_django()
+    from .db import stock_avail_map
+    from .inventory_zero import partition_listings_by_ids
+    from .link_guard import filter_links_for_plan
+
+    alias = _AliasIndex()
+    stock_map = stock_avail_map()
+
+    skus: list[str] = []
+    seen_ci: set[str] = set()
+    for raw in local_skus or []:
+        sku = str(raw or "").strip()
+        if not sku:
+            continue
+        low = sku.lower()
+        if low in seen_ci:
+            continue
+        seen_ci.add(low)
+        skus.append(sku)
+
+    if not skus:
+        return {"ok": False, "error": "请至少输入一个 local_sku"}
+
+    items: list[dict[str, Any]] = []
+    global_would_zero: set[tuple[str, str, str]] = set()
+
+    for sku in skus:
+        members = alias.members(sku)
+        community_avail = int(alias.community_avail(sku, stock_map))
+        blocked = bool(require_empty_community and community_avail > 0)
+        block_reason = (
+            (
+                f"共同体库存合计 avail={community_avail}>0，真实调零会被拒绝"
+                "（避免误伤同组仍有货的 SKU）"
+            )
+            if blocked
+            else None
+        )
+
+        row: dict[str, Any] = {
+            "local_sku": sku,
+            "community_avail": community_avail,
+            "community_members": members,
+            "blocked": blocked,
+            "block_reason": block_reason,
+            "would_zero_count": 0,
+            "skipped_already_zero_count": 0,
+            "incomplete_count": 0,
+            "rejected_cross_community_count": 0,
+            "links": [],
+            "rejected_cross_community": [],
+            "incomplete": [],
+        }
+
+        if blocked:
+            items.append(row)
+            continue
+
+        links = list_links_for_local_sku(sku, alias=alias)
+        allowed, rejected = filter_links_for_plan(sku, links)
+        complete, incomplete = partition_listings_by_ids(allowed)
+
+        updates: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str, str]] = set()
+        for lk in complete:
+            sh = str(lk.get("shop_id") or "").strip()
+            pid = str(lk.get("product_id") or "").strip()
+            sid = str(lk.get("sku_id") or "").strip()
+            key = (sh, pid, sid)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            updates.append(
+                {
+                    "shop_id": sh,
+                    "product_id": pid,
+                    "sku_id": sid,
+                    "quantity": 0,
+                    "seller_sku": lk.get("seller_sku"),
+                    "local_sku": sku,
+                }
+            )
+
+        skipped_already_zero: list[dict[str, Any]] = []
+        operable = updates
+        if skip_already_zero and updates:
+            cache = load_inventory_cache(updates)
+            kept: list[dict[str, Any]] = []
+            for u in updates:
+                key = (u["shop_id"], u["product_id"], u["sku_id"])
+                c = cache.get(key) or {}
+                inv = c.get("inventory")
+                if inv is not None and int(inv) == 0 and not c.get("inventory_error"):
+                    skipped_already_zero.append(
+                        {
+                            **u,
+                            "inventory": 0,
+                            "status": "skipped_already_zero",
+                            "reason": "缓存已是 0",
+                        }
+                    )
+                    continue
+                kept.append(u)
+            operable = kept
+
+        link_rows: list[dict[str, Any]] = []
+        if operable:
+            cache = load_inventory_cache(operable)
+            for u in operable:
+                key = (u["shop_id"], u["product_id"], u["sku_id"])
+                c = cache.get(key) or {}
+                inv_raw = c.get("inventory")
+                link_rows.append(
+                    {
+                        "local_sku": sku,
+                        "shop_id": u["shop_id"],
+                        "product_id": u["product_id"],
+                        "sku_id": u["sku_id"],
+                        "seller_sku": u.get("seller_sku"),
+                        "inventory": (
+                            int(inv_raw) if inv_raw is not None else None
+                        ),
+                        "inventory_error": c.get("inventory_error") or None,
+                        "target_qty": 0,
+                        "status": "would_zero",
+                    }
+                )
+                global_would_zero.add(key)
+
+        for s in skipped_already_zero:
+            link_rows.append(s)
+
+        for lk in incomplete:
+            row["incomplete"].append(
+                {
+                    "local_sku": sku,
+                    "shop_id": lk.get("shop_id"),
+                    "seller_sku": lk.get("seller_sku"),
+                    "product_id": lk.get("product_id"),
+                    "sku_id": lk.get("sku_id"),
+                    "status": "incomplete",
+                    "reason": "缺 product_id/sku_id",
+                }
+            )
+
+        rej_sample: list[dict[str, Any]] = []
+        for r in rejected:
+            rej_sample.append(
+                {
+                    "shop_id": r.get("shop_id"),
+                    "product_id": r.get("product_id"),
+                    "sku_id": r.get("sku_id"),
+                    "seller_sku": r.get("seller_sku"),
+                    "link_owner_local_sku": r.get("link_owner_local_sku"),
+                    "reject_reason": r.get("reject_reason") or "cross_community",
+                    "status": "rejected_cross_community",
+                }
+            )
+
+        row["links"] = link_rows
+        row["rejected_cross_community"] = rej_sample[:50]
+        row["would_zero_count"] = len(
+            [x for x in link_rows if x.get("status") == "would_zero"]
+        )
+        row["skipped_already_zero_count"] = len(skipped_already_zero)
+        row["incomplete_count"] = len(row["incomplete"])
+        row["rejected_cross_community_count"] = len(rejected)
+        items.append(row)
+
+    blocked_n = sum(1 for x in items if x.get("blocked"))
+    would_zero_n = sum(int(x.get("would_zero_count") or 0) for x in items)
+    skip_zero_n = sum(int(x.get("skipped_already_zero_count") or 0) for x in items)
+    incomplete_n = sum(int(x.get("incomplete_count") or 0) for x in items)
+    rejected_n = sum(int(x.get("rejected_cross_community_count") or 0) for x in items)
+
+    return {
+        "ok": True,
+        "dry_run": True,
+        "sku_count": len(items),
+        "blocked_sku_count": blocked_n,
+        "would_zero_link_count": would_zero_n,
+        "unique_would_zero_link_count": len(global_would_zero),
+        "skipped_already_zero_count": skip_zero_n,
+        "incomplete_count": incomplete_n,
+        "rejected_cross_community_count": rejected_n,
+        "items": items,
+    }
 
 
 def zero_links_for_local_sku(
@@ -2015,7 +2372,7 @@ def zero_links_for_empty_stock_skus(
             "message": f"批量解析 {len(empty_canons)} 个共同体链接…",
         }
     )
-    updates, skipped_incomplete, sku_link_counts = _batch_collect_zero_listings(
+    updates, skipped_incomplete, sku_link_counts, _by_canon_links = _batch_collect_zero_listings(
         empty_canons,
         alias=alias,
     )

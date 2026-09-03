@@ -106,7 +106,7 @@ def plan_outbound_fetches(
 ) -> dict[str, Any]:
     """
     规划本次需要拉蓝舸的日期缺口。
-    毛利算上月已完成单时 overlap_days=0；返回 gaps 为空则只读 MapTracking。
+    毛利算上月已完成单时 overlap_days=0；返回 gaps 为空则只读 MapTracking（不再重复拉 API）。
     """
     start = _parse_day(start_date)
     end = _parse_day(end_date)

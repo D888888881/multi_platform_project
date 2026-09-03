@@ -92,9 +92,16 @@ WH3_STORAGE_RATE = 0.02
 STORAGE_RATE = 0.02
 LIULIN_OP_FEE_MXN = 10.0
 SUNZONG_OP_FEE_MXN = 15.0
-WH2_ORDER_FEE_CNY = 3.0
-WH2_EXTRA_PIECE_FEE_CNY = 2.0
-WH2_EXTRA_KG_FEE_CNY = 1.0
+
+# 美妆2号仓 · 领星平台物流面单代发出库（CNY/单）
+WH2_OUTBOUND_FEE_TIERS: list[tuple[float, float, float]] = [
+    (0, 0.5, 5.0),
+    (0.5, 1, 6.0),
+]
+WH2_WEIGHT_SURCHARGE_PER_KG_CNY = 1.0
+WH2_ADDITIONAL_ITEM_FEE_CNY = 2.0
+WH2_DEFAULT_WEIGHT_KG = 0.3
+WH2_MAX_PACKAGE_KG = 60.0
 
 
 def _active_rates() -> dict:
@@ -120,32 +127,17 @@ def _active_rates() -> dict:
             "version_label": "v1",
         }
 
-# 3号仓：单件入库+出库合计操作费（CNY），区间规则 lower < X ≤ upper
-WAREHOUSE3_UNIT_OP_FEE_TIERS = [
-    (0, 0.5, 8.0),
-    (0.5, 1, 8.5),
-    (1, 2, 9.5),
-    (2, 5, 11.5),
-    (5, 10, 20.0),
-    (10, 20, 26.0),
-    (20, 30, 35.0),
-    (30, 35, 47.0),
-    (35, 40, 55.0),
-    (40, 45, 63.0),
-    (45, 50, 71.0),
-    (50, 55, 79.0),
-    (55, 10_000, 87.0),
-]
-
-# 蓝舸仓（Weight_product.xlsx）沿用的重量档操作费（MXN）
+# 蓝舸仓等：墨西哥一件代发操作费（MXN），区间 lower < weight ≤ upper
 INBOUND_OP_FEE_TIERS = [
     (0, 0.5, 5),
     (0.5, 1, 7),
     (1, 5, 9),
     (5, 10, 12),
     (10, 30, 15),
+    (30, 10_000, 20),
 ]
-OUTBOUND_OP_FEE_TIERS = [
+# 出库：订单处理费（首件）+ 续件费/PCS（第 2 件起）
+OUTBOUND_ORDER_FEE_TIERS = [
     (0, 0.5, 5),
     (0.5, 1, 5),
     (1, 2, 7),
@@ -153,8 +145,41 @@ OUTBOUND_OP_FEE_TIERS = [
     (3, 5, 15),
     (5, 10, 20),
     (10, 20, 30),
+    (20, 10_000, 40),
 ]
+OUTBOUND_ADDITIONAL_FEE_TIERS = [
+    (0, 0.5, 5),
+    (0.5, 1, 5),
+    (1, 2, 6),
+    (2, 3, 6),
+    (3, 5, 6),
+    (5, 10, 6),
+    (10, 20, 10),
+    (20, 10_000, 20),
+]
+# 兼容旧引用
+OUTBOUND_OP_FEE_TIERS = OUTBOUND_ORDER_FEE_TIERS
 DEFAULT_WAREHOUSE_OP_FEE_MXN = 10.0
+
+# 芯宏 · 美妆3号仓：一件代发出库打包操作费（CNY/包裹，价目表原生人民币）
+XINHONG_WH3_ADDITIONAL_FEE_CNY = 2.0
+# (lower, upper, 操作费, 包材费)
+XINHONG_WH3_OP_FEE_TIERS: list[tuple[float, float, float, float]] = [
+    (0, 0.5, 4.0, 1.0),
+    (0.5, 1, 4.5, 1.0),
+    (1, 2, 5.0, 1.0),
+    (2, 5, 5.5, 2.0),
+    (5, 10, 8.0, 5.0),
+    (10, 20, 12.0, 5.0),
+    (20, 30, 17.0, 5.0),
+    (30, 35, 25.0, 5.0),
+    (35, 40, 30.0, 5.0),
+    (40, 45, 35.0, 5.0),
+    (45, 50, 40.0, 5.0),
+    (50, 55, 45.0, 5.0),
+    (55, 10_000, 50.0, 5.0),
+]
+XINHONG_WH3_DEFAULT_WEIGHT_KG = 0.3
 
 
 def _safe_float(value) -> float:
@@ -202,8 +227,87 @@ def calc_inbound_op_fee_mxn(weight_kg: float) -> float:
     return _tier_fee_mxn(weight_kg, INBOUND_OP_FEE_TIERS)
 
 
+def calc_outbound_order_fee_mxn(weight_kg: float) -> float:
+    """出库订单处理费（首件）。"""
+    return _tier_fee_mxn(weight_kg, OUTBOUND_ORDER_FEE_TIERS)
+
+
+def calc_outbound_additional_fee_mxn(weight_kg: float) -> float:
+    """出库续件费 / 件（第 2 件起）。"""
+    return _tier_fee_mxn(weight_kg, OUTBOUND_ADDITIONAL_FEE_TIERS)
+
+
 def calc_outbound_op_fee_mxn(weight_kg: float) -> float:
-    return _tier_fee_mxn(weight_kg, OUTBOUND_OP_FEE_TIERS)
+    return calc_outbound_order_fee_mxn(weight_kg)
+
+
+def _xinhong_wh3_tier_fees(weight_kg: float) -> tuple[float, float]:
+    """芯宏3号仓：操作费 + 包材费（CNY）。"""
+    w = weight_kg if weight_kg > 0 else XINHONG_WH3_DEFAULT_WEIGHT_KG
+    for lower, upper, op_fee, pack_fee in XINHONG_WH3_OP_FEE_TIERS:
+        if lower < w <= upper:
+            return float(op_fee), float(pack_fee)
+    return 0.0, 0.0
+
+
+def calc_xinhong_warehouse3_op_fee(weight_kg: float, qty: int) -> dict[str, float]:
+    """
+    芯宏 · 美妆3号仓操作费（CNY）：
+    操作费 + 续件费×(件数−1) + 包材费（每单一次）。
+    例：20kg×3 件 → 12 + 2×2 + 5 = 21 CNY
+    """
+    q = max(1, int(qty or 1))
+    op_fee, pack_fee = _xinhong_wh3_tier_fees(weight_kg)
+    additional = XINHONG_WH3_ADDITIONAL_FEE_CNY * max(0, q - 1)
+    total_cny = op_fee + additional + pack_fee
+    fx = float(_active_rates()["exchange_rate"])
+    mxn = total_cny / fx if fx > 0 else 0.0
+    outbound_cny = op_fee + additional
+    return {
+        "weight_kg": weight_kg if weight_kg > 0 else 0.0,
+        "xinhong_op_fee_cny": op_fee,
+        "xinhong_packaging_fee_cny": pack_fee,
+        "xinhong_additional_fee_cny": additional,
+        "warehouse_op_fee_cny": total_cny,
+        "warehouse_op_fee_mxn": mxn,
+        "inbound_op_fee_mxn": (pack_fee / fx) if fx > 0 else 0.0,
+        "outbound_op_fee_mxn": (outbound_cny / fx) if fx > 0 else 0.0,
+        "unit_warehouse_op_fee_mxn": (total_cny / q / fx) if fx > 0 and q else 0.0,
+    }
+
+
+def calc_dropship_op_fee_mxn(weight_kg: float, qty: int) -> dict[str, float]:
+    """
+    蓝舸等 · 墨西哥一件代发操作费（MXN）：
+    - 首件：入库 1 次 + 出库订单处理费
+    - 第 2 件起：仅出库续件费（不再计入库）
+    例 0.3kg×1 → 5+5=10；×3 → 10+5+5=20
+    """
+    q = max(1, int(qty or 1))
+    if weight_kg <= 0:
+        add_pc = DEFAULT_WAREHOUSE_OP_FEE_MXN / 2
+        total = DEFAULT_WAREHOUSE_OP_FEE_MXN + add_pc * max(0, q - 1)
+        return {
+            "weight_kg": 0.0,
+            "inbound_op_fee_mxn": 0.0,
+            "outbound_op_fee_mxn": total,
+            "unit_warehouse_op_fee_mxn": DEFAULT_WAREHOUSE_OP_FEE_MXN,
+            "warehouse_op_fee_mxn": total,
+        }
+    inbound_once = calc_inbound_op_fee_mxn(weight_kg)
+    order_fee = calc_outbound_order_fee_mxn(weight_kg)
+    add_pc = calc_outbound_additional_fee_mxn(weight_kg)
+    inbound_total = inbound_once
+    outbound_total = order_fee + add_pc * max(0, q - 1)
+    total_mxn = inbound_total + outbound_total
+    unit_first = inbound_once + order_fee
+    return {
+        "weight_kg": weight_kg,
+        "inbound_op_fee_mxn": inbound_total,
+        "outbound_op_fee_mxn": outbound_total,
+        "unit_warehouse_op_fee_mxn": unit_first,
+        "warehouse_op_fee_mxn": total_mxn,
+    }
 
 
 def is_sample_order(order: dict) -> bool:
@@ -218,6 +322,80 @@ def is_sample_order(order: dict) -> bool:
     return (origin - discount) <= 0.01
 
 
+def _seller_sku_mapped_local(order: dict) -> str:
+    """MapSellerSku / 订单 enrichment 里已有的 seller→local 映射。"""
+    seller = _norm_sku(order.get("sku") or order.get("seller_sku"))
+    if not seller:
+        return ""
+    mapped = _norm_sku(order.get("seller_sku_map_local"))
+    if mapped and mapped != seller:
+        return mapped
+    try:
+        from oversell.db import get_seller_local_sku
+
+        shop_id = str(order.get("shop_id") or "").strip() or None
+        hit = get_seller_local_sku(seller, shop_id=shop_id)
+        if hit:
+            return _norm_sku(hit)
+    except Exception:
+        pass
+    return ""
+
+
+def _coerce_or_keep_local_sku(sku: str, *, purchase_keys: set[str] | None = None) -> str:
+    s = _norm_sku(sku)
+    if not s:
+        return ""
+    try:
+        from oversell.sku_alias import coerce_known_local_sku
+
+        hit = coerce_known_local_sku(s)
+        if hit:
+            return hit
+    except ImportError:
+        pass
+    keys = purchase_keys or set()
+    if keys and s in keys:
+        return s
+    return s
+
+
+def _local_sku_after_tracking_match(
+    order: dict,
+    match: dict,
+    *,
+    purchase_keys: set[str] | None = None,
+) -> str:
+    """
+    tracking 命中后的 local_sku：
+    1) 卖家 SKU 已有映射 → 用映射
+    2) 否则 → 出库详情 customerSku（索引里的 local_sku）
+    """
+    mapped = _seller_sku_mapped_local(order)
+    if mapped:
+        return _coerce_or_keep_local_sku(mapped, purchase_keys=purchase_keys) or mapped
+    raw = _norm_sku(match.get("local_sku"))
+    return _coerce_or_keep_local_sku(raw, purchase_keys=purchase_keys) or raw
+
+
+def _physical_qty_from_seller_naming(seller_sku: str, *, order_qty: int = 1) -> int | None:
+    """卖家 SKU 命名件数（如 MX-FHM03→3）；无规则返回 None。"""
+    q = max(1, int(order_qty or 1))
+    try:
+        from oversell.sku_naming import mx_fhm_ship_qty
+
+        n = mx_fhm_ship_qty(seller_sku)
+        if n:
+            return n * q
+    except ImportError:
+        pass
+    parsed = parse_seller_sku(seller_sku)
+    mult = max(1, int(parsed.pcs or 1))
+    if mult > 1 or (parsed.parts and parsed.parts[0] == "MX-FHM"):
+        return mult * q
+    return None
+
+
 def resolve_order_outbound(
     order: dict,
     tracking_index: dict[str, dict],
@@ -226,51 +404,83 @@ def resolve_order_outbound(
 ) -> tuple[str, str]:
     """
     解析 (local_sku, 海外仓)，优先级：
-    1) tracking 出库匹配（蓝舸等，真相）
+    1) tracking 出库匹配 → 有卖家映射用映射，否则用出库详情 local_sku
     2) seller_sku → local_sku 字典
     3) DB local_sku_hint（且不得等于卖家 SKU，避免把 TK-xxx-2PCS 当仓 SKU）
     4) 用采购表校验：seller / 去包装后缀 / 去 TK- 前缀
-    禁止：无依据时把 seller_sku 直接当 local_sku
+    禁止：无依据时把 seller_sku 直接当 local_sku；禁止采纳非货盘 SKU
     """
     import re
 
+    try:
+        from oversell.sku_alias import coerce_known_local_sku
+    except ImportError:
+        coerce_known_local_sku = None  # type: ignore[assignment,misc]
+
+    def _known(sku: str) -> str:
+        if not sku:
+            return ""
+        if coerce_known_local_sku is not None:
+            return coerce_known_local_sku(sku) or ""
+        return sku if purchase_keys and sku in (purchase_keys or set()) else ""
+
     match = lookup_outbound_match(order.get("tracking_id"), tracking_index)
+    if not match and isinstance(order, dict):
+        try:
+            from outbound_tracking import lookup_outbound_match_for_order
+
+            match = lookup_outbound_match_for_order(order, tracking_index)
+        except ImportError:
+            pass
     if match and match.get("local_sku"):
-        return (
-            _norm_sku(match.get("local_sku")),
-            match.get("warehouse", DEFAULT_WAREHOUSE_LABEL) or DEFAULT_WAREHOUSE_LABEL,
+        ls = _local_sku_after_tracking_match(
+            order, match, purchase_keys=purchase_keys
         )
+        if ls:
+            return (
+                ls,
+                match.get("warehouse", DEFAULT_WAREHOUSE_LABEL) or DEFAULT_WAREHOUSE_LABEL,
+            )
 
     seller = _norm_sku(order.get("sku") or order.get("seller_sku"))
-    mapped = _norm_sku(order.get("seller_sku_map_local"))
+    mapped = _known(_norm_sku(order.get("seller_sku_map_local")))
     if mapped and mapped != seller:
         return mapped, DEFAULT_WAREHOUSE_LABEL
-    if mapped and purchase_keys and mapped in purchase_keys:
-        return mapped, DEFAULT_WAREHOUSE_LABEL
 
-    hint = _norm_sku(order.get("local_sku_hint") or order.get("local_sku"))
+    hint = _known(_norm_sku(order.get("local_sku_hint") or order.get("local_sku")))
     if hint and hint != seller:
-        return hint, DEFAULT_WAREHOUSE_LABEL
-    if hint and purchase_keys and hint in purchase_keys:
         return hint, DEFAULT_WAREHOUSE_LABEL
 
     keys = purchase_keys or set()
     if seller and keys:
-        candidates: list[str] = []
-        no_pack = re.sub(r"-\d+PCS$", "", seller, flags=re.I).strip()
-        for raw in (seller, no_pack):
-            if not raw:
-                continue
-            if raw not in candidates:
-                candidates.append(raw)
-            no_tk = re.sub(r"^TK-", "", raw, flags=re.I).strip()
-            if no_tk and no_tk not in candidates:
-                candidates.append(no_tk)
-        matched = [c for c in candidates if c in keys]
-        if matched:
-            # 优先非 TK- 前缀、更短的仓 SKU（避免 TK-ABX006 压过 ABX006）
-            matched.sort(key=lambda x: (x.upper().startswith("TK-"), len(x), x))
-            return matched[0], DEFAULT_WAREHOUSE_LABEL
+        parsed = parse_seller_sku(seller)
+        if parsed.is_combo and len(parsed.parts) > 1:
+            try:
+                from oversell.sku_alias import combo_local_display
+
+                resolved = [_known(_norm_sku(p)) for p in parsed.parts]
+                if all(resolved):
+                    display = combo_local_display(resolved)
+                    if display:
+                        return display, DEFAULT_WAREHOUSE_LABEL
+            except Exception:
+                pass
+        else:
+            candidates: list[str] = []
+            no_pack = re.sub(r"-\d+PCS$", "", seller, flags=re.I).strip()
+            for raw in (seller, no_pack):
+                if not raw:
+                    continue
+                if raw not in candidates:
+                    candidates.append(raw)
+                no_tk = re.sub(r"^TK-", "", raw, flags=re.I).strip()
+                if no_tk and no_tk not in candidates:
+                    candidates.append(no_tk)
+            matched = [_known(c) for c in candidates]
+            matched = [c for c in matched if c]
+            if matched:
+                matched.sort(key=lambda x: (x.upper().startswith("TK-"), len(x), x))
+                return matched[0], DEFAULT_WAREHOUSE_LABEL
 
     return "", DEFAULT_WAREHOUSE_LABEL
 
@@ -344,10 +554,15 @@ def _resolve_part_local_sku(part_sku: str, purchase_keys: set[str]) -> str:
             )
 
         matched.sort(key=_rank)
-        return matched[0]
+        try:
+            from oversell.sku_alias import coerce_known_local_sku
+
+            return coerce_known_local_sku(matched[0]) or ""
+        except Exception:
+            return matched[0] if matched[0] in keys else ""
 
     try:
-        from oversell.sku_alias import is_known_warehouse_sku, resolve_alias_local_sku
+        from oversell.sku_alias import coerce_known_local_sku, is_known_warehouse_sku, resolve_alias_local_sku
 
         for cand in naming_base_candidates(part_sku):
             alias = resolve_alias_local_sku(cand)
@@ -359,7 +574,14 @@ def _resolve_part_local_sku(part_sku: str, purchase_keys: set[str]) -> str:
         pass
 
     part = _norm_sku(part_sku)
-    return part if part and part in keys else ""
+    try:
+        from oversell.sku_alias import coerce_known_local_sku
+
+        if part:
+            return coerce_known_local_sku(part) or ""
+    except Exception:
+        pass
+    return ""
 
 
 def _community_canonical_local(local_sku: str) -> str:
@@ -397,6 +619,32 @@ def _sum_target_physical_qty(targets: list[tuple[str, int]], *, fallback: int) -
     return max(1, sum(max(1, int(q)) for _, q in targets))
 
 
+def _outbound_physical_qty_from_match(match: dict | None) -> int | None:
+    """已出库且索引带 outbound_qty 时，用于成本件数。"""
+    if not match:
+        return None
+    try:
+        from langex_pack_state import is_langex_pack_counted, normalize_langex_pack_state
+
+        state = normalize_langex_pack_state(
+            match.get("pack_state") or match.get("state")
+        )
+        if not is_langex_pack_counted(state):
+            return None
+    except Exception:
+        pass
+    raw = match.get("outbound_qty")
+    if raw in (None, ""):
+        raw = match.get("qty")
+    if raw in (None, ""):
+        return None
+    try:
+        q = int(float(raw))
+        return q if q > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _finalize_combo_cost_lines(
     lines: list[ProfitCostLine],
     *,
@@ -431,6 +679,13 @@ def _finalize_combo_cost_lines(
         return merged, canon
 
     display = "+".join(ln.local_sku for ln in lines if ln.local_sku)
+    try:
+        from oversell.sku_alias import is_valid_persisted_local_sku
+
+        if display and not is_valid_persisted_local_sku(display):
+            display = ""
+    except Exception:
+        pass
     return lines, display
 
 
@@ -458,16 +713,32 @@ def build_profit_cost_lines(
         targets = [(seller_sku, order_qty)] if seller_sku else []
 
     warehouse = DEFAULT_WAREHOUSE_LABEL
-    match = lookup_outbound_match(order.get("tracking_id"), tracking_index)
-    tracked = _norm_sku(match.get("local_sku")) if match and match.get("local_sku") else ""
+    try:
+        from outbound_tracking import lookup_outbound_match_for_order
+
+        match = lookup_outbound_match_for_order(order, tracking_index)
+    except ImportError:
+        match = lookup_outbound_match(order.get("tracking_id"), tracking_index)
+    tracked = ""
+    if match and match.get("local_sku"):
+        tracked = _local_sku_after_tracking_match(
+            order, match, purchase_keys=keys
+        )
+    outbound_qty = _outbound_physical_qty_from_match(match)
     if match and tracked:
         warehouse = match.get("warehouse", DEFAULT_WAREHOUSE_LABEL) or DEFAULT_WAREHOUSE_LABEL
 
     lines: list[ProfitCostLine] = []
     if len(targets) == 1:
         part, phys_qty = targets[0]
-        if tracked and _locals_same_community([tracked, _resolve_part_local_sku(part, keys) or tracked]):
-            local = _community_canonical_local(tracked)
+        if tracked:
+            local = tracked
+            if outbound_qty:
+                phys_qty = outbound_qty
+            else:
+                named = _physical_qty_from_seller_naming(seller_sku, order_qty=order_qty)
+                if named:
+                    phys_qty = named
         else:
             local, wh = resolve_order_outbound(order, tracking_index, purchase_keys=keys)
             if not local:
@@ -597,65 +868,54 @@ def load_sku_weight() -> dict[str, float]:
     return dict(weights)
 
 
-def calc_warehouse2_op_fee_cny(weight_kg: float, qty: int) -> float:
+def calc_warehouse2_op_fee(weight_kg: float, qty: int) -> dict[str, float]:
     """
-    美妆2号仓操作费（CNY）：
-    入库订单费 3 + 一件代发服务费 + 续重费 + 续件费。
+    美妆2号仓 · 平台物流面单代发出库（CNY）：
+    操作费(按重量档) + 续重(总重>1kg 时 1元/kg) + 续件 2×(件数−1)
     """
-    if weight_kg <= 0 or qty <= 0:
-        return 0.0
+    q = max(1, int(qty or 1))
+    raw_w = weight_kg if weight_kg > 0 else WH2_DEFAULT_WEIGHT_KG
+    w = min(float(raw_w), WH2_MAX_PACKAGE_KG)
 
-    if weight_kg <= 0.5:
-        service_fee = 5.0
-    elif weight_kg <= 1.0:
-        service_fee = 6.0
+    if w <= 0.5:
+        base_cny = 5.0
+    elif w <= 1.0:
+        base_cny = 6.0
     else:
-        service_fee = 6.0 + (weight_kg - 1.0) * WH2_EXTRA_KG_FEE_CNY
+        base_cny = 6.0 + (w - 1.0) * WH2_WEIGHT_SURCHARGE_PER_KG_CNY
 
-    extra_piece_fee = max(0, qty - 1) * WH2_EXTRA_PIECE_FEE_CNY
-    return WH2_ORDER_FEE_CNY + service_fee + extra_piece_fee
+    additional_cny = WH2_ADDITIONAL_ITEM_FEE_CNY * max(0, q - 1)
+    total_cny = base_cny + additional_cny
+    fx = float(_active_rates()["exchange_rate"])
+    mxn = total_cny / fx if fx > 0 else 0.0
+    return {
+        "weight_kg": weight_kg if weight_kg > 0 else 0.0,
+        "wh2_base_fee_cny": base_cny,
+        "wh2_additional_item_fee_cny": additional_cny,
+        "warehouse_op_fee_cny": total_cny,
+        "warehouse_op_fee_mxn": mxn,
+        "inbound_op_fee_mxn": 0.0,
+        "outbound_op_fee_mxn": mxn,
+        "unit_warehouse_op_fee_mxn": (mxn / q) if q else 0.0,
+    }
+
+
+def calc_warehouse2_op_fee_cny(weight_kg: float, qty: int) -> float:
+    """美妆2号仓操作费（CNY）。"""
+    return calc_warehouse2_op_fee(weight_kg, qty)["warehouse_op_fee_cny"]
 
 
 def calc_warehouse3_op_fee_cny(weight_kg: float, qty: int) -> float:
-    """美妆3号仓操作费（CNY）：按单件重量档计费后乘以件数。"""
-    if weight_kg <= 0 or qty <= 0:
-        return 0.0
-    unit_fee = _tier_fee(weight_kg, WAREHOUSE3_UNIT_OP_FEE_TIERS)
-    return unit_fee * qty
+    """美妆3号仓（芯宏）操作费（CNY）。"""
+    return calc_xinhong_warehouse3_op_fee(weight_kg, qty)["warehouse_op_fee_cny"]
 
 
 def calc_lange_warehouse_op_fee(weight_kg: float, qty: int) -> dict:
-    """
-    蓝舸仓操作费（MXN）：
-    - 首件：入库 + 出库
-    - 续件：仅出库（同重量档），入库只计一次
-    即 total = inbound + outbound × 物理件数
-    """
+    """蓝舸仓 · 墨西哥一件代发（MXN → CNY）。"""
     fx = float(_active_rates()["exchange_rate"])
-    q = max(1, int(qty or 1))
-    if weight_kg <= 0:
-        fee_mxn = DEFAULT_WAREHOUSE_OP_FEE_MXN
-        return {
-            "weight_kg": 0.0,
-            "inbound_op_fee_mxn": 0.0,
-            "outbound_op_fee_mxn": 0.0,
-            "unit_warehouse_op_fee_mxn": fee_mxn,
-            "warehouse_op_fee_mxn": fee_mxn,
-            "warehouse_op_fee_cny": fee_mxn * fx,
-        }
-
-    inbound_op_fee_mxn = calc_inbound_op_fee_mxn(weight_kg)
-    outbound_unit_mxn = calc_outbound_op_fee_mxn(weight_kg)
-    unit_warehouse_op_fee_mxn = inbound_op_fee_mxn + outbound_unit_mxn
-    warehouse_op_fee_mxn = inbound_op_fee_mxn + outbound_unit_mxn * q
-    return {
-        "weight_kg": weight_kg,
-        "inbound_op_fee_mxn": inbound_op_fee_mxn,
-        "outbound_op_fee_mxn": outbound_unit_mxn * q,
-        "unit_warehouse_op_fee_mxn": unit_warehouse_op_fee_mxn,
-        "warehouse_op_fee_mxn": warehouse_op_fee_mxn,
-        "warehouse_op_fee_cny": warehouse_op_fee_mxn * fx,
-    }
+    fee = calc_dropship_op_fee_mxn(weight_kg, qty)
+    fee["warehouse_op_fee_cny"] = fee["warehouse_op_fee_mxn"] * fx
+    return fee
 
 
 def calc_oms_warehouse_fees(
@@ -703,11 +963,20 @@ def calc_oms_warehouse_fees(
         result["warehouse_op_fee_mxn"] = SUNZONG_OP_FEE_MXN
         result["warehouse_op_fee_cny"] = SUNZONG_OP_FEE_MXN * fx
     elif warehouse == "美妆2号仓":
-        result["warehouse_op_fee_cny"] = calc_warehouse2_op_fee_cny(effective_weight, qty)
+        wh2 = calc_warehouse2_op_fee(effective_weight, qty)
+        result["warehouse_op_fee_cny"] = wh2["warehouse_op_fee_cny"]
+        result["warehouse_op_fee_mxn"] = wh2["warehouse_op_fee_mxn"]
+        result["outbound_op_fee_mxn"] = wh2["outbound_op_fee_mxn"]
+        result["unit_warehouse_op_fee_mxn"] = wh2["unit_warehouse_op_fee_mxn"]
     elif warehouse == "美妆3号仓":
-        result["warehouse_op_fee_cny"] = calc_warehouse3_op_fee_cny(effective_weight, qty)
+        xh = calc_xinhong_warehouse3_op_fee(effective_weight, qty)
+        result["warehouse_op_fee_cny"] = xh["warehouse_op_fee_cny"]
+        result["warehouse_op_fee_mxn"] = xh["warehouse_op_fee_mxn"]
+        result["inbound_op_fee_mxn"] = xh["inbound_op_fee_mxn"]
+        result["outbound_op_fee_mxn"] = xh["outbound_op_fee_mxn"]
+        result["unit_warehouse_op_fee_mxn"] = xh["unit_warehouse_op_fee_mxn"]
     else:
-        # 蓝舸等：操作费按重量档；仓储不再用仓租账单系数
+        # 蓝舸仓：墨西哥 MXN 一件代发价目表
         lange_fee = calc_lange_warehouse_op_fee(effective_weight, qty)
         result.update(lange_fee)
 
@@ -1077,6 +1346,22 @@ def build_cancelled_profit_row(order: dict, tracking_index: dict[str, dict]) -> 
         "headway_cost_total": 0,
         "gross_profit": 0,
     }
+
+
+def build_unmapped_profit_row(order: dict, tracking_index: dict[str, dict]) -> dict:
+    """OrderLine 未映射 local_sku：保留订单信息，销售额/毛利不参与统计。"""
+    row = build_cancelled_profit_row(order, tracking_index)
+    row["order_line_mapped"] = False
+    row["calc_version"] = "v1-unmapped"
+    return row
+
+
+def build_no_outbound_profit_row(order: dict, tracking_index: dict[str, dict]) -> dict:
+    """Tracking 无出库匹配（出库状态「未匹配」）：保留订单信息，销售额/毛利不参与统计。"""
+    row = build_cancelled_profit_row(order, tracking_index)
+    row["order_line_mapped"] = order.get("order_line_mapped", True)
+    row["calc_version"] = "v1-no-outbound"
+    return row
 
 
 PROFIT_HEADERS = [

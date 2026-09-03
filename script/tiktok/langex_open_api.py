@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import threading
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 from pathlib import Path
@@ -15,7 +17,9 @@ import requests
 from fetch_config import DEFAULT_PAGE_WORKERS
 
 BASE_URL = "https://open.langex.ltd"
+CUSTOMER_BASE_URL = "https://customer.langex.ltd"
 WAREHOUSE_LABEL = "蓝舸仓"
+PORTAL_AGE_PAGE_SIZE = 100
 DEFAULT_PAGE_SIZE = 100
 # commitDates 向后扩几天：TK 订单日(MX) 与蓝舸提交日(北京) 常差 1～2 天
 COMMIT_DATE_OVERLAP_DAYS = 2
@@ -30,26 +34,103 @@ _token_lock = threading.Lock()
 _cached_token: str | None = None
 _cached_key: str | None = None
 _cached_secret: str | None = None
+_cached_portal_token: str | None = None
+_cached_entity_id: str | None = None
 
 
 class LangexOpenAPIError(RuntimeError):
     pass
 
 
-def load_langex_credentials(secret_file: str | Path | None = None) -> tuple[str, str]:
-    """从密钥文件读取 OpenKey / OpenSecret。"""
+def _read_secret_file_text(secret_file: str | Path | None = None) -> str:
     path = Path(secret_file) if secret_file else _DEFAULT_SECRET_FILE
     if not path.exists():
         raise LangexOpenAPIError(f"找不到蓝舸密钥文件: {path}")
+    return path.read_text(encoding="utf-8")
 
-    text = path.read_text(encoding="utf-8")
+
+def load_langex_credentials(secret_file: str | Path | None = None) -> tuple[str, str]:
+    """从密钥文件读取 OpenKey / OpenSecret。"""
+    text = _read_secret_file_text(secret_file)
     key_match = re.search(r"OpenKey\s*[：:]\s*(\S+)", text, re.IGNORECASE)
     secret_match = re.search(r"OpenSecret\s*[：:]\s*(\S+)", text, re.IGNORECASE)
     if not key_match or not secret_match:
         raise LangexOpenAPIError(
-            f"密钥文件格式错误，需包含 OpenKey / OpenSecret: {path}"
+            f"密钥文件格式错误，需包含 OpenKey / OpenSecret: {_DEFAULT_SECRET_FILE}"
         )
     return key_match.group(1).strip(), secret_match.group(1).strip()
+
+
+def load_langex_portal_token(secret_file: str | Path | None = None) -> str | None:
+    """
+    蓝舸客户门户 X-Token（与 Open API 不同，从浏览器 customer.langex.ltd 登录后抓包）。
+    密钥文件增加一行 PortalToken：xxx，或环境变量 LANGEX_PORTAL_TOKEN。
+    """
+    env = os.environ.get("LANGEX_PORTAL_TOKEN", "").strip()
+    if env:
+        return env
+    try:
+        text = _read_secret_file_text(secret_file)
+    except LangexOpenAPIError:
+        return None
+    for pattern in (
+        r"PortalToken\s*[：:]\s*(\S+)",
+        r"门户X-?Token\s*[：:]\s*(\S+)",
+        r"CustomerX-?Token\s*[：:]\s*(\S+)",
+    ):
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return match.group(1).strip()
+    return None
+
+
+def get_portal_token(*, force_refresh: bool = False) -> str:
+    global _cached_portal_token
+    with _token_lock:
+        if _cached_portal_token and not force_refresh:
+            return _cached_portal_token
+    token = load_langex_portal_token()
+    if not token:
+        raise LangexOpenAPIError(
+            "未配置蓝舸门户 Token：在 密钥.txt 增加 PortalToken（从 customer.langex.ltd 抓包），"
+            "或设置环境变量 LANGEX_PORTAL_TOKEN"
+        )
+    with _token_lock:
+        _cached_portal_token = token
+    return token
+
+
+def resolve_langex_entity_id(*, secret_file: str | Path | None = None, verbose: bool = False) -> str:
+    """门户库龄 filter.entityId；优先配置文件 / 环境变量，否则从 Open API 库存样例推断。"""
+    global _cached_entity_id
+    if _cached_entity_id:
+        return _cached_entity_id
+
+    env = os.environ.get("LANGEX_ENTITY_ID", "").strip()
+    if env:
+        _cached_entity_id = env
+        return env
+
+    try:
+        text = _read_secret_file_text(secret_file)
+        match = re.search(r"EntityId\s*[：:]\s*(\S+)", text, re.IGNORECASE)
+        if match:
+            entity_id = match.group(1).strip()
+            _cached_entity_id = entity_id
+            return entity_id
+    except LangexOpenAPIError:
+        pass
+
+    get_token()
+    _page, items, _total = fetch_stock_page(1, page_size=1, remain_only=False)
+    for record in items:
+        entity_id = str(record.get("entityId") or "").strip()
+        if entity_id:
+            _cached_entity_id = entity_id
+            if verbose:
+                print(f"[蓝舸仓] 推断 entityId={entity_id}")
+            return entity_id
+    raise LangexOpenAPIError("无法解析蓝舸 entityId，请在 密钥.txt 增加 EntityId")
 
 
 def login(open_key: str | None = None, open_secret: str | None = None) -> str:
@@ -591,6 +672,7 @@ def parse_pack_record(record: dict[str, Any]) -> dict[str, Any] | None:
         "state": pack_state,
         "pack_state": pack_state,
         "qty": entry.get("amount"),
+        "outbound_qty": entry.get("amount"),
     }
 
 
@@ -612,7 +694,7 @@ def parse_stock_record(record: dict[str, Any]) -> dict[str, Any] | None:
         broken = int(float(record.get("broken") or 0))
     except (TypeError, ValueError):
         broken = 0
-    return {
+    out = {
         "local_sku": str(code).strip(),
         "avail": avail,
         "lock": lock,
@@ -622,6 +704,15 @@ def parse_stock_record(record: dict[str, Any]) -> dict[str, Any] | None:
         "stock_id": record.get("id"),
         "source": "langex_open",
     }
+    try:
+        from oversell.stock_age import extract_stock_age
+
+        age = extract_stock_age(record, avail=avail, detail=item if isinstance(item, dict) else None)
+        if age:
+            out.update(age)
+    except Exception:
+        pass
+    return out
 
 
 def _extend_end_date(end_date: str, extra_days: int) -> str:
@@ -710,6 +801,164 @@ def fetch_langex_stock_map(
     if verbose:
         print(f"[蓝舸仓] 库存 SKU 数: {len(stock_map)}")
     return stock_map
+
+
+def _portal_headers(token: str) -> dict[str, str]:
+    return {
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "Origin": CUSTOMER_BASE_URL,
+        "Referer": f"{CUSTOMER_BASE_URL}/house/age",
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
+        ),
+        "X-Token": token,
+    }
+
+
+def _portal_post(
+    path: str,
+    payload: dict[str, Any],
+    *,
+    retry_on_401: bool = True,
+) -> dict[str, Any]:
+    token = get_portal_token()
+    url = f"{CUSTOMER_BASE_URL}{path}"
+    resp = requests.post(
+        url,
+        headers=_portal_headers(token),
+        cookies={"X-Token": token},
+        json=payload,
+        timeout=HTTP_TIMEOUT,
+    )
+    if resp.status_code == 401 and retry_on_401:
+        get_portal_token(force_refresh=True)
+        return _portal_post(path, payload, retry_on_401=False)
+    if resp.status_code >= 400:
+        raise LangexOpenAPIError(
+            f"蓝舸门户 API 失败 POST {path} HTTP {resp.status_code}: {resp.text[:200]}"
+        )
+    data = resp.json()
+    if not isinstance(data, dict):
+        raise LangexOpenAPIError(f"蓝舸门户 API 返回非对象: {path}")
+    return data
+
+
+def fetch_portal_age_page(
+    page: int,
+    *,
+    entity_id: str,
+    page_size: int = PORTAL_AGE_PAGE_SIZE,
+    code: str | None = None,
+) -> tuple[int, list[dict[str, Any]], int | None]:
+    """客户门户库龄分页（与网页 /house/age 相同接口）。"""
+    filt: dict[str, Any] = {"entityId": entity_id}
+    if code:
+        filt["code"] = code
+    data = _portal_post(
+        "/api/age/query",
+        {
+            "page": str(page),
+            "size": str(page_size),
+            "filter": filt,
+            "sorter": {},
+        },
+    )
+    items = list(data.get("values") or [])
+    try:
+        total = int(data.get("total") or 0)
+    except (TypeError, ValueError):
+        total = None
+    return page, items, total
+
+
+def fetch_all_portal_age_records(
+    *,
+    entity_id: str | None = None,
+    code: str | None = None,
+    page_size: int = PORTAL_AGE_PAGE_SIZE,
+    page_workers: int = DEFAULT_PAGE_WORKERS,
+    verbose: bool = True,
+    progress_callback=None,
+) -> list[dict[str, Any]]:
+    """拉取门户全部库龄批次（约 5k+ 行，按库位批次）。"""
+    entity_id = entity_id or resolve_langex_entity_id(verbose=verbose)
+    get_portal_token()
+
+    def _page(page: int) -> tuple[int, list[dict[str, Any]], int | None]:
+        return fetch_portal_age_page(
+            page,
+            entity_id=entity_id,
+            page_size=page_size,
+            code=code,
+        )
+
+    return _fetch_all_pages(
+        _page,
+        page_size=page_size,
+        page_workers=page_workers,
+        label="蓝舸仓-门户库龄",
+        verbose=verbose,
+        progress_callback=progress_callback,
+    )
+
+
+def fetch_langex_portal_age_by_sku(
+    *,
+    entity_id: str | None = None,
+    page_workers: int = DEFAULT_PAGE_WORKERS,
+    verbose: bool = True,
+    progress_callback=None,
+) -> dict[str, dict[str, Any]]:
+    """
+    从 customer.langex.ltd 拉库龄批次，按 SKU 合并为 age_fields（含 age_batch_lines）。
+    未配置 PortalToken 时返回空 dict，不阻断库存同步。
+    """
+    if not load_langex_portal_token():
+        if verbose:
+            print(
+                "[蓝舸仓] 未配置 PortalToken，跳过门户库龄；"
+                "请在 密钥.txt 增加 PortalToken（customer.langex.ltd 抓包 X-Token）"
+            )
+        return {}
+
+    try:
+        from oversell.stock_age import age_fields_from_batch_lines, parse_langex_portal_age_batch
+
+        records = fetch_all_portal_age_records(
+            entity_id=entity_id,
+            page_workers=page_workers,
+            verbose=verbose,
+            progress_callback=progress_callback,
+        )
+        batches: dict[str, list[dict[str, float | int]]] = defaultdict(list)
+        for record in records:
+            parsed = parse_langex_portal_age_batch(record)
+            if not parsed:
+                continue
+            sku, days, qty = parsed
+            batches[sku].append({"days": round(float(days), 2), "qty": qty})
+
+        out: dict[str, dict[str, Any]] = {}
+        for sku, lines in batches.items():
+            merged = age_fields_from_batch_lines(lines, source="langex_portal")
+            if merged:
+                out[sku] = merged
+        if verbose:
+            batch_rows = sum(len(v) for v in batches.values())
+            print(
+                f"[蓝舸仓] 门户库龄 {batch_rows} 批次 → {len(out)} 个 SKU"
+            )
+        return out
+    except LangexOpenAPIError as exc:
+        if verbose:
+            print(f"[蓝舸仓] 门户库龄拉取失败: {exc}")
+        return {}
+    except Exception as exc:
+        if verbose:
+            print(f"[蓝舸仓] 门户库龄拉取异常: {exc}")
+        return {}
 
 
 if __name__ == "__main__":

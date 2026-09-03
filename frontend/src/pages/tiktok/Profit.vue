@@ -22,6 +22,7 @@ import {
   mexicoDateAddDays,
   mexicoToday,
 } from '../../time'
+import { formatTkOrderStatus, TK_STATUS_FILTER_OPTIONS } from '../../utils/tkOrderStatus'
 
 const { currentShopId, shops, loadShops } = useShop()
 const { canViewAllShops, isSuperAdmin, isFinance } = useAuth()
@@ -38,6 +39,7 @@ const bjToday = ref(beijingToday())
 const computeShopId = ref('')
 
 const filterShopId = ref('')
+const filterTeam = ref('')
 const filterStart = ref('')
 const filterEnd = ref('')
 /** 按计算时间（computed_at）筛选 */
@@ -45,6 +47,16 @@ const filterComputedStart = ref('')
 const filterComputedEnd = ref('')
 
 const canComputeAll = computed(() => canViewAllShops.value)
+
+const TEAM_OPTIONS = [
+  { value: 'liping', label: '李平团队' },
+  { value: 'hongge', label: '红哥团队' },
+] as const
+
+const filterShops = computed(() => {
+  if (!filterTeam.value) return shops.value
+  return shops.value.filter((s) => s.team === filterTeam.value)
+})
 
 function refreshMxToday() {
   mxToday.value = mexicoToday()
@@ -79,9 +91,11 @@ const showInactiveOrders = ref(false)
 const LANGEX_PACK_STATE_OPTIONS = [
   '未提交',
   '待处理',
+  '待出库',
   '出库中',
   '已出库',
   '已作废',
+  '异常',
   '未匹配',
   '未知',
 ] as const
@@ -92,6 +106,8 @@ function langexPackStateClass(state: string | undefined | null): string {
   if (s === '已出库') return 'pack-state pack-state-ok'
   if (s === '未提交' || s === '未匹配' || s === '未知') return 'pack-state pack-state-warn'
   if (s === '已作废') return 'pack-state pack-state-bad'
+  if (s === '异常') return 'pack-state pack-state-bad'
+  if (s === '待出库' || s === '出库中' || s === '待处理') return 'pack-state pack-state-pending'
   return 'pack-state pack-state-pending'
 }
 
@@ -294,6 +310,7 @@ async function loadRuns() {
   try {
     const data = await api.profitRuns({
       shop_id: filterShopId.value || undefined,
+      team: filterTeam.value || undefined,
       start: filterStart.value || undefined,
       end: filterEnd.value || undefined,
       computed_start: filterComputedStart.value || undefined,
@@ -591,6 +608,7 @@ async function onBatchExport() {
         ? await api.profitRunsExportBatch({ run_ids: selectedIds.value })
         : await api.profitRunsExportBatch({
             shop_id: filterShopId.value || undefined,
+            team: filterTeam.value || undefined,
             start: filterStart.value || undefined,
             end: filterEnd.value || undefined,
             computed_start: filterComputedStart.value || undefined,
@@ -684,7 +702,16 @@ watch([filterComputedStart, filterComputedEnd], () => {
   }
 })
 
-watch([filterShopId, filterStart, filterEnd, filterComputedStart, filterComputedEnd], () => {
+watch(filterTeam, () => {
+  if (
+    filterShopId.value &&
+    !filterShops.value.some((s) => s.shop_id === filterShopId.value)
+  ) {
+    filterShopId.value = ''
+  }
+})
+
+watch([filterShopId, filterTeam, filterStart, filterEnd, filterComputedStart, filterComputedEnd], () => {
   if (inDetail.value) return
   selectedIds.value = []
   if (runPage.value !== 1) {
@@ -724,7 +751,7 @@ onUnmounted(() => {
 
 <template>
   <div class="profit">
-    <header class="profit-header fade-up">
+    <header class="profit-header hero-dark accent-green fade-up">
       <div>
         <p class="eyebrow">TikTok · Mexico</p>
         <h1 class="section-title">毛利核算</h1>
@@ -861,10 +888,19 @@ onUnmounted(() => {
       <section class="panel filters-panel fade-up">
         <div class="filters">
           <label>
+            团队
+            <select v-model="filterTeam">
+              <option value="">全部团队</option>
+              <option v-for="o in TEAM_OPTIONS" :key="o.value" :value="o.value">
+                {{ o.label }}
+              </option>
+            </select>
+          </label>
+          <label>
             筛选店铺
             <select v-model="filterShopId">
               <option value="">{{ canComputeAll ? '全部店铺' : '我的店铺' }}</option>
-              <option v-for="s in shops" :key="`f-${s.shop_id}`" :value="s.shop_id">
+              <option v-for="s in filterShops" :key="`f-${s.shop_id}`" :value="s.shop_id">
                 {{ s.name || s.shop_id }}
               </option>
             </select>
@@ -912,6 +948,7 @@ onUnmounted(() => {
             class="btn btn-sm"
             @click="
               () => {
+                filterTeam = ''
                 filterShopId = ''
                 filterStart = ''
                 filterEnd = ''
@@ -924,7 +961,7 @@ onUnmounted(() => {
           </button>
         </div>
         <p class="muted hint">
-          筛选计算记录（按店铺 / 与所选日期有交集的计算区间）。区间止不可晚于墨西哥今日 {{ mxToday }}。
+          筛选计算记录（按团队 / 店铺 / 与所选日期有交集的计算区间）。团队与店铺可在店铺管理中配置；区间止不可晚于墨西哥今日 {{ mxToday }}。
         </p>
       </section>
 
@@ -1048,15 +1085,13 @@ onUnmounted(() => {
             状态
             <select v-model="statusFilter">
               <option value="">全部状态</option>
-              <option value="已完成">已完成</option>
-              <option value="已送达">已送达</option>
-              <option value="运输中">运输中</option>
-              <option value="待发货">待发货</option>
-              <option value="待揽收">待揽收</option>
-              <option value="待付款">待付款</option>
-              <option value="已取消">已取消</option>
-              <option value="COMPLETED">COMPLETED</option>
-              <option value="CANCELLED">CANCELLED</option>
+              <option
+                v-for="st in TK_STATUS_FILTER_OPTIONS.filter(Boolean)"
+                :key="st"
+                :value="st"
+              >
+                {{ st }}
+              </option>
             </select>
           </label>
           <label>
@@ -1129,7 +1164,8 @@ onUnmounted(() => {
           <p class="muted unit-legend">
             金额单位：<b>MXN</b> 墨西哥比索（原价/折扣/净销售）；
             <b>CNY</b> 人民币（佣金/税费/仓费/采购/头程/毛利等，已按汇率换算）。
-            汇总净销售/毛利按出库 tracking 匹配，排除「已作废」「未提交」。
+            汇总净销售/毛利按出库 tracking 匹配，排除「已作废」「未提交」「未匹配」（无出库单）。
+            表底<b>合计</b>为当前筛选条件下全部订单汇总，非仅本页。
           </p>
         </div>
         <div class="table-wrap wide detail-scroll" :class="{ 'is-loading': tableLoading }">
@@ -1174,7 +1210,7 @@ onUnmounted(() => {
                 <td class="mono">{{ r.seller_sku || '—' }}</td>
                 <td class="mono">{{ r.local_sku || '—' }}</td>
                 <td>{{ r.qty }}</td>
-                <td class="muted">{{ r.status || '—' }}</td>
+                <td class="muted">{{ formatTkOrderStatus(r.status) || '—' }}</td>
                 <td>
                   <span :class="langexPackStateClass(r.langex_pack_state)">
                     {{ r.langex_pack_state || '—' }}
@@ -1208,6 +1244,36 @@ onUnmounted(() => {
                 </td>
               </tr>
             </tbody>
+            <tfoot v-if="summary.column_totals">
+              <tr class="detail-total-row">
+                <td colspan="8"><strong>合计</strong></td>
+                <td class="muted">—</td>
+                <td class="muted">—</td>
+                <td>{{ fmtMoney(summary.sales_sum) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.refund) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.platform_commission) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.influencer_commission) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.influencer_ad_commission) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.last_mile_fee) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.last_mile_extra_fee) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.iva_tax) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.isr_tax) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.platform_net_receipt) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.ad_fee) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.warehouse_op_fee) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.warehouse_storage_fee) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.purchase_cost_total) }}</td>
+                <td>{{ fmtMoney(summary.column_totals.headway_cost_total) }}</td>
+                <td
+                  :class="{
+                    'gp-pos': summary.column_totals.gross_profit > 0,
+                    'gp-neg': summary.column_totals.gross_profit < 0,
+                  }"
+                >
+                  {{ fmtMoney(summary.column_totals.gross_profit) }}
+                </td>
+              </tr>
+            </tfoot>
           </table>
         </div>
         <Pagination

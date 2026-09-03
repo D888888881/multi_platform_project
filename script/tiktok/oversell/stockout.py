@@ -398,6 +398,7 @@ def list_stockout_episodes(
     opened_by_user_id: int | None = None,
     local_sku: str = "",
     status: str = "",
+    episode_id: int | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> dict[str, Any]:
@@ -417,6 +418,9 @@ def list_stockout_episodes(
             qs = qs.filter(opened_by_id=uid)
     elif opened_by_user_id:
         qs = qs.filter(opened_by_id=int(opened_by_user_id))
+
+    if episode_id:
+        qs = qs.filter(pk=int(episode_id))
 
     sku = str(local_sku or "").strip()
     if sku:

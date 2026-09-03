@@ -260,6 +260,14 @@ CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_ACKS_LATE = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+# 四队列隔离：loop（run_once）/ profit / heavy / light
+from multi_platform_project.celery_queues import (  # noqa: E402
+    CELERY_TASK_ROUTES,
+    build_celery_task_queues,
+)
+
+CELERY_TASK_ROUTES = CELERY_TASK_ROUTES
+CELERY_TASK_QUEUES = build_celery_task_queues()
 # 显式导入任务模块，避免 worker 未热加载时出现 KeyError: profit.run_portal_job
 CELERY_IMPORTS = (
     "oversell_app.tasks",

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useAuth } from '../stores/auth'
 import { useNotifications } from '../stores/notifications'
@@ -7,9 +8,16 @@ import { useTabs } from '../stores/tabs'
 
 const router = useRouter()
 const { currentUser, logout, isSuperAdmin } = useAuth()
-const { homePath } = usePlatform()
+const { homePath, platform } = usePlatform()
 const { clearTabs } = useTabs()
 const { hasPendingRegistrations, regBadgeText } = useNotifications()
+
+const workspacePath = computed(() => {
+  if (platform.value === 'tiktok' && !isSuperAdmin.value) {
+    return '/app/tiktok/leaderboard'
+  }
+  return homePath.value
+})
 
 function goSelect() {
   clearTabs()
@@ -43,9 +51,9 @@ async function onLogout() {
     </button>
     <div class="right">
       <RouterLink
-        v-if="homePath"
+        v-if="workspacePath"
         class="link"
-        :to="homePath"
+        :to="workspacePath"
       >
         进入工作台
       </RouterLink>

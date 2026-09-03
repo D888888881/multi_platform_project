@@ -831,8 +831,12 @@ def _stock_phase_pct(
         ranges = {
             "queued": (0.0, 0.0),
             "fetch": (0.0, 50.0),
+            "fetch_lingxing": (0.0, 50.0),
+            "fetch_xinhong": (0.0, 50.0),
             "replenish": (50.0, 50.0),
             "write": (50.0, 70.0),
+            "write_lingxing": (50.0, 70.0),
+            "write_xinhong": (50.0, 70.0),
             "metrics": (70.0, 100.0),
             "done": (100.0, 100.0),
         }
@@ -840,8 +844,12 @@ def _stock_phase_pct(
         ranges = {
             "queued": (0.0, 0.0),
             "fetch": (0.0, 35.0),
+            "fetch_lingxing": (0.0, 50.0),
+            "fetch_xinhong": (0.0, 50.0),
             "replenish": (35.0, 80.0),
             "write": (80.0, 88.0),
+            "write_lingxing": (80.0, 88.0),
+            "write_xinhong": (80.0, 88.0),
             "metrics": (88.0, 100.0),
             "done": (100.0, 100.0),
         }
@@ -855,28 +863,44 @@ def enqueue_stock_sync_job(
     skip_replenish: bool = True,
     recompute: bool = True,
     trigger: str = "portal",
+    stock_source: str = "langex",
     created_by: str = "",
     created_by_user_id: int | None = None,
     only_if_needed: bool = False,
 ) -> dict[str, Any]:
     """
     创建 StockSyncJob 并投递 Celery。
+    stock_source: langex | lingxing | xinhong
     only_if_needed=True 时：未到对账周期则跳过（供防超卖轮询调用）。
     """
     from django.utils import timezone
-    from oversell.stock import stock_baseline_needs_sync
+    from oversell.stock import (
+        lingxing_stock_baseline_needs_sync,
+        stock_baseline_needs_sync,
+        xinhong_stock_baseline_needs_sync,
+    )
     from oversell_app.models import StockSyncJob
 
     mark_stale_stock_sync_jobs()
+    src = str(stock_source or "langex").strip().lower()
+    if src not in ("langex", "lingxing", "xinhong", "replenish"):
+        src = "langex"
 
-    if only_if_needed and not stock_baseline_needs_sync(force=force):
-        return {
-            "ok": True,
-            "enqueued": False,
-            "skipped": True,
-            "reason": "not_due",
-            "job": None,
-        }
+    if only_if_needed:
+        if src == "langex":
+            due = stock_baseline_needs_sync(force=force)
+        elif src == "lingxing":
+            due = lingxing_stock_baseline_needs_sync(force=force)
+        else:
+            due = xinhong_stock_baseline_needs_sync(force=force)
+        if not due:
+            return {
+                "ok": True,
+                "enqueued": False,
+                "skipped": True,
+                "reason": "not_due",
+                "job": None,
+            }
 
     active = (
         StockSyncJob.objects.filter(status__in=StockSyncJob.ACTIVE_STATUSES)
@@ -908,8 +932,90 @@ def enqueue_stock_sync_job(
         force=bool(force),
         skip_replenish=bool(skip_replenish),
         recompute=bool(recompute),
+        stock_source=src,
         trigger=str(trigger or "portal")[:32],
         message="已排队，等待 Worker 执行",
+        created_by=str(created_by or "")[:64],
+        created_by_user_id=created_by_user_id,
+        updated_at=timezone.now(),
+    )
+    async_result = oversell_run_stock_sync_job.delay(job.id)
+    job.celery_task_id = str(async_result.id or "")
+    job.updated_at = timezone.now()
+    job.save(update_fields=["celery_task_id", "updated_at"])
+    return {
+        "ok": True,
+        "enqueued": True,
+        "skipped": False,
+        "reason": "",
+        "job": job,
+    }
+
+
+def enqueue_pending_replenish_job(
+    *,
+    trigger: str = "portal",
+    created_by: str = "",
+    created_by_user_id: int | None = None,
+    local_skus: list[str] | None = None,
+) -> dict[str, Any]:
+    """创建待补货推送任务（StockSyncJob stock_source=replenish）。"""
+    from django.utils import timezone
+    from oversell.replenish import count_pending_replenish
+
+    from oversell_app.models import StockSyncJob
+
+    mark_stale_stock_sync_jobs()
+    pending_n = count_pending_replenish()
+    if pending_n <= 0:
+        return {
+            "ok": True,
+            "enqueued": False,
+            "skipped": True,
+            "reason": "no_pending",
+            "job": None,
+        }
+
+    active = (
+        StockSyncJob.objects.filter(status__in=StockSyncJob.ACTIVE_STATUSES)
+        .order_by("-id")
+        .first()
+    )
+    if active is not None:
+        return {
+            "ok": True,
+            "enqueued": False,
+            "skipped": True,
+            "reason": "already_running",
+            "job": active,
+        }
+
+    if cache.get(STOCK_SYNC_LOCK_KEY):
+        return {
+            "ok": True,
+            "enqueued": False,
+            "skipped": True,
+            "reason": "lock_busy",
+            "job": None,
+        }
+
+    result_payload: dict[str, Any] = {}
+    if local_skus:
+        result_payload["local_skus"] = [
+            str(s).strip() for s in local_skus if str(s).strip()
+        ]
+
+    job = StockSyncJob.objects.create(
+        status=StockSyncJob.ST_QUEUED,
+        phase=StockSyncJob.PHASE_QUEUED,
+        progress_pct=0.0,
+        force=False,
+        skip_replenish=True,
+        recompute=False,
+        stock_source="replenish",
+        trigger=str(trigger or "portal")[:32],
+        message=f"待补货推送排队（{pending_n} 个 SKU）",
+        result=result_payload,
         created_by=str(created_by or "")[:64],
         created_by_user_id=created_by_user_id,
         updated_at=timezone.now(),
@@ -938,7 +1044,7 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
     """异步蓝舸同步：独立锁，按阶段更新 StockSyncJob 进度。"""
     from django.utils import timezone
     from oversell.compute import recompute_all_metrics
-    from oversell.stock import sync_langex_stock_baseline
+    from oversell.stock import sync_langex_stock_baseline, sync_lingxing_stock_baseline, sync_xinhong_stock_baseline
     from oversell_app.models import SkuMetrics, StockSnapshot, StockSyncJob
 
     mark_stale_stock_sync_jobs()
@@ -985,11 +1091,25 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
         )
         return {"ok": False, "skipped": True, "reason": "lock_busy", "job_id": job.id}
 
+    skip_replenish = bool(job.skip_replenish)
+    stock_source = str(getattr(job, "stock_source", None) or "langex").lower()
+    is_lingxing = stock_source == "lingxing"
+    is_xinhong = stock_source == "xinhong"
+    is_replenish = stock_source == "replenish"
+
     now = timezone.now()
     job.status = StockSyncJob.ST_RUNNING
     job.started_at = job.started_at or now
     job.updated_at = now
-    job.message = "开始同步蓝舸库存"
+    if is_replenish:
+        start_msg = "开始执行待补货推送"
+    elif is_lingxing:
+        start_msg = "开始同步领星库存（刘林/刘林二号仓/孙总/美妆2号仓）"
+    elif is_xinhong:
+        start_msg = "开始同步芯宏库存（美妆3号仓）"
+    else:
+        start_msg = "开始同步蓝舸库存"
+    job.message = start_msg
     job.phase = StockSyncJob.PHASE_FETCH
     job.progress_pct = 0.0
     job.celery_task_id = str(self.request.id or "")
@@ -1004,8 +1124,6 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
             "celery_task_id",
         ]
     )
-
-    skip_replenish = bool(job.skip_replenish)
 
     def _should_cancel() -> bool:
         return bool(
@@ -1056,22 +1174,224 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
 
     try:
         logger.info(
-            "[stock-sync] job #%s start force=%s skip_replenish=%s trigger=%s",
+            "[stock-sync] job #%s start source=%s force=%s skip_replenish=%s trigger=%s",
             job.id,
+            stock_source,
             job.force,
             job.skip_replenish,
             job.trigger,
         )
-        sync_info = sync_langex_stock_baseline(
-            force=bool(job.force),
-            prune_missing=True,
-            skip_replenish=skip_replenish,
-            verbose=True,
-            progress_callback=_on_progress,
-            should_cancel=_should_cancel,
-        )
+        empty_sync = {
+            "upserted": 0,
+            "pruned": 0,
+            "skipped": 0,
+            "changed_skus": [],
+            "replenish_increases": 0,
+            "replenish_skus": 0,
+            "replenish_links": 0,
+            "cancelled": False,
+        }
+        if is_replenish:
+            from oversell.replenish import apply_pending_replenish, count_pending_replenish
 
-        if sync_info.get("cancelled") or _should_cancel():
+            local_skus = list((job.result or {}).get("local_skus") or [])
+            n_before = count_pending_replenish()
+
+            def _on_replenish(ev: dict[str, Any]) -> None:
+                _on_progress(
+                    {
+                        "phase": "replenish",
+                        "done": int(ev.get("done") or 0),
+                        "total": int(ev.get("total") or 1),
+                        "message": str(ev.get("message") or "补货推送中…"),
+                    }
+                )
+
+            _on_progress(
+                {
+                    "phase": "replenish",
+                    "message": f"待补货 {n_before} 个 SKU，先拉蓝舸实时库存…",
+                    "done": 0,
+                    "total": max(1, n_before),
+                }
+            )
+            replenish_info = apply_pending_replenish(
+                local_skus=local_skus or None,
+                verbose=True,
+                progress_callback=_on_replenish,
+                should_cancel=_should_cancel,
+                refresh_live_langex=True,
+            )
+            if replenish_info.get("cancelled") or _should_cancel():
+                now_ts = timezone.now()
+                fresh = StockSyncJob.objects.get(pk=job.id)
+                fresh.status = StockSyncJob.ST_CANCELLED
+                fresh.phase = StockSyncJob.PHASE_DONE
+                fresh.message = "已取消"
+                fresh.finished_at = now_ts
+                fresh.updated_at = now_ts
+                fresh.result = {"cancelled": True, "stock_source": "replenish"}
+                fresh.save(
+                    update_fields=[
+                        "status",
+                        "phase",
+                        "message",
+                        "finished_at",
+                        "updated_at",
+                        "result",
+                    ]
+                )
+                return {"ok": False, "cancelled": True, "job_id": job.id}
+            sync_info = dict(empty_sync)
+            lingxing_info = dict(empty_sync)
+            xinhong_info = dict(empty_sync)
+            live_err = str(replenish_info.get("live_fetch_error") or "").strip()
+            if replenish_info.get("ok") is False and live_err:
+                now_ts = timezone.now()
+                fresh = StockSyncJob.objects.get(pk=job.id)
+                fresh.status = StockSyncJob.ST_FAILED
+                fresh.phase = StockSyncJob.PHASE_DONE
+                fresh.progress_pct = float(fresh.progress_pct or 0)
+                fresh.message = "拉取蓝舸实时库存失败，未推送"
+                fresh.error = live_err[:512]
+                fresh.result = {
+                    "stock_source": "replenish",
+                    "live_fetch_error": live_err,
+                    "skipped_precheck": list(
+                        replenish_info.get("skipped_precheck") or []
+                    )[:50],
+                }
+                fresh.finished_at = now_ts
+                fresh.updated_at = now_ts
+                fresh.save(
+                    update_fields=[
+                        "status",
+                        "phase",
+                        "progress_pct",
+                        "message",
+                        "error",
+                        "result",
+                        "finished_at",
+                        "updated_at",
+                    ]
+                )
+                try:
+                    from oversell.feishu_notify import notify_manual_inventory_action
+
+                    notify_manual_inventory_action(
+                        action="replenish",
+                        ok=False,
+                        created_by=str(job.created_by or ""),
+                        result=replenish_info,
+                        job_id=job.id,
+                    )
+                except Exception as exc:
+                    logger.warning("[stock-sync] 补货飞书通知失败: %s", exc)
+                return {"ok": False, "job_id": job.id, "error": live_err}
+            result = {
+                "ok": True,
+                "stock_source": "replenish",
+                "replenish_skus": int(replenish_info.get("sku_count") or 0),
+                "replenish_links": int(replenish_info.get("link_updates") or 0),
+                "replenish_success_skus": int(replenish_info.get("success_skus") or 0),
+                "replenish_failed_skus": int(replenish_info.get("failed_skus") or 0),
+                "pending_cleared": int(replenish_info.get("pending_cleared") or 0),
+                "delta_capped": int(replenish_info.get("delta_capped") or 0),
+                "live_fetch": bool(replenish_info.get("live_fetch")),
+                "live_fetch_error": replenish_info.get("live_fetch_error"),
+                "skipped_precheck": list(replenish_info.get("skipped_precheck") or [])[
+                    :50
+                ],
+            }
+            msg = (
+                f"待补货推送完成：成功 {result['replenish_success_skus']}/"
+                f"{result['replenish_skus']} SKU，"
+                f"链接 {result['replenish_links']}；"
+                f"清除待补标记 {result['pending_cleared']} 个"
+            )
+            if result["delta_capped"]:
+                msg += f"；delta 重算收窄 {result['delta_capped']} 个"
+            if result["live_fetch_error"]:
+                msg += f"；实时库存拉取异常：{result['live_fetch_error']}"
+            now_ts = timezone.now()
+            fresh = StockSyncJob.objects.get(pk=job.id)
+            fresh.status = StockSyncJob.ST_SUCCEEDED
+            fresh.phase = StockSyncJob.PHASE_DONE
+            fresh.progress_pct = 100.0
+            fresh.message = msg[:512]
+            fresh.error = ""
+            fresh.result = result
+            fresh.finished_at = now_ts
+            fresh.updated_at = now_ts
+            fresh.save(
+                update_fields=[
+                    "status",
+                    "phase",
+                    "progress_pct",
+                    "message",
+                    "error",
+                    "result",
+                    "finished_at",
+                    "updated_at",
+                ]
+            )
+            try:
+                from oversell.feishu_notify import notify_manual_inventory_action
+
+                repl_ok = (
+                    int(replenish_info.get("failed_skus") or 0) == 0
+                    and not bool(replenish_info.get("cancelled"))
+                )
+                notify_manual_inventory_action(
+                    action="replenish",
+                    ok=repl_ok,
+                    created_by=str(job.created_by or ""),
+                    result=replenish_info,
+                    job_id=job.id,
+                )
+            except Exception as exc:
+                logger.warning("[stock-sync] 补货飞书通知失败: %s", exc)
+            return {"ok": True, "job_id": job.id, "result": result}
+        if is_lingxing:
+            sync_info = dict(empty_sync)
+            lingxing_info = sync_lingxing_stock_baseline(
+                force=bool(job.force),
+                prune_missing=True,
+                verbose=True,
+                progress_callback=_on_progress,
+                should_cancel=_should_cancel,
+            )
+            xinhong_info = dict(empty_sync)
+        elif is_xinhong:
+            sync_info = dict(empty_sync)
+            lingxing_info = dict(empty_sync)
+            xinhong_info = sync_xinhong_stock_baseline(
+                force=bool(job.force),
+                prune_missing=True,
+                verbose=True,
+                progress_callback=_on_progress,
+                should_cancel=_should_cancel,
+            )
+        else:
+            lingxing_info = dict(empty_sync)
+            xinhong_info = dict(empty_sync)
+            sync_info = sync_langex_stock_baseline(
+                force=bool(job.force),
+                prune_missing=True,
+                skip_replenish=skip_replenish,
+                verbose=True,
+                progress_callback=_on_progress,
+                should_cancel=_should_cancel,
+            )
+
+        primary = (
+            lingxing_info
+            if is_lingxing
+            else xinhong_info
+            if is_xinhong
+            else sync_info
+        )
+        if primary.get("cancelled") or _should_cancel():
             now_ts = timezone.now()
             fresh = StockSyncJob.objects.get(pk=job.id)
             fresh.status = StockSyncJob.ST_CANCELLED
@@ -1082,8 +1402,11 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
             fresh.updated_at = now_ts
             fresh.result = {
                 "cancelled": True,
+                "stock_source": stock_source,
                 "upserted": int(sync_info.get("upserted") or 0),
-                "changed": len(list(sync_info.get("changed_skus") or [])),
+                "upserted_lingxing": int(lingxing_info.get("upserted") or 0),
+                "upserted_xinhong": int(xinhong_info.get("upserted") or 0),
+                "changed": len(list(primary.get("changed_skus") or [])),
             }
             fresh.save(
                 update_fields=[
@@ -1102,9 +1425,15 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
                 "job_id": job.id,
             }
 
-        changed = list(sync_info.get("changed_skus") or [])
+        changed = list(
+            dict.fromkeys(
+                list(sync_info.get("changed_skus") or [])
+                + list(lingxing_info.get("changed_skus") or [])
+                + list(xinhong_info.get("changed_skus") or [])
+            )
+        )
         metrics_rows = 0
-        if bool(job.recompute) and int(sync_info.get("skipped") or 0) == 0:
+        if bool(job.recompute) and changed:
             _on_progress(
                 {
                     "phase": "metrics",
@@ -1136,9 +1465,16 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
 
         result = {
             "ok": True,
+            "stock_source": stock_source,
             "upserted": int(sync_info.get("upserted") or 0),
+            "upserted_lingxing": int(lingxing_info.get("upserted") or 0),
+            "upserted_xinhong": int(xinhong_info.get("upserted") or 0),
             "pruned": int(sync_info.get("pruned") or 0),
+            "pruned_lingxing": int(lingxing_info.get("pruned") or 0),
+            "pruned_xinhong": int(xinhong_info.get("pruned") or 0),
             "skipped": int(sync_info.get("skipped") or 0),
+            "skipped_lingxing": int(lingxing_info.get("skipped") or 0),
+            "skipped_xinhong": int(xinhong_info.get("skipped") or 0),
             "changed": len(changed),
             "metrics_rows": metrics_rows,
             "replenish_skipped": skip_replenish,
@@ -1150,19 +1486,40 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
             "stock_langex_total": StockSnapshot.objects.filter(
                 source="langex"
             ).count(),
+            "stock_lingxing_total": StockSnapshot.objects.filter(
+                source__in=("lingxing", "langex+lingxing")
+            ).count(),
             "stock_synced_at": get_cursor(oversell_cfg.STOCK_BASELINE_CURSOR, "")
+            or None,
+            "stock_lingxing_synced_at": get_cursor(
+                oversell_cfg.LINGXING_STOCK_BASELINE_CURSOR, ""
+            )
+            or None,
+            "stock_xinhong_synced_at": get_cursor(
+                oversell_cfg.XINHONG_STOCK_BASELINE_CURSOR, ""
+            )
             or None,
         }
         n_inc = int(result["replenish_increases"])
-        msg = (
-            f"已从蓝舸同步 {result['upserted']} 个 SKU（变化 {result['changed']}），"
-            f"清理残留 {result['pruned']} 个；指标重算 {metrics_rows} 条"
-            f"；识别增量 {n_inc} 个"
-        )
-        if skip_replenish:
-            msg += "；未推 TikTok 补货（仅写本地数量）"
+        if is_lingxing:
+            msg = (
+                f"领星三账号同步 {result['upserted_lingxing']} 个 SKU"
+                f"（变化 {result['changed']}），"
+                f"清理 {result['pruned_lingxing']}；指标重算 {metrics_rows} 条"
+            )
+        elif is_xinhong:
+            msg = (
+                f"芯宏同步 {result['upserted_xinhong']} 个 SKU"
+                f"（变化 {result['changed']}），"
+                f"清理 {result['pruned_xinhong']}；指标重算 {metrics_rows} 条"
+            )
         else:
-            msg += f"；已补货推送 SKU {result['replenish_skus']}"
+            msg = (
+                f"蓝舸同步 {result['upserted']} 个 SKU"
+                f"（变化 {result['changed']}），"
+                f"清理 {result['pruned']}；指标重算 {metrics_rows} 条；"
+                f"待补货队列 {n_inc} 个"
+            )
 
         now_ts = timezone.now()
         fresh = StockSyncJob.objects.get(pk=job.id)
@@ -1187,6 +1544,12 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
             ]
         )
         logger.info("[stock-sync] job #%s succeeded upserted=%s", job.id, result["upserted"])
+        try:
+            from portal_api.tianyan_views import _inventory_kpis
+
+            _inventory_kpis()
+        except Exception:
+            logger.exception("[stock-sync] 预热首页库存 KPI 缓存失败")
         return {"ok": True, "job_id": job.id, **result}
     except Exception as exc:
         logger.exception("[stock-sync] job #%s 失败", job.id)
@@ -1854,6 +2217,23 @@ def oversell_run_bulk_zero_links_job(self, job_id: int) -> dict[str, Any]:
             ok,
             result.get("link_update_count"),
         )
+        if not cancelled and not bool(job.dry_run):
+            try:
+                from oversell.feishu_notify import notify_manual_inventory_action
+
+                notify_manual_inventory_action(
+                    action="bulk_zero",
+                    ok=bool(ok),
+                    cancelled=cancelled,
+                    dry_run=bool(job.dry_run),
+                    created_by=str(job.created_by or ""),
+                    result=result,
+                    job_id=job.id,
+                    mode=str(job.mode or ""),
+                    local_sku=str(job.local_sku or ""),
+                )
+            except Exception as exc:
+                logger.warning("[bulk-zero] 飞书通知失败: %s", exc)
         return {"ok": ok, "job_id": job.id, **fresh.result}
     except Exception as exc:
         logger.exception("[bulk-zero] job #%s 失败", job.id)
@@ -1871,6 +2251,250 @@ def oversell_run_bulk_zero_links_job(self, job_id: int) -> dict[str, Any]:
         if cache.get(BULK_ZERO_LOCK_KEY) == token:
             cache.delete(BULK_ZERO_LOCK_KEY)
             logger.info("[bulk-zero] 已释放锁 job #%s", job_id)
+
+
+PENDING_ADD_INV_LOCK_KEY = "oversell:pending_add_inv_scan:lock"
+PENDING_ADD_INV_LOCK_TTL_SECONDS = 100 * 60
+PENDING_ADD_INV_STALE_MINUTES = 110
+
+
+def mark_stale_pending_add_inv_jobs(*, minutes: int | None = None) -> int:
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from oversell_app.models import PendingAddInvScanJob
+
+    mins = int(minutes if minutes is not None else PENDING_ADD_INV_STALE_MINUTES)
+    cutoff = timezone.now() - timedelta(minutes=max(5, mins))
+    n = 0
+    now = timezone.now()
+    for job in PendingAddInvScanJob.objects.filter(
+        status__in=PendingAddInvScanJob.ACTIVE_STATUSES,
+        updated_at__lt=cutoff,
+    ):
+        job.status = PendingAddInvScanJob.ST_FAILED
+        job.phase = PendingAddInvScanJob.PHASE_DONE
+        job.error = (job.error or "任务超时未完成，已标记失败")[:1024]
+        job.message = "超时失败"
+        job.finished_at = now
+        job.updated_at = now
+        job.save(
+            update_fields=[
+                "status",
+                "phase",
+                "error",
+                "message",
+                "finished_at",
+                "updated_at",
+            ]
+        )
+        n += 1
+    return n
+
+
+def _serialize_pending_add_inv_job(job) -> dict[str, Any]:
+    return {
+        "id": job.id,
+        "status": job.status,
+        "phase": job.phase,
+        "progress_pct": float(job.progress_pct or 0),
+        "total_units": int(job.total_units or 0),
+        "done_units": int(job.done_units or 0),
+        "trigger": job.trigger or "",
+        "message": job.message or "",
+        "error": job.error or "",
+        "result": job.result or {},
+        "cancel_requested": bool(job.cancel_requested),
+        "celery_task_id": job.celery_task_id or "",
+        "created_by": job.created_by or "",
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "updated_at": job.updated_at.isoformat() if job.updated_at else None,
+    }
+
+
+def enqueue_pending_add_inv_scan_job(
+    *,
+    trigger: str = "portal",
+    created_by: str = "",
+    created_by_user_id: int | None = None,
+) -> dict[str, Any]:
+    from django.core.cache import cache
+    from django.utils import timezone
+    from oversell_app.models import PendingAddInvScanJob
+
+    mark_stale_pending_add_inv_jobs()
+
+    active = (
+        PendingAddInvScanJob.objects.filter(
+            status__in=PendingAddInvScanJob.ACTIVE_STATUSES
+        )
+        .order_by("-id")
+        .first()
+    )
+    if active is not None:
+        return {
+            "ok": True,
+            "enqueued": False,
+            "reason": "already_running",
+            "job": _serialize_pending_add_inv_job(active),
+        }
+
+    token = f"pending-add-inv-{timezone.now().timestamp()}"
+    if not cache.add(PENDING_ADD_INV_LOCK_KEY, token, PENDING_ADD_INV_LOCK_TTL_SECONDS):
+        running = (
+            PendingAddInvScanJob.objects.filter(
+                status__in=PendingAddInvScanJob.ACTIVE_STATUSES
+            )
+            .order_by("-id")
+            .first()
+        )
+        return {
+            "ok": True,
+            "enqueued": False,
+            "reason": "lock_busy",
+            "job": _serialize_pending_add_inv_job(running) if running else None,
+        }
+
+    job = PendingAddInvScanJob.objects.create(
+        status=PendingAddInvScanJob.ST_QUEUED,
+        phase=PendingAddInvScanJob.PHASE_QUEUED,
+        trigger=str(trigger or "portal"),
+        created_by=str(created_by or ""),
+        created_by_user_id=created_by_user_id,
+    )
+    async_result = oversell_run_pending_add_inv_scan_job.delay(job.id)
+    job.celery_task_id = str(async_result.id or "")
+    job.save(update_fields=["celery_task_id", "updated_at"])
+    return {
+        "ok": True,
+        "enqueued": True,
+        "job": _serialize_pending_add_inv_job(job),
+    }
+
+
+@shared_task(
+    name="oversell.run_pending_add_inv_scan_job",
+    bind=True,
+    ignore_result=False,
+    soft_time_limit=90 * 60,
+    time_limit=120 * 60,
+)
+def oversell_run_pending_add_inv_scan_job(self, job_id: int) -> dict[str, Any]:
+    from django.core.cache import cache
+    from django.utils import timezone
+    from oversell_app.models import PendingAddInvScanJob
+    from oversell.pending_add_inventory import run_pending_add_inv_pipeline
+
+    mark_stale_pending_add_inv_jobs()
+    try:
+        job = PendingAddInvScanJob.objects.get(pk=int(job_id))
+    except PendingAddInvScanJob.DoesNotExist:
+        return {"ok": False, "error": "job_not_found", "job_id": job_id}
+
+    if job.status in (
+        PendingAddInvScanJob.ST_SUCCEEDED,
+        PendingAddInvScanJob.ST_FAILED,
+        PendingAddInvScanJob.ST_CANCELLED,
+    ):
+        return {"ok": True, "job_id": job.id, "status": job.status, "skipped": True}
+
+    token = cache.get(PENDING_ADD_INV_LOCK_KEY)
+    if not token:
+        token = f"pending-add-inv-{job.id}"
+        cache.set(PENDING_ADD_INV_LOCK_KEY, token, PENDING_ADD_INV_LOCK_TTL_SECONDS)
+
+    now = timezone.now()
+    job.status = PendingAddInvScanJob.ST_RUNNING
+    job.phase = PendingAddInvScanJob.PHASE_REFRESH
+    job.started_at = job.started_at or now
+    job.message = "刷新有库存 SKU 线上库存…"
+    job.updated_at = now
+    job.save(
+        update_fields=["status", "phase", "started_at", "message", "updated_at"]
+    )
+
+    def _progress(phase: str, done: int, total: int, msg: str) -> None:
+        phase_s = str(phase or PendingAddInvScanJob.PHASE_SCAN)
+        if phase_s == PendingAddInvScanJob.PHASE_REFRESH:
+            pct = round(70.0 * done / max(1, total), 1)
+        else:
+            pct = round(70.0 + 30.0 * done / max(1, total), 1)
+        PendingAddInvScanJob.objects.filter(pk=job.id).update(
+            phase=phase_s,
+            progress_pct=min(99.9, pct),
+            total_units=max(int(total), 1),
+            done_units=int(done),
+            message=str(msg or "")[:512],
+            updated_at=timezone.now(),
+        )
+
+    def _cancelled() -> bool:
+        return bool(
+            PendingAddInvScanJob.objects.filter(
+                pk=job.id, cancel_requested=True
+            ).exists()
+        )
+
+    try:
+        payload = run_pending_add_inv_pipeline(
+            progress_cb=_progress,
+            cancel_check=_cancelled,
+            force_refresh=True,
+        )
+        fresh = PendingAddInvScanJob.objects.get(pk=job.id)
+        if fresh.cancel_requested:
+            fresh.status = PendingAddInvScanJob.ST_CANCELLED
+            fresh.message = "已取消"
+            fresh.result = {}
+        else:
+            fresh.status = PendingAddInvScanJob.ST_SUCCEEDED
+            refresh = (payload.get("summary") or {}).get("refresh") or {}
+            fresh.message = (
+                f"完成：刷新 {refresh.get('products_refreshed', refresh.get('links_refreshed', 0))} 个商品 / "
+                f"{refresh.get('links_refreshed', 0)} 条链接"
+                + (
+                    f"（全量刷新，忽略近{refresh.get('fresh_hours', 48)}h缓存）"
+                    if refresh.get("force_refresh")
+                    else f"，跳过 {refresh.get('skipped_fresh_links', 0)} 条近48h已刷新"
+                )
+                + f"；待加库存 {payload.get('summary', {}).get('zero_link_skus', 0)} 个 SKU / "
+                f"{payload.get('summary', {}).get('zero_links', 0)} 条链接"
+            )
+        fresh.phase = PendingAddInvScanJob.PHASE_DONE
+        fresh.progress_pct = 100.0
+        fresh.result = payload
+        fresh.finished_at = timezone.now()
+        fresh.updated_at = fresh.finished_at
+        fresh.save()
+        return {"ok": True, "job_id": job.id, "result": payload}
+    except RuntimeError as exc:
+        if str(exc) == "cancelled":
+            PendingAddInvScanJob.objects.filter(pk=job.id).update(
+                status=PendingAddInvScanJob.ST_CANCELLED,
+                phase=PendingAddInvScanJob.PHASE_DONE,
+                message="已取消",
+                finished_at=timezone.now(),
+                updated_at=timezone.now(),
+            )
+            return {"ok": False, "job_id": job.id, "cancelled": True}
+        raise
+    except Exception as exc:
+        now_ts = timezone.now()
+        PendingAddInvScanJob.objects.filter(pk=job.id).update(
+            status=PendingAddInvScanJob.ST_FAILED,
+            phase=PendingAddInvScanJob.PHASE_DONE,
+            error=str(exc)[:1024],
+            message="扫描异常失败",
+            finished_at=now_ts,
+            updated_at=now_ts,
+        )
+        return {"ok": False, "job_id": job.id, "error": str(exc)}
+    finally:
+        if cache.get(PENDING_ADD_INV_LOCK_KEY) == token:
+            cache.delete(PENDING_ADD_INV_LOCK_KEY)
+            logger.info("[pending-add-inv] 已释放锁 job #%s", job_id)
 
 
 @shared_task(

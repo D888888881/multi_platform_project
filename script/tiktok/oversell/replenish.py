@@ -1,11 +1,11 @@
 """蓝舸补货增量 → TikTok 关联链接虚拟库存各 +Δ。
 
 补货策略（2026-08）：
-- 仅门户「刷新蓝舸库存」手动触发（stock.skip_replenish=False）
-- 防超卖轮询只对账本地基线，不自动推 TikTok
-- 增量相对「补货水位」replenish_watermark，不是每次同步都会抬的 langex_avail
-- 推送量 = (当前蓝舸 − 水位) + 水位之后净扣减销量（还原被卖出冲掉的到货）
-- 按店铺并发；单店内一次读库存、批量写
+- 库存同步（自动/手动）只更新本地基线，并对「蓝舸真增量」打待补货标记
+- 门户单独「执行待补货」才推 TikTok（仍受 DRY_RUN 约束）
+- 执行前拉蓝舸实时 avail，delta = min(存库 delta, 实时 − pending_from)
+- 增量 = 新蓝舸 − 待补基线（pending_from 或上次 langex）；禁止无到货时叠加销量
+- 推送成功后清除待补标记并抬升 replenish_watermark
 """
 
 from __future__ import annotations
@@ -16,23 +16,308 @@ from typing import Any
 from . import config as cfg
 
 
+def count_pending_replenish(*, q: str = "") -> int:
+    from oversell_app.models import StockSnapshot
+
+    qs = StockSnapshot.objects.filter(pending_replenish_delta__gt=0)
+    needle = str(q or "").strip()
+    if needle:
+        qs = qs.filter(local_sku__icontains=needle)
+    return qs.count()
+
+
+def count_pending_replenish_eligible(*, q: str = "") -> int:
+    """原蓝舸库存为 0 的待补 SKU 数量（可执行补货）。"""
+    from oversell_app.models import StockSnapshot
+
+    qs = StockSnapshot.objects.filter(
+        pending_replenish_delta__gt=0,
+        pending_replenish_from=0,
+    )
+    needle = str(q or "").strip()
+    if needle:
+        qs = qs.filter(local_sku__icontains=needle)
+    return qs.count()
+
+
+def _replenish_eligible_from_snap(snap) -> bool:
+    raw = snap.pending_replenish_from
+    return raw is not None and int(raw) == 0
+
+
+def list_pending_replenish_items(
+    *, limit: int = 500, q: str = ""
+) -> list[dict[str, Any]]:
+    from oversell_app.models import StockSnapshot
+
+    qs = StockSnapshot.objects.filter(pending_replenish_delta__gt=0)
+    needle = str(q or "").strip()
+    if needle:
+        qs = qs.filter(local_sku__icontains=needle)
+    qs = qs.order_by("-pending_replenish_at", "-pending_replenish_delta")
+    if limit > 0:
+        qs = qs[:limit]
+    rows: list[dict[str, Any]] = []
+    for s in qs:
+        from_langex = int(s.pending_replenish_from or 0)
+        eligible = _replenish_eligible_from_snap(s)
+        rows.append(
+            {
+                "local_sku": s.local_sku,
+                "delta": int(s.pending_replenish_delta or 0),
+                "from_langex": from_langex,
+                "to_langex": int(s.pending_replenish_to or 0),
+                "current_langex": int(s.langex_avail or 0),
+                "marked_at": (
+                    s.pending_replenish_at.isoformat()
+                    if s.pending_replenish_at
+                    else None
+                ),
+                "replenish_eligible": eligible,
+                "replenish_note": (
+                    None if eligible else "原蓝舸库存不为0，不参与补货"
+                ),
+            }
+        )
+    return rows
+
+
+def dismiss_pending_replenish(
+    local_skus: list[str] | None = None,
+    *,
+    all_pending: bool = False,
+) -> dict[str, Any]:
+    """
+    人工已补货：清除待补标记，并将补货水位抬升到当前蓝舸库存（不再出现在待补清单）。
+    """
+    from oversell_app.models import StockSnapshot
+
+    qs = StockSnapshot.objects.filter(pending_replenish_delta__gt=0)
+    if all_pending:
+        pass
+    elif local_skus:
+        keys = [str(s).strip() for s in local_skus if str(s).strip()]
+        if not keys:
+            return {"ok": False, "error": "local_skus 为空"}
+        qs = qs.filter(local_sku__in=keys)
+    else:
+        return {"ok": False, "error": "请指定 local_skus 或 all=true"}
+
+    snaps = list(qs)
+    if not snaps:
+        return {"ok": True, "cleared": 0, "watermarks_advanced": 0, "skus": []}
+
+    to_advance: list[dict[str, Any]] = []
+    cleared_skus: list[str] = []
+    for snap in snaps:
+        sku = str(snap.local_sku or "").strip()
+        if not sku:
+            continue
+        if snap.langex_avail is not None:
+            new_avail = int(snap.langex_avail)
+        elif snap.pending_replenish_to is not None:
+            new_avail = int(snap.pending_replenish_to)
+        else:
+            new_avail = int(snap.pending_replenish_from or 0)
+        to_advance.append({"local_sku": sku, "new_avail": new_avail})
+        cleared_skus.append(sku)
+
+    cleared = clear_pending_replenish(cleared_skus)
+    advanced = advance_replenish_watermarks(to_advance)
+    return {
+        "ok": True,
+        "cleared": cleared,
+        "watermarks_advanced": advanced,
+        "skus": cleared_skus,
+    }
+
+
+def list_pending_replenish_links(local_sku: str) -> dict[str, Any]:
+    """待补 SKU 将推送的链接清单（与补货选链规则一致，只读）。"""
+    from oversell_app.models import StockSnapshot
+
+    from .inventory_zero import partition_listings_by_ids
+    from .link_guard import filter_links_for_plan
+    from .sku_links import list_links_for_local_sku
+
+    sku = str(local_sku or "").strip()
+    if not sku:
+        return {"ok": False, "error": "local_sku 必填"}
+
+    snap = StockSnapshot.objects.filter(
+        local_sku=sku, pending_replenish_delta__gt=0
+    ).first()
+    if snap is None:
+        return {"ok": False, "error": f"SKU {sku} 不在待补货清单中"}
+
+    delta = int(snap.pending_replenish_delta or 0)
+    links = list_links_for_local_sku(sku)
+    allowed, rejected = filter_links_for_plan(sku, links)
+    complete, incomplete = partition_listings_by_ids(allowed)
+
+    seen: set[tuple[str, str, str]] = set()
+    rows: list[dict[str, Any]] = []
+    for lk in complete:
+        sh = str(lk.get("shop_id") or "").strip()
+        pid = str(lk.get("product_id") or "").strip()
+        sid = str(lk.get("sku_id") or "").strip()
+        key = (sh, pid, sid)
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append(
+            {
+                "shop_id": sh,
+                "local_sku": sku,
+                "seller_sku": str(lk.get("seller_sku") or ""),
+                "product_id": pid,
+            }
+        )
+
+    rows.sort(key=lambda x: (x["shop_id"], x["product_id"], x["seller_sku"]))
+    eligible = _replenish_eligible_from_snap(snap)
+    return {
+        "ok": True,
+        "local_sku": sku,
+        "delta": delta,
+        "from_langex": int(snap.pending_replenish_from or 0),
+        "to_langex": int(snap.pending_replenish_to or 0),
+        "current_langex": int(snap.langex_avail or 0),
+        "replenish_eligible": eligible,
+        "replenish_note": None if eligible else "原蓝舸库存不为0，不参与补货",
+        "link_count": len(rows),
+        "links": rows,
+        "incomplete_count": len(incomplete),
+        "rejected_cross_community_count": len(rejected),
+    }
+
+
+def mark_pending_replenish_from_langex_sync(
+    stock: dict[str, dict[str, Any]],
+    *,
+    at: datetime | None = None,
+) -> dict[str, int]:
+    """
+    蓝舸同步后、写入新基线前：对比 DB 中 langex_avail 与本次拉取值。
+
+    - 必须有本地 langex 基线（langex_avail 非 null）才参与
+    - 仅 new > base 且 new > 0 时打标；base 为 pending_from 或旧 langex
+    - 库存回落至 base 及以下时清除待补标记
+    """
+    from django.utils import timezone
+    from oversell_app.models import StockSnapshot
+
+    if not stock:
+        return {"marked": 0, "updated": 0, "cleared": 0}
+
+    min_delta = max(1, int(getattr(cfg, "REPLENISH_MIN_DELTA", 1) or 1))
+    now = at or timezone.now()
+    keys = [str(s).strip() for s in stock.keys() if str(s).strip()]
+    existing = list(StockSnapshot.objects.filter(local_sku__in=keys))
+    by_exact = {s.local_sku: s for s in existing}
+    by_ci = {s.local_sku.lower(): s for s in existing}
+
+    marked = 0
+    updated = 0
+    cleared = 0
+    to_update: list = []
+
+    for sku_raw, info in stock.items():
+        sku = str(sku_raw or "").strip()
+        if not sku:
+            continue
+        new_avail = int((info or {}).get("avail") or 0)
+        obj = by_exact.get(sku) or by_ci.get(sku.lower())
+        if obj is None:
+            continue
+        old_langex_raw = obj.langex_avail
+        if old_langex_raw is None:
+            continue
+
+        old_langex = int(old_langex_raw)
+        pending_from_raw = obj.pending_replenish_from
+        base = int(pending_from_raw) if pending_from_raw is not None else old_langex
+
+        def _clear_pending() -> None:
+            nonlocal cleared
+            if obj.pending_replenish_delta is not None and int(
+                obj.pending_replenish_delta or 0
+            ) > 0:
+                obj.pending_replenish_delta = None
+                obj.pending_replenish_from = None
+                obj.pending_replenish_to = None
+                obj.pending_replenish_at = None
+                to_update.append(obj)
+                cleared += 1
+
+        if new_avail <= 0 or new_avail <= base:
+            if obj.pending_replenish_delta is not None:
+                _clear_pending()
+            continue
+
+        if new_avail <= old_langex:
+            continue
+
+        delta = new_avail - base
+        if delta < min_delta:
+            continue
+
+        is_new = pending_from_raw is None
+        if is_new:
+            obj.pending_replenish_from = old_langex
+            obj.pending_replenish_at = now
+            marked += 1
+        else:
+            obj.pending_replenish_at = now
+            updated += 1
+
+        obj.pending_replenish_to = new_avail
+        obj.pending_replenish_delta = delta
+        if obj not in to_update:
+            to_update.append(obj)
+
+    if to_update:
+        StockSnapshot.objects.bulk_update(
+            to_update,
+            [
+                "pending_replenish_delta",
+                "pending_replenish_from",
+                "pending_replenish_to",
+                "pending_replenish_at",
+            ],
+            batch_size=max(100, int(cfg.DB_BULK_BATCH_SIZE)),
+        )
+
+    return {"marked": marked, "updated": updated, "cleared": cleared}
+
+
+def clear_pending_replenish(local_skus: list[str]) -> int:
+    from oversell_app.models import StockSnapshot
+
+    if not local_skus:
+        return 0
+    keys = [str(s).strip() for s in local_skus if str(s).strip()]
+    if not keys:
+        return 0
+    return StockSnapshot.objects.filter(local_sku__in=keys).update(
+        pending_replenish_delta=None,
+        pending_replenish_from=None,
+        pending_replenish_to=None,
+        pending_replenish_at=None,
+    )
+
+
 def detect_langex_increases(
     stock: dict[str, dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """
-    对比补货水位，找出应推送 TikTok 的到货量。
+    兼容旧调用：返回本次同步相对 DB langex 的安全增量（不含销量叠加）。
 
-    - 水位 replenish_watermark：仅补货成功后抬升；自动/仅同步不抬
-    - 无水位时回退 langex_avail；仍无则跳过（首次只建基线）
-    - 推送量 = (new − watermark) + 区间净扣减（deduct − restore）
-    - 小于 REPLENISH_MIN_DELTA 忽略
-    - 同一共同体多成员取最大 Δ，避免同一链接重复加
+    新流程请用 mark_pending_replenish_from_langex_sync + apply_pending_replenish。
     """
-    from django.utils.dateparse import parse_datetime
-    from oversell_app.models import StockDeductionLog, StockSnapshot
+    from oversell_app.models import StockSnapshot
 
-    from .db import get_cursor
-    from .sku_alias import community_canonical, community_members
+    from .sku_alias import community_canonical
 
     if not stock:
         return []
@@ -43,19 +328,7 @@ def detect_langex_increases(
     by_exact = {s.local_sku: s for s in existing_rows}
     by_ci = {s.local_sku.lower(): s for s in existing_rows}
 
-    baseline_fallback_at: datetime | None = None
-    raw_cursor = get_cursor(cfg.STOCK_BASELINE_CURSOR, "") or ""
-    if raw_cursor:
-        try:
-            baseline_fallback_at = parse_datetime(str(raw_cursor))
-        except Exception:
-            baseline_fallback_at = None
-
-    # sku -> (new_avail, watermark, watermark_at, members)
-    candidates: list[dict[str, Any]] = []
-    member_set: set[str] = set()
-    earliest_at: datetime | None = None
-
+    raw: list[dict[str, Any]] = []
     for sku_raw, info in stock.items():
         sku = str(sku_raw or "").strip()
         if not sku:
@@ -64,73 +337,24 @@ def detect_langex_increases(
         obj = by_exact.get(sku) or by_ci.get(sku.lower())
         if obj is None:
             continue
-        wm_raw = getattr(obj, "replenish_watermark", None)
-        lx_raw = getattr(obj, "langex_avail", None)
-        if wm_raw is not None:
-            watermark = int(wm_raw)
-        elif lx_raw is not None:
-            watermark = int(lx_raw)
-        else:
+        old_raw = obj.langex_avail
+        if old_raw is None:
             continue
-        wm_at = getattr(obj, "replenish_watermark_at", None) or baseline_fallback_at
-        members = [m for m in community_members(sku) if m] or [sku]
-        member_set.update(members)
-        if wm_at is not None:
-            if earliest_at is None or wm_at < earliest_at:
-                earliest_at = wm_at
-        candidates.append(
-            {
-                "local_sku": sku,
-                "new_avail": new_avail,
-                "watermark": watermark,
-                "watermark_at": wm_at,
-                "members": members,
-                "canonical": community_canonical(sku),
-            }
-        )
-
-    sold_logs: list[dict[str, Any]] = []
-    if member_set and earliest_at is not None:
-        sold_logs = list(
-            StockDeductionLog.objects.filter(
-                local_sku__in=list(member_set),
-                created_at__gte=earliest_at,
-                action__in=["deduct", "restore"],
-            ).values("local_sku", "action", "qty", "created_at")
-        )
-
-    raw: list[dict[str, Any]] = []
-    for c in candidates:
-        wm_at = c["watermark_at"]
-        members = set(c["members"])
-        net_sold = 0
-        if wm_at is not None:
-            for log in sold_logs:
-                if log["local_sku"] not in members:
-                    continue
-                if log["created_at"] < wm_at:
-                    continue
-                qty = int(log["qty"] or 0)
-                if log["action"] == "deduct":
-                    net_sold += qty
-                else:
-                    net_sold -= qty
-
-        watermark = int(c["watermark"])
-        new_avail = int(c["new_avail"])
-        net = new_avail - watermark
-        delta = net + max(0, net_sold)
+        old_avail = int(old_raw)
+        if new_avail <= 0 or new_avail <= old_avail:
+            continue
+        delta = new_avail - old_avail
         if delta < min_delta:
             continue
         raw.append(
             {
-                "local_sku": c["local_sku"],
-                "old_avail": watermark,
+                "local_sku": sku,
+                "old_avail": old_avail,
                 "new_avail": new_avail,
                 "delta": delta,
-                "net_change": net,
-                "sold_since": max(0, net_sold),
-                "canonical": c["canonical"],
+                "net_change": delta,
+                "sold_since": 0,
+                "canonical": community_canonical(sku),
             }
         )
 
@@ -613,7 +837,7 @@ def _replenish_one_shop_jobs(
                 acc["success_count"] += 1
             acc["api_results"] = api_results
 
-        if not dry_run and clean_updates:
+        if not dry_run and updates:
             cache_rows = []
             for ar in api_results:
                 if not (ar.get("ok") or ar.get("skipped")):
@@ -641,8 +865,9 @@ def _replenish_one_shop_jobs(
 
 
 def apply_langex_replenish(
-    stock: dict[str, dict[str, Any]],
+    stock: dict[str, dict[str, Any]] | None = None,
     *,
+    increases: list[dict[str, Any]] | None = None,
     dry_run: bool | None = None,
     verbose: bool = True,
     progress_callback=None,
@@ -650,12 +875,10 @@ def apply_langex_replenish(
     force: bool = False,
 ) -> dict[str, Any]:
     """
-    检测 Δ>0 并推送到关联链接。
+    将增量推送到关联 TikTok 链接。
 
-    force=True：门户手动「同时推送补货」（仍受 DRY_RUN）。
-    force=False：拒绝推送（自动补货已废弃；轮询固定 skip_replenish）。
-
-    并发：按店铺约 1/4；单店一次读+批量写。
+    - increases 显式传入时直接使用（待补货执行）
+    - 否则 stock + detect_langex_increases（兼容旧调用，须 force=True）
     """
     from collections import defaultdict
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -665,9 +888,11 @@ def apply_langex_replenish(
 
     ensure_runtime_config()
 
-    increases = detect_langex_increases(stock)
+    if increases is None:
+        increases = detect_langex_increases(stock or {})
     if dry_run is None:
         dry_run = bool(cfg.DRY_RUN)
+    auto_on = False
 
     def _emit(event: dict[str, Any]) -> None:
         if progress_callback:
@@ -714,14 +939,12 @@ def apply_langex_replenish(
     if not force:
         summary["skipped"] = 1
         if verbose:
-            print(
-                "[oversell] 跳过 TikTok 加库存（仅门户勾选「同时推送补货」时推送）"
-            )
+            print("[oversell] 跳过 TikTok 加库存（请使用「执行待补货」）")
         _emit(
             {
                 "done": 1,
                 "total": 1,
-                "message": "非手动补货，已跳过推送",
+                "message": "未启用补货推送，已跳过",
             }
         )
         return summary
@@ -954,6 +1177,9 @@ def apply_langex_replenish(
             if it.get("ok") and int(it.get("success_count") or 0) > 0
         ]
         advanced = advance_replenish_watermarks(to_advance)
+        cleared_pending = clear_pending_replenish(
+            [str(it["local_sku"]) for it in to_advance]
+        )
         try:
             from .budget_guard import bump_oversell_budget_for_replenish
 
@@ -971,6 +1197,7 @@ def apply_langex_replenish(
                 print(f"[oversell] 补货解除断货中失败: {exc}")
     else:
         stockout_cleared = 0
+        cleared_pending = 0
 
     summary.update(
         {
@@ -980,6 +1207,7 @@ def apply_langex_replenish(
             "failed_skus": fail_n,
             "cancelled": cancelled,
             "watermarks_advanced": advanced,
+            "pending_cleared": cleared_pending,
             "budgets_bumped": budget_bumped,
             "stockout_cleared": stockout_cleared,
             "items": items,
@@ -994,6 +1222,307 @@ def apply_langex_replenish(
             + (f"；水位抬升 {advanced}" if advanced else "")
             + (f"；预算累加 {budget_bumped}" if budget_bumped else "")
             + (f"；解除断货 {stockout_cleared}" if stockout_cleared else "")
+            + (f"；清除待补 {cleared_pending}" if cleared_pending else "")
             + ("；已取消" if cancelled else "")
         )
+    return summary
+
+
+def _effective_pending_delta(
+    *,
+    stored_delta: int,
+    pending_from: int,
+    live_avail: int,
+) -> int:
+    """执行时重算推送增量：min(存库 delta, 实时蓝舸 − 待补基线)。"""
+    incremental = max(0, int(live_avail) - int(pending_from))
+    if incremental <= 0:
+        return 0
+    return min(max(0, int(stored_delta)), incremental)
+
+
+def fetch_live_langex_avail_for_skus(
+    local_skus: list[str],
+    *,
+    verbose: bool = True,
+    progress_callback=None,
+) -> dict[str, int]:
+    """
+    执行待补货前拉蓝舸实时 avail。
+    蓝舸 API 仅支持全量分页，故全量拉取后按待补 SKU 过滤。
+    """
+    keys = [str(s).strip() for s in local_skus if str(s).strip()]
+    if not keys:
+        return {}
+
+    if progress_callback:
+        try:
+            progress_callback(
+                {
+                    "phase": "fetch",
+                    "done": 0,
+                    "total": 1,
+                    "message": f"拉取蓝舸实时库存（待补 {len(keys)} SKU）…",
+                }
+            )
+        except Exception:
+            pass
+
+    from langex_open_api import fetch_langex_stock_map
+
+    stock = fetch_langex_stock_map(
+        remain_only=False,
+        page_workers=int(getattr(cfg, "PAGE_WORKERS", 4) or 4),
+        verbose=verbose,
+        progress_callback=progress_callback,
+    )
+
+    want = {k.lower() for k in keys}
+    out: dict[str, int] = {}
+    for sku_raw, info in (stock or {}).items():
+        sku = str(sku_raw or "").strip()
+        if not sku or sku.lower() not in want:
+            continue
+        out[sku] = int((info or {}).get("avail") or 0)
+
+    if progress_callback:
+        try:
+            progress_callback(
+                {
+                    "phase": "fetch",
+                    "done": 1,
+                    "total": 1,
+                    "message": f"蓝舸实时库存就绪（匹配 {len(out)}/{len(keys)} SKU）",
+                }
+            )
+        except Exception:
+            pass
+
+    if verbose:
+        print(
+            f"[oversell] 待补货执行前拉蓝舸实时库存："
+            f"待补 {len(keys)} SKU，API 匹配 {len(out)}"
+        )
+    return out
+
+
+def _resolve_live_langex_avail(sku: str, live_map: dict[str, int]) -> int | None:
+    """返回实时 avail；SKU 不在 API 结果中则 None（由调用方按 0 处理）。"""
+    needle = str(sku or "").strip()
+    if not needle:
+        return None
+    if needle in live_map:
+        return int(live_map[needle])
+    low = needle.lower()
+    for k, v in live_map.items():
+        if str(k).lower() == low:
+            return int(v)
+    return None
+
+
+def apply_pending_replenish(
+    *,
+    local_skus: list[str] | None = None,
+    dry_run: bool | None = None,
+    verbose: bool = True,
+    progress_callback=None,
+    should_cancel=None,
+    refresh_live_langex: bool = True,
+) -> dict[str, Any]:
+    """
+    仅对 DB 中 pending_replenish_delta>0 的 SKU 推 TikTok。
+
+    执行前校验（2026-08 加固）：
+    - 风险 A：默认拉蓝舸实时 avail，不用上次同步的 DB 库存做决策
+    - 风险 B：delta = min(存库 delta, 实时 avail − pending_from)，无增量则跳过
+    - 仍要求实时 avail > 0 且 >= pending_to（标记后库存未回落）
+    """
+    from oversell_app.models import StockSnapshot
+
+    qs = StockSnapshot.objects.filter(pending_replenish_delta__gt=0)
+    if local_skus:
+        keys = [str(s).strip() for s in local_skus if str(s).strip()]
+        qs = qs.filter(local_sku__in=keys)
+
+    snaps = list(qs)
+    empty_summary: dict[str, Any] = {
+        "increases_detected": 0,
+        "sku_count": 0,
+        "link_updates": 0,
+        "success_skus": 0,
+        "failed_skus": 0,
+        "skipped_precheck": [],
+        "pending_candidates": 0,
+        "live_fetch": False,
+        "delta_capped": 0,
+    }
+    if not snaps:
+        if verbose:
+            print("[oversell] 待补货执行：无 pending SKU")
+        return {**empty_summary, "items": []}
+
+    live_map: dict[str, int] = {}
+    live_fetch_error: str | None = None
+    if refresh_live_langex:
+        try:
+            live_map = fetch_live_langex_avail_for_skus(
+                [str(s.local_sku or "") for s in snaps],
+                verbose=verbose,
+                progress_callback=progress_callback,
+            )
+        except Exception as exc:
+            live_fetch_error = str(exc)
+            if verbose:
+                print(f"[oversell] 待补货拉实时蓝舸失败: {exc}")
+    else:
+        for snap in snaps:
+            sku = str(snap.local_sku or "").strip()
+            if sku:
+                live_map[sku] = int(snap.langex_avail or 0)
+
+    increases: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    delta_capped = 0
+
+    for snap in snaps:
+        sku = str(snap.local_sku or "").strip()
+        stored_delta = int(snap.pending_replenish_delta or 0)
+        pfrom = int(snap.pending_replenish_from or 0)
+        pto = int(snap.pending_replenish_to or 0)
+        db_cur = int(snap.langex_avail or 0)
+
+        if not sku or stored_delta <= 0:
+            continue
+
+        if pfrom > 0:
+            skipped.append(
+                {
+                    "local_sku": sku,
+                    "reason": "原蓝舸库存不为0，不参与补货",
+                    "db_langex": db_cur,
+                    "from_langex": pfrom,
+                }
+            )
+            continue
+
+        if live_fetch_error:
+            skipped.append(
+                {
+                    "local_sku": sku,
+                    "reason": f"拉取蓝舸实时库存失败，已跳过：{live_fetch_error}",
+                    "db_langex": db_cur,
+                }
+            )
+            continue
+
+        live_raw = _resolve_live_langex_avail(sku, live_map)
+        live_cur = int(live_raw) if live_raw is not None else 0
+
+        if live_raw is None:
+            skipped.append(
+                {
+                    "local_sku": sku,
+                    "reason": "蓝舸 API 无此 SKU（视为无货），已跳过",
+                    "db_langex": db_cur,
+                    "live_langex": 0,
+                }
+            )
+            continue
+
+        if live_cur <= 0:
+            skipped.append(
+                {
+                    "local_sku": sku,
+                    "reason": "蓝舸实时库存为 0，已跳过",
+                    "db_langex": db_cur,
+                    "live_langex": live_cur,
+                }
+            )
+            continue
+
+        if pto > 0 and live_cur < pto:
+            skipped.append(
+                {
+                    "local_sku": sku,
+                    "reason": (
+                        f"蓝舸已回落（实时 {live_cur} < 标记时 {pto}），"
+                        "请重新同步后再执行"
+                    ),
+                    "db_langex": db_cur,
+                    "live_langex": live_cur,
+                }
+            )
+            continue
+
+        effective_delta = _effective_pending_delta(
+            stored_delta=stored_delta,
+            pending_from=pfrom,
+            live_avail=live_cur,
+        )
+        if effective_delta <= 0:
+            skipped.append(
+                {
+                    "local_sku": sku,
+                    "reason": (
+                        f"实时库存相对待补基线无增量"
+                        f"（实时 {live_cur}，基线 {pfrom}）"
+                    ),
+                    "db_langex": db_cur,
+                    "live_langex": live_cur,
+                    "stored_delta": stored_delta,
+                }
+            )
+            continue
+
+        if effective_delta < stored_delta:
+            delta_capped += 1
+            if verbose:
+                print(
+                    f"[oversell] 待补 {sku}：delta 重算 "
+                    f"{stored_delta} → {effective_delta} "
+                    f"(live={live_cur}, from={pfrom})"
+                )
+
+        row: dict[str, Any] = {
+            "local_sku": sku,
+            "old_avail": pfrom,
+            "new_avail": live_cur,
+            "delta": effective_delta,
+            "net_change": effective_delta,
+            "sold_since": 0,
+            "stored_delta": stored_delta,
+            "db_langex": db_cur,
+            "live_langex": live_cur,
+        }
+        if db_cur != live_cur:
+            row["langex_stale"] = True
+        increases.append(row)
+
+    if live_fetch_error and not increases:
+        summary = dict(empty_summary)
+        summary.update(
+            {
+                "ok": False,
+                "error": live_fetch_error,
+                "skipped_precheck": skipped,
+                "pending_candidates": len(snaps),
+                "live_fetch": True,
+                "live_fetch_error": live_fetch_error,
+            }
+        )
+        return summary
+
+    summary = apply_langex_replenish(
+        increases=increases,
+        dry_run=dry_run,
+        verbose=verbose,
+        progress_callback=progress_callback,
+        should_cancel=should_cancel,
+        force=True,
+    )
+    summary["skipped_precheck"] = skipped
+    summary["pending_candidates"] = len(increases) + len(skipped)
+    summary["live_fetch"] = bool(refresh_live_langex)
+    summary["live_fetch_error"] = live_fetch_error
+    summary["delta_capped"] = delta_capped
     return summary

@@ -16,11 +16,26 @@ LANGEX_PACK_STATE_UNMATCHED = "未匹配"
 # 有出库匹配但接口未带回 state（旧缓存等）
 LANGEX_PACK_STATE_UNKNOWN = "未知"
 
-# 已作废、未提交不计入毛利 / 首页 / 榜单 / 防超卖映射
+_WAREHOUSE_BY_SOURCE = {
+    "langex": "蓝舸仓",
+    "lingxing": "领星",
+    "xinhong": "美妆3号仓",
+}
+
+# 非蓝舸来源出库列表通常不带 state，匹配到 tracking 后不再默认已出库（避免待出库误判）
+_DEFAULT_PACK_STATE_BY_SOURCE: dict[str, str] = {}
+
+
+def warehouse_label_for_source(source: str | None) -> str:
+    key = str(source or "").strip().lower()
+    return _WAREHOUSE_BY_SOURCE.get(key, "蓝舸仓")
+
+# 已作废、未提交、未匹配（无出库单）不计入毛利 / 首页 / 榜单 / 防超卖映射
 LANGEX_PACK_STATES_EXCLUDED = frozenset(
     {
         LANGEX_PACK_STATE_UNSUBMITTED,
         LANGEX_PACK_STATE_VOIDED,
+        LANGEX_PACK_STATE_UNMATCHED,
     }
 )
 
@@ -35,6 +50,8 @@ LANGEX_PACK_STATES = (
 # 明细筛选可选（含合成状态）
 LANGEX_PACK_STATE_FILTER_CHOICES = (
     *LANGEX_PACK_STATES,
+    "待出库",
+    "异常",
     LANGEX_PACK_STATE_UNMATCHED,
     LANGEX_PACK_STATE_UNKNOWN,
 )
@@ -78,7 +95,7 @@ def pack_index_row(entry: dict[str, Any]) -> dict[str, Any]:
     state = normalize_langex_pack_state(
         entry.get("state") or entry.get("pack_state")
     )
-    return {
+    row: dict[str, Any] = {
         "tracking_id": str(entry.get("tracking_id") or ""),
         "track_no": str(entry.get("track_no") or ""),
         "waybill_no": str(entry.get("waybill_no") or ""),
@@ -90,24 +107,46 @@ def pack_index_row(entry: dict[str, Any]) -> dict[str, Any]:
         "pack_state": state,
         "pack_id": entry.get("pack_id"),
     }
+    raw_qty = entry.get("outbound_qty")
+    if raw_qty in (None, ""):
+        raw_qty = entry.get("qty")
+    if raw_qty not in (None, ""):
+        try:
+            q = int(float(raw_qty))
+            if q > 0:
+                row["outbound_qty"] = q
+        except (TypeError, ValueError):
+            pass
+    lines = entry.get("outbound_lines")
+    if isinstance(lines, list) and lines:
+        row["outbound_lines"] = lines
+    return row
 
 
 def merge_pack_entries_into_index(
     index: dict[str, dict[str, Any]],
     entries: list[dict[str, Any]],
+    *,
+    overwrite: bool = False,
 ) -> int:
-    """把出库条目按多键写入 lookup index，返回新增键数。"""
-    added = 0
+    """把出库条目按多键写入 lookup index，返回新增/更新键数。"""
+    touched = 0
     for entry in entries:
         row = pack_index_row(entry)
         if not row.get("local_sku"):
             continue
         for key in pack_lookup_keys(entry):
             if key in index:
-                continue
-            index[key] = row
-            added += 1
-    return added
+                if not overwrite:
+                    continue
+                prev = index[key]
+                merged = dict(prev)
+                merged.update({k: v for k, v in row.items() if v not in (None, "", [])})
+                index[key] = merged
+            else:
+                index[key] = row
+            touched += 1
+    return touched
 
 
 def resolve_langex_pack_state(
@@ -142,11 +181,15 @@ def resolve_langex_pack_state(
     )
     if state:
         return state
+    src = str(match.get("source") or "").strip().lower()
+    default = _DEFAULT_PACK_STATE_BY_SOURCE.get(src)
+    if default:
+        return default
     return LANGEX_PACK_STATE_UNKNOWN
 
 
 def is_langex_pack_counted(state: str | None) -> bool:
-    """毛利/首页/榜单：排除已作废、未提交。"""
+    """毛利/首页/榜单：排除已作废、未提交、未匹配（无出库单）。"""
     return normalize_langex_pack_state(state) not in LANGEX_PACK_STATES_EXCLUDED
 
 

@@ -1,0 +1,9 @@
+OpenKey：your_open_key
+OpenSecret：your_open_secret
+
+# 蓝舸客户门户库龄（customer.langex.ltd → /house/age 抓包 Cookie 里的 X-Token）
+# Open API 的 Token 不能用于门户；过期后需重新登录网页复制
+PortalToken：your_portal_x_token
+
+# 可选；不填则从 Open API 库存记录自动推断
+EntityId：your_entity_id

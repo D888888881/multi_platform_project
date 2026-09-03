@@ -76,6 +76,8 @@ def bulk_upsert_order_lines(rows: list[dict[str, Any]]) -> int:
                 "product_name": str(row.get("product_name") or "")[:512],
                 "status": status,
                 "paid_at": str(row.get("paid_at") or ""),
+                "recipient_state": str(row.get("recipient_state") or "")[:128],
+                "recipient_city": str(row.get("recipient_city") or "")[:128],
                 "create_date": str(row.get("create_date") or ""),
                 "origin_sale_price_mxn": origin_f,
                 "seller_discount_mxn": discount_f,
@@ -105,6 +107,8 @@ def bulk_upsert_order_lines(rows: list[dict[str, Any]]) -> int:
         "product_name",
         "status",
         "paid_at",
+        "recipient_state",
+        "recipient_city",
         "create_date",
         "origin_sale_price_mxn",
         "seller_discount_mxn",
@@ -136,6 +140,8 @@ def bulk_upsert_order_lines(rows: list[dict[str, Any]]) -> int:
             "product_name",
             "status",
             "paid_at",
+            "recipient_state",
+            "recipient_city",
             "create_date",
             "origin_sale_price_mxn",
             "seller_discount_mxn",
@@ -197,6 +203,81 @@ def upsert_stock(
     )
 
 
+def _require_lingxing_avail_field() -> None:
+    """领星分量字段需 migrate + 重启 Celery，否则旧 Worker 进程无该属性。"""
+    from oversell_app.models import StockSnapshot
+
+    if not hasattr(StockSnapshot, "lingxing_avail"):
+        raise RuntimeError(
+            "StockSnapshot 缺少 lingxing_avail 字段。"
+            "请先执行 python manage.py migrate oversell_app，"
+            "并重启 Celery Worker（旧进程不会加载新模型）。"
+        )
+
+
+def _require_xinhong_avail_field() -> None:
+    from oversell_app.models import StockSnapshot
+
+    if not hasattr(StockSnapshot, "xinhong_avail"):
+        raise RuntimeError(
+            "StockSnapshot 缺少 xinhong_avail 字段。"
+            "请先执行 python manage.py migrate oversell_app，"
+            "并重启 Celery Worker（旧进程不会加载新模型）。"
+        )
+
+
+def _combined_stock_avail(langex: int | None, lingxing: int | None, xinhong: int | None) -> int:
+    return int(langex or 0) + int(lingxing or 0) + int(xinhong or 0)
+
+
+def _stock_source_from_parts(langex: int, lingxing: int, xinhong: int, fallback: str = "langex") -> str:
+    parts: list[str] = []
+    if langex > 0:
+        parts.append("langex")
+    if lingxing > 0:
+        parts.append("lingxing")
+    if xinhong > 0:
+        parts.append("xinhong")
+    if not parts:
+        return fallback
+    return "+".join(parts)
+
+
+def _snapshot_int(obj: Any, field: str, default: int = 0) -> int:
+    return int(getattr(obj, field, None) or default)
+
+
+def _stock_age_create_defaults() -> dict[str, Any]:
+    """新建库存快照时库龄字段默认值（MySQL 严格模式要求显式写入或列级 DEFAULT）。"""
+    return {
+        "age_qty_0_30": 0,
+        "age_qty_31_60": 0,
+        "age_qty_61_90": 0,
+        "age_qty_90_plus": 0,
+        "age_source": "",
+        "age_batch_lines": [],
+    }
+
+
+def _apply_stock_age_fields(obj: Any, row: dict[str, Any], *, now) -> bool:
+    """若 row 带库龄字段则写入 StockSnapshot；返回是否写入。"""
+    if "stock_age_days" not in row or row.get("stock_age_days") is None:
+        return False
+    try:
+        obj.stock_age_days = float(row["stock_age_days"])
+    except (TypeError, ValueError):
+        return False
+    obj.age_qty_0_30 = int(row.get("age_qty_0_30") or 0)
+    obj.age_qty_31_60 = int(row.get("age_qty_31_60") or 0)
+    obj.age_qty_61_90 = int(row.get("age_qty_61_90") or 0)
+    obj.age_qty_90_plus = int(row.get("age_qty_90_plus") or 0)
+    obj.age_source = str(row.get("age_source") or "")[:64]
+    raw_lines = row.get("age_batch_lines")
+    obj.age_batch_lines = raw_lines if isinstance(raw_lines, list) else []
+    obj.age_synced_at = now
+    return True
+
+
 def bulk_upsert_stock(rows: list[dict[str, Any]]) -> int:
     if not rows:
         return 0
@@ -207,6 +288,8 @@ def bulk_upsert_stock(rows: list[dict[str, Any]]) -> int:
 
     from . import config as cfg
 
+    _require_lingxing_avail_field()
+    _require_xinhong_avail_field()
     now = timezone.now()
     # MySQL PK 大小写不敏感：按 lower(sku) 去重，避免 1062
     dedup: dict[str, dict[str, Any]] = {}
@@ -228,9 +311,9 @@ def bulk_upsert_stock(rows: list[dict[str, Any]]) -> int:
     to_update: list[StockSnapshot] = []
     creating_ci: set[str] = set()
     wm_fields_touched = False
+    age_fields_touched = False
     for r in rows:
         sku = str(r["local_sku"])
-        avail = int(r.get("avail") or 0)
         lock_qty = int(r.get("lock_qty") or r.get("lock") or 0)
         broken = int(r.get("broken") or 0)
         source = str(r.get("source") or "langex")
@@ -238,54 +321,142 @@ def bulk_upsert_stock(rows: list[dict[str, Any]]) -> int:
         langex_avail = (
             int(r["langex_avail"]) if has_langex and r["langex_avail"] is not None else None
         )
+        has_lingxing = "lingxing_avail" in r
+        lingxing_avail = (
+            int(r["lingxing_avail"])
+            if has_lingxing and r["lingxing_avail"] is not None
+            else None
+        )
+        has_xinhong = "xinhong_avail" in r
+        xinhong_avail = (
+            int(r["xinhong_avail"])
+            if has_xinhong and r["xinhong_avail"] is not None
+            else None
+        )
+        wh_patch = r.get("warehouse_slots")
+        has_wh_patch = wh_patch is not None
+        explicit_avail = r.get("avail")
         obj = existing_ci.get(sku.lower())
         if obj is None:
             low = sku.lower()
             if low in creating_ci:
                 continue
             creating_ci.add(low)
-            seed_lx = langex_avail if has_langex and langex_avail is not None else avail
-            to_create.append(
-                StockSnapshot(
-                    local_sku=sku,
-                    avail=avail,
-                    langex_avail=seed_lx,
-                    # 新品首次入库：水位=当前值，不产生待补货
-                    replenish_watermark=int(seed_lx),
-                    replenish_watermark_at=now,
-                    lock_qty=lock_qty,
-                    broken=broken,
-                    source=source,
-                    updated_at=now,
+            lg = langex_avail if has_langex else 0
+            lx = lingxing_avail if has_lingxing else 0
+            xh = xinhong_avail if has_xinhong else 0
+            if explicit_avail is not None and not has_langex and not has_lingxing and not has_xinhong:
+                combined = int(explicit_avail or 0)
+                lg = combined
+            else:
+                combined = lg + lx + xh
+            wh_data = None
+            if has_wh_patch or has_langex or has_lingxing or has_xinhong:
+                from oversell.warehouse_slots import (
+                    ALL_LINGXING_SLOT_KEYS,
+                    combined_avail_from_slots,
+                    lingxing_avail_from_slots,
+                    merge_warehouse_avail,
                 )
+
+                patch: dict[str, int] = dict(wh_patch or {})
+                if has_langex and langex_avail is not None and "langex" not in patch:
+                    patch["langex"] = int(langex_avail)
+                if has_xinhong and xinhong_avail is not None and "mz3" not in patch:
+                    patch["mz3"] = int(xinhong_avail)
+                if has_lingxing and lingxing_avail is not None and not any(
+                    k in patch for k in ALL_LINGXING_SLOT_KEYS
+                ):
+                    patch["liulin"] = int(lingxing_avail)
+                wh_data = merge_warehouse_avail(None, patch)
+                lg = int(wh_data.get("langex") or 0)
+                lx = lingxing_avail_from_slots(wh_data)
+                xh = int(wh_data.get("mz3") or 0)
+                combined = combined_avail_from_slots(wh_data)
+            snap = StockSnapshot(
+                local_sku=sku,
+                avail=combined,
+                langex_avail=lg if has_langex or has_wh_patch else None,
+                lingxing_avail=lx if has_lingxing or has_wh_patch else None,
+                xinhong_avail=xh if has_xinhong or has_wh_patch else None,
+                warehouse_avail=wh_data or {},
+                replenish_watermark=int(lg),
+                replenish_watermark_at=now,
+                lock_qty=lock_qty,
+                broken=broken,
+                source=source,
+                updated_at=now,
+                **_stock_age_create_defaults(),
             )
+            _apply_stock_age_fields(snap, r, now=now)
+            if getattr(snap, "stock_age_days", None) is not None:
+                age_fields_touched = True
+            to_create.append(snap)
             wm_fields_touched = True
         else:
-            # 保留库内原有大小写主键
-            obj.avail = avail
             if has_langex:
                 old_langex = obj.langex_avail
                 old_wm = obj.replenish_watermark
                 obj.langex_avail = langex_avail
                 if old_wm is None:
-                    # 迁移遗漏：用更新前蓝舸基线做水位，保留已发生的到货信号
                     seed = (
                         int(old_langex)
                         if old_langex is not None
-                        else int(langex_avail if langex_avail is not None else avail)
+                        else int(langex_avail if langex_avail is not None else 0)
                     )
                     obj.replenish_watermark = seed
                     obj.replenish_watermark_at = now
                     wm_fields_touched = True
                 elif langex_avail is not None and int(langex_avail) < int(old_wm):
-                    # 库存下降：水位跟降，避免以后假增量；抬升只在补货成功后
                     obj.replenish_watermark = int(langex_avail)
                     obj.replenish_watermark_at = now
                     wm_fields_touched = True
+            if has_lingxing:
+                obj.lingxing_avail = lingxing_avail
+            if has_xinhong:
+                obj.xinhong_avail = xinhong_avail
+            if has_wh_patch or has_langex or has_lingxing or has_xinhong:
+                from oversell.warehouse_slots import (
+                    ALL_LINGXING_SLOT_KEYS,
+                    combined_avail_from_slots,
+                    lingxing_avail_from_slots,
+                    merge_warehouse_avail,
+                )
+
+                patch: dict[str, int] = dict(wh_patch or {})
+                if has_langex and langex_avail is not None and "langex" not in patch:
+                    patch["langex"] = int(langex_avail)
+                if has_xinhong and xinhong_avail is not None and "mz3" not in patch:
+                    patch["mz3"] = int(xinhong_avail)
+                if has_lingxing and lingxing_avail is not None and not any(
+                    k in patch for k in ALL_LINGXING_SLOT_KEYS
+                ):
+                    patch["liulin"] = int(lingxing_avail)
+                wh_data = merge_warehouse_avail(getattr(obj, "warehouse_avail", None), patch)
+                obj.warehouse_avail = wh_data
+                obj.langex_avail = int(wh_data.get("langex") or 0)
+                obj.lingxing_avail = lingxing_avail_from_slots(wh_data)
+                obj.xinhong_avail = int(wh_data.get("mz3") or 0)
+                obj.avail = combined_avail_from_slots(wh_data)
+                obj.source = _stock_source_from_parts(
+                    obj.langex_avail, obj.lingxing_avail, obj.xinhong_avail, fallback=source
+                )
+            elif has_langex or has_lingxing or has_xinhong:
+                lg = _snapshot_int(obj, "langex_avail")
+                lx = _snapshot_int(obj, "lingxing_avail")
+                xh = _snapshot_int(obj, "xinhong_avail")
+                obj.avail = _combined_stock_avail(lg, lx, xh)
+                obj.source = _stock_source_from_parts(lg, lx, xh, fallback=source)
+            elif explicit_avail is not None:
+                obj.avail = int(explicit_avail or 0)
+                obj.source = source
+            else:
+                obj.source = source
             obj.lock_qty = lock_qty
             obj.broken = broken
-            obj.source = source
             obj.updated_at = now
+            if _apply_stock_age_fields(obj, r, now=now):
+                age_fields_touched = True
             to_update.append(obj)
     batch = max(100, int(cfg.DB_BULK_BATCH_SIZE))
     if to_create:
@@ -306,20 +477,56 @@ def bulk_upsert_stock(rows: list[dict[str, Any]]) -> int:
                 continue
             obj.avail = c.avail
             obj.langex_avail = c.langex_avail
+            obj.lingxing_avail = c.lingxing_avail
+            obj.xinhong_avail = c.xinhong_avail
+            obj.warehouse_avail = c.warehouse_avail
             obj.replenish_watermark = c.replenish_watermark
             obj.replenish_watermark_at = c.replenish_watermark_at
             obj.lock_qty = c.lock_qty
             obj.broken = c.broken
             obj.source = c.source
             obj.updated_at = now
+            if getattr(c, "stock_age_days", None) is not None:
+                obj.stock_age_days = c.stock_age_days
+                obj.age_qty_0_30 = c.age_qty_0_30
+                obj.age_qty_31_60 = c.age_qty_31_60
+                obj.age_qty_61_90 = c.age_qty_61_90
+                obj.age_qty_90_plus = c.age_qty_90_plus
+                obj.age_source = c.age_source
+                obj.age_batch_lines = c.age_batch_lines or []
+                obj.age_synced_at = c.age_synced_at
+                age_fields_touched = True
             if id(obj) not in updated_ids:
                 to_update.append(obj)
                 updated_ids.add(id(obj))
             wm_fields_touched = True
     if to_update:
-        fields = ["avail", "lock_qty", "broken", "source", "updated_at", "langex_avail"]
+        fields = [
+            "avail",
+            "lock_qty",
+            "broken",
+            "source",
+            "updated_at",
+            "langex_avail",
+            "lingxing_avail",
+            "xinhong_avail",
+            "warehouse_avail",
+        ]
         if wm_fields_touched:
             fields.extend(["replenish_watermark", "replenish_watermark_at"])
+        if age_fields_touched:
+            fields.extend(
+                [
+                    "stock_age_days",
+                    "age_qty_0_30",
+                    "age_qty_31_60",
+                    "age_qty_61_90",
+                    "age_qty_90_plus",
+                    "age_batch_lines",
+                    "age_source",
+                    "age_synced_at",
+                ]
+            )
         StockSnapshot.objects.bulk_update(
             to_update,
             fields=fields,
@@ -342,27 +549,43 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
     from oversell_app.models import MapTracking
 
     from . import config as cfg
+    from .sku_alias import coerce_known_local_sku
 
     now = timezone.now()
     # 去重保序
     merged: dict[str, dict[str, Any]] = {}
     for r in rows:
         tid = str(r.get("tracking_id") or "").strip()
-        sku = str(r.get("local_sku") or "").strip()
+        sku = coerce_known_local_sku(str(r.get("local_sku") or "").strip())
         if not tid or not sku:
             continue
         pack_state = str(r.get("pack_state") or r.get("state") or "").strip()
+        raw_oq = r.get("outbound_qty")
+        outbound_qty: int | None = None
+        if raw_oq not in (None, ""):
+            try:
+                q = int(float(raw_oq))
+                if q > 0:
+                    outbound_qty = q
+            except (TypeError, ValueError):
+                outbound_qty = None
         prev = merged.get(tid)
         # 同 tracking 后写覆盖；若新行无 state 则保留已有 state
         if prev is not None and not pack_state and prev.get("pack_state"):
             pack_state = prev["pack_state"]
+        if prev is not None and outbound_qty is None and prev.get("outbound_qty"):
+            outbound_qty = prev.get("outbound_qty")
         merged[tid] = {
             "tracking_id": tid,
             "local_sku": sku,
             "source": str(r.get("source") or "langex"),
             "pack_state": pack_state,
+            "outbound_qty": outbound_qty,
         }
     keys = list(merged.keys())
+    has_outbound_qty = any(
+        f.name == "outbound_qty" for f in MapTracking._meta.get_fields()
+    )
     existing = {
         m.tracking_id: m for m in MapTracking.objects.filter(tracking_id__in=keys)
     }
@@ -371,20 +594,23 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
     for tid, r in merged.items():
         obj = existing.get(tid)
         if obj is None:
-            to_create.append(
-                MapTracking(
-                    tracking_id=tid,
-                    local_sku=r["local_sku"],
-                    source=r["source"],
-                    pack_state=r["pack_state"],
-                    updated_at=now,
-                )
+            row = MapTracking(
+                tracking_id=tid,
+                local_sku=r["local_sku"],
+                source=r["source"],
+                pack_state=r["pack_state"],
+                updated_at=now,
             )
+            if has_outbound_qty:
+                row.outbound_qty = r.get("outbound_qty")
+            to_create.append(row)
         else:
             obj.local_sku = r["local_sku"]
             obj.source = r["source"]
             if r["pack_state"]:
                 obj.pack_state = r["pack_state"]
+            if has_outbound_qty:
+                obj.outbound_qty = r.get("outbound_qty")
             obj.updated_at = now
             to_update.append(obj)
     batch = max(100, int(cfg.DB_BULK_BATCH_SIZE))
@@ -394,9 +620,12 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
             to_create, batch_size=batch, ignore_conflicts=True
         )
     if to_update:
+        update_fields = ["local_sku", "source", "pack_state", "updated_at"]
+        if has_outbound_qty:
+            update_fields.append("outbound_qty")
         MapTracking.objects.bulk_update(
             to_update,
-            fields=["local_sku", "source", "pack_state", "updated_at"],
+            fields=update_fields,
             batch_size=batch,
         )
     return len(merged)
@@ -426,12 +655,13 @@ def bump_seller_sku_map(
     from oversell_app.models import MapSellerSku
 
     from . import config as cfg
+    from .sku_alias import coerce_known_local_sku
 
     sid = shop_id or cfg.DEFAULT_SHOP_ID
     seller = normalize_seller_sku_key(seller_sku)
     if not seller:
         return
-    local = str(local_sku or "").strip()
+    local = coerce_known_local_sku(local_sku)
     if not local:
         return
     try:
@@ -484,6 +714,7 @@ def load_tracking_maps(tracking_ids: list[str]) -> dict[str, str]:
     from langex_pack_state import is_langex_pack_mappable
 
     from . import config as cfg
+    from .sku_alias import coerce_known_local_sku
 
     ids = [t for t in tracking_ids if t]
     if not ids:
@@ -497,7 +728,10 @@ def load_tracking_maps(tracking_ids: list[str]) -> dict[str, str]:
         ).values_list("tracking_id", "local_sku", "pack_state"):
             if not is_langex_pack_mappable(pack_state):
                 continue
-            out[str(tid)] = str(local)
+            known = coerce_known_local_sku(str(local))
+            if not known:
+                continue
+            out[str(tid)] = known
     return out
 
 
@@ -620,6 +854,7 @@ def rebuild_seller_sku_maps_from_orders(*, shop_id: str | None = None) -> int:
     from oversell_app.models import MapSellerSku, OrderLine
 
     from . import config as cfg
+    from .sku_alias import coerce_known_local_sku
 
     qs = (
         OrderLine.objects.exclude(seller_sku="")
@@ -638,7 +873,7 @@ def rebuild_seller_sku_maps_from_orders(*, shop_id: str | None = None) -> int:
     for r in rows:
         sid = str(r["shop_id"] or cfg.DEFAULT_SHOP_ID)
         sku = normalize_seller_sku_key(str(r["seller_sku"]))
-        local = str(r["local_sku"])
+        local = coerce_known_local_sku(str(r["local_sku"]))
         hits = int(r["hits"] or 1)
         if not sku or not local:
             continue
@@ -698,13 +933,47 @@ def count_active_pending_maps() -> int:
     return len(list_pending_order_maps(for_outbound=True))
 
 
+def list_platform_order_ids_between(start_time: str, end_time: str) -> list[str]:
+    """日期窗口内 TikTok 平台单号（去重），供芯宏 WMS OrderSearch 出库匹配。"""
+    setup_django()
+    from oversell_app.models import OrderLine
+
+    from . import config as cfg
+
+    start_d = str(start_time or "")[:10]
+    end_d = str(end_time or "")[:10]
+    if not start_d or not end_d:
+        return []
+    qs = OrderLine.objects.filter(
+        create_date__gte=start_d,
+        create_date__lte=end_d,
+    ).exclude(order_id="")
+    if cfg.CANCELLED_STATUSES:
+        qs = qs.exclude(status__in=list(cfg.CANCELLED_STATUSES))
+    seen: set[str] = set()
+    out: list[str] = []
+    for oid in qs.values_list("order_id", flat=True).iterator():
+        s = str(oid or "").strip()
+        if not s or s in seen:
+            continue
+        seen.add(s)
+        out.append(s)
+    return out
+
+
 def update_order_map(line_key: str, local_sku: str, map_status: str) -> None:
     setup_django()
     from django.utils import timezone
     from oversell_app.models import OrderLine
 
+    from .sku_alias import is_valid_persisted_local_sku
+
+    canon = str(local_sku or "").strip()
+    if not is_valid_persisted_local_sku(canon):
+        return
+
     OrderLine.objects.filter(line_key=line_key).update(
-        local_sku=local_sku,
+        local_sku=canon,
         map_status=map_status,
         updated_at=timezone.now(),
     )
@@ -1070,6 +1339,7 @@ def apply_stock_deduct(line: dict[str, Any]) -> bool:
                     avail=0,
                     source="local",
                     updated_at=timezone.now(),
+                    **_stock_age_create_defaults(),
                 )
             before = int(stock.avail or 0)
             after = before - int(need_qty)

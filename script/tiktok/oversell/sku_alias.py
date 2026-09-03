@@ -147,21 +147,74 @@ def resolve_alias_local_sku(raw_or_base: str) -> str | None:
 def is_known_warehouse_sku(local_sku: str) -> bool:
     """
     候选是否可作为本地仓 SKU：
-    - 多产品映射表成员，或
-    - 库存快照中已有，且不是卖家侧 (G) 假编码
-    - 排除卖家 ZH-(...) 包装码（蓝舸不会有这类编码）
+    毛利配置「产品信息」或「产品管理」任一侧白名单内即认可；
+    多产品映射表成员若其共同体 canonical 在白名单内亦认可。
     """
-    _setup_django()
-    from oversell_app.models import SkuAliasMember, StockSnapshot
-
     from .sku_naming import has_seller_mark_prefix, is_combo_wrapper_sku
 
     s = str(local_sku or "").strip()
     if not s or has_seller_mark_prefix(s) or is_combo_wrapper_sku(s):
         return False
-    if SkuAliasMember.objects.filter(local_sku=s).exists():
-        return True
-    return StockSnapshot.objects.filter(local_sku=s).exists()
+    try:
+        from profit.cost_catalog import is_known_local_sku
+
+        return is_known_local_sku(s)
+    except Exception:
+        return False
+
+
+def coerce_known_local_sku(local_sku: str) -> str | None:
+    """
+    映射写入网关：仅当 SKU 在产品信息或产品管理白名单内才返回规范化编码。
+    """
+    s = str(local_sku or "").strip()
+    if not s:
+        return None
+    if not is_known_warehouse_sku(s):
+        return None
+    try:
+        from profit.cost_catalog import known_local_sku_key
+
+        return known_local_sku_key(s) or s
+    except Exception:
+        return s
+
+
+def is_valid_persisted_local_sku(local_sku: str) -> bool:
+    """
+    OrderLine / 毛利映射可写入的 local_sku：
+    - 单品须在货盘白名单
+    - A+B+C 组合须每一段均为已知仓 SKU，禁止捏造整串组合码
+    """
+    from .sku_naming import _combo_parts
+
+    s = str(local_sku or "").strip()
+    if not s:
+        return False
+    if "+" not in s:
+        return bool(coerce_known_local_sku(s))
+    parts = _combo_parts(s)
+    if len(parts) <= 1:
+        return bool(coerce_known_local_sku(s))
+    for part in parts:
+        if not coerce_known_local_sku(part):
+            return False
+    return True
+
+
+def combo_local_display(parts: list[str]) -> str:
+    """组合单展示用 local_sku：各段均校验通过后以 + 连接。"""
+    validated: list[str] = []
+    for part in parts:
+        hit = coerce_known_local_sku(str(part or "").strip())
+        if not hit:
+            return ""
+        validated.append(hit)
+    if not validated:
+        return ""
+    if len(validated) == 1:
+        return validated[0]
+    return "+".join(validated)
 
 
 def resolve_naming_to_local_sku(seller_sku: str) -> tuple[str | None, str]:
@@ -191,7 +244,8 @@ def resolve_naming_to_local_sku(seller_sku: str) -> tuple[str | None, str]:
             if not hit:
                 return None, ""
             resolved.append(hit)
-        return resolved[0], "combo_zh"
+        display = combo_local_display(resolved)
+        return (display or None), "combo_zh"
 
     base = parsed.parts[0]
     for cand in naming_base_candidates(base):
@@ -234,7 +288,9 @@ def resolve_seller_expected_local(
             .first()
         )
         if hit and not has_seller_mark_prefix(str(hit)):
-            dict_sku = str(hit)
+            known = coerce_known_local_sku(str(hit))
+            if known:
+                dict_sku = known
 
     if named and dict_sku:
         if same_community(named, dict_sku):

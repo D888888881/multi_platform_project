@@ -247,8 +247,9 @@ onMounted(() => {
 
 <template>
   <div class="map-rules">
-    <header class="head">
+    <header class="head hero-dark accent-cyan">
       <div>
+        <p class="eyebrow">TikTok · Config</p>
         <h1 class="section-title">映射和规则</h1>
         <p class="muted">
           多产品库存共同体（多个别名 SKU 共享库存，支持 3～20 个成员）与商家 SKU 命名规则。解析逻辑以代码为准，说明可在此维护。

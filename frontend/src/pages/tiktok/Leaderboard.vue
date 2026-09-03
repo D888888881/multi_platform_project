@@ -1,24 +1,28 @@
 <script setup lang="ts">
-import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { EChartsCoreOption } from 'echarts/core'
 import EChart from '../../components/EChart.vue'
 import MexicoClock from '../../components/MexicoClock.vue'
 import Pagination from '../../components/Pagination.vue'
+import ProfitDetailDrawer from '../../components/ProfitDetailDrawer.vue'
 import {
   api,
   type LeaderboardOperatorOption,
   type LeaderboardRow,
 } from '../../api/client'
 import { mexicoToday } from '../../time'
+import { shopChartAxisLabel } from '../../utils/shopLabel'
 
 const POLL_MS = 8 * 60_000
+
+type RankMetric = 'today_sales' | 'today_profit' | 'today_orders'
 
 const shopItems = ref<LeaderboardRow[]>([])
 const operatorItems = ref<LeaderboardRow[]>([])
 const operators = ref<LeaderboardOperatorOption[]>([])
 const date = ref(mexicoToday())
 const mexicoTodayStr = ref(mexicoToday())
-const chartMetric = ref<'today_sales' | 'today_profit'>('today_sales')
+const rankMetric = ref<RankMetric>('today_sales')
 const detailDim = ref<'operator' | 'shop'>('shop')
 const operatorFilter = ref('')
 const shopQuery = ref('')
@@ -33,15 +37,25 @@ let settleTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let visHandler: (() => void) | null = null
 
-const metricLabel = computed(() =>
-  chartMetric.value === 'today_sales' ? '销售额' : '毛利',
-)
+const profitDetailOpen = ref(false)
+const profitDetailShopId = ref('')
 
-const accentSales = '#0071e3'
-const accentProfit = '#1b7a3d'
-const podiumColors = ['#c9a227', '#8e8e93', '#b08d57'] as const
+const metricLabel = computed(() => {
+  if (rankMetric.value === 'today_sales') return '销售额'
+  if (rankMetric.value === 'today_profit') return '毛利'
+  return '订单'
+})
+
 /** 榜图可视窗口：一屏约 10 条，其余滚轮/滑块查看 */
 const CHART_WINDOW = 10
+
+const operatorChartRef = ref<InstanceType<typeof EChart> | null>(null)
+const shopChartRef = ref<InstanceType<typeof EChart> | null>(null)
+/** 0–1 连续相位，用于丝滑水波纹 */
+const wavePhase = ref(0)
+let waveRaf: number | null = null
+let waveLastPatch = 0
+let wavePausedUntil = 0
 
 function crownClass(rank: number): string {
   if (rank === 1) return 'crown c1'
@@ -86,7 +100,7 @@ async function load(silent = false) {
 }
 
 const podium = computed(() => {
-  const field = chartMetric.value
+  const field = rankMetric.value
   return [...operatorItems.value]
     .sort((a, b) => Number(b[field] ?? 0) - Number(a[field] ?? 0))
     .slice(0, 3)
@@ -117,26 +131,211 @@ const summary = computed(() => {
   }
 })
 
+function openProfitDetail(shopId?: string) {
+  profitDetailShopId.value = shopId || ''
+  profitDetailOpen.value = true
+}
+
+const profitShopOptions = computed(() =>
+  [...shopItems.value]
+    .sort((a, b) =>
+      String(a.shop_name || a.shop_id).localeCompare(String(b.shop_name || b.shop_id), 'zh'),
+    )
+    .map((r) => ({
+      shop_id: String(r.shop_id),
+      shop_name: String(r.shop_name || r.shop_id),
+    })),
+)
+
+/** 水波纹柱渐变：低饱和、双层正弦，Top3 略亮 */
+function waterBarStyle(rank: number, metric: RankMetric, phase: number) {
+  const t = phase
+  const drift =
+    Math.sin(t * Math.PI * 2) * 0.045 + Math.sin(t * Math.PI * 2 * 1.35 + 0.6) * 0.022
+  const radius = rank <= 3 ? (rank === 1 ? 7 : 6) : 6
+
+  const waveStops = (stops: Array<[number, string]>) => ({
+    type: 'linear' as const,
+    x: 0,
+    y: 0,
+    x2: 1,
+    y2: 0,
+    colorStops: stops.map(([offset, color], i) => ({
+      offset: Math.max(0, Math.min(1, offset + drift * (i % 2 === 0 ? -1 : 1))),
+      color,
+    })),
+  })
+
+  if (rank === 1) {
+    return {
+      color: waveStops([
+        [0, '#9a8548'],
+        [0.28, '#d4c48a'],
+        [0.52, '#c4ad62'],
+        [0.76, '#ddd0a0'],
+        [1, '#8f7840'],
+      ]),
+      borderRadius: [0, radius, radius, 0],
+    }
+  }
+  if (rank === 2) {
+    return {
+      color: waveStops([
+        [0, '#7a7a80'],
+        [0.3, '#c8c8cc'],
+        [0.55, '#a8a8ad'],
+        [0.78, '#d4d4d8'],
+        [1, '#6e6e73'],
+      ]),
+      borderRadius: [0, radius, radius, 0],
+    }
+  }
+  if (rank === 3) {
+    return {
+      color: waveStops([
+        [0, '#8a7358'],
+        [0.28, '#c9b498'],
+        [0.54, '#b39878'],
+        [0.78, '#d8c4aa'],
+        [1, '#7a6348'],
+      ]),
+      borderRadius: [0, radius, radius, 0],
+    }
+  }
+
+  const palette =
+    metric === 'today_sales'
+      ? ([
+          [0, '#5a8ab8'],
+          [0.32, '#6e9ec8'],
+          [0.58, '#88b0d4'],
+          [0.82, '#6a96c0'],
+          [1, '#4a78a8'],
+        ] as Array<[number, string]>)
+      : metric === 'today_profit'
+        ? ([
+            [0, '#4a8560'],
+            [0.32, '#5f9970'],
+            [0.58, '#78ad88'],
+            [0.82, '#5d9270'],
+            [1, '#3f7550'],
+          ] as Array<[number, string]>)
+        : ([
+            [0, '#b89058'],
+            [0.32, '#c8a068'],
+            [0.58, '#d8b888'],
+            [0.82, '#c09868'],
+            [1, '#a88048'],
+          ] as Array<[number, string]>)
+
+  return {
+    color: waveStops(palette),
+    borderRadius: [0, radius, radius, 0],
+  }
+}
+
+type RankedChartRow = LeaderboardRow & { chartRank: number }
+
+function rankChartRows(rows: LeaderboardRow[]): RankedChartRow[] {
+  const field = rankMetric.value
+  return [...rows]
+    .sort((a, b) => Number(b[field] ?? 0) - Number(a[field] ?? 0))
+    .map((r, i) => ({ ...r, chartRank: i + 1 }))
+}
+
+function buildWaveSeriesData(top: RankedChartRow[], phase: number) {
+  const field = rankMetric.value
+  const metric = rankMetric.value
+  return top.map((r) => ({
+    value: Number(r[field] ?? 0),
+    shopKey: String(r.shop_id || r.user_id),
+    itemStyle: waterBarStyle(r.chartRank, metric, phase),
+  }))
+}
+
+function patchChartWave(refEl: typeof operatorChartRef, rows: LeaderboardRow[]) {
+  const ranked = rankChartRows(rows)
+  const top = ranked.slice().reverse()
+  if (!top.length) return
+  refEl.value?.patchOption({
+    animation: false,
+    series: [
+      {
+        animation: false,
+        animationDurationUpdate: 0,
+        data: buildWaveSeriesData(top, wavePhase.value),
+      },
+    ],
+  })
+}
+
+function pauseChartWave(ms = 480) {
+  wavePausedUntil = performance.now() + ms
+}
+
+function tickChartWave(now: number) {
+  if (document.visibilityState !== 'visible') return
+  if (now < wavePausedUntil) return
+  if (now - waveLastPatch < 110) return
+  waveLastPatch = now
+  wavePhase.value = (now / 9000) % 1
+  patchChartWave(operatorChartRef, operatorItems.value)
+  patchChartWave(shopChartRef, shopItems.value)
+}
+
+function startChartWave() {
+  stopChartWave()
+  waveLastPatch = 0
+  const loop = (now: number) => {
+    tickChartWave(now)
+    waveRaf = requestAnimationFrame(loop)
+  }
+  waveRaf = requestAnimationFrame(loop)
+}
+
+function stopChartWave() {
+  if (waveRaf != null) {
+    cancelAnimationFrame(waveRaf)
+    waveRaf = null
+  }
+}
+
+let unbindOpZoom: (() => void) | null = null
+let unbindShopZoom: (() => void) | null = null
+
+function setupChartInteractions() {
+  nextTick(() => {
+    unbindOpZoom?.()
+    unbindShopZoom?.()
+    unbindOpZoom =
+      operatorItems.value.length > 0 ? bindChartInteraction(operatorChartRef) ?? null : null
+    unbindShopZoom =
+      shopItems.value.length > 0 ? bindChartInteraction(shopChartRef) ?? null : null
+  })
+}
+
+function bindChartInteraction(refEl: typeof operatorChartRef) {
+  const onZoom = () => pauseChartWave()
+  refEl.value?.onChartEvent('datazoom', onZoom)
+  return () => refEl.value?.offChartEvent('datazoom', onZoom)
+}
+
 function buildTopChart(
   rows: LeaderboardRow[],
   title: string,
   labelOf: (r: LeaderboardRow) => string,
+  opts?: { shopAxis?: boolean },
 ): EChartsCoreOption {
-  const field = chartMetric.value
-  const barColor =
-    chartMetric.value === 'today_sales' ? accentSales : accentProfit
-  // 全量排序；图表类目从下到上，末尾为第 1 名（顶部）
-  const ranked = [...rows]
-    .sort((a, b) => Number(b[field] ?? 0) - Number(a[field] ?? 0))
-    .map((r, i) => ({ ...r, chartRank: i + 1 }))
+  const ranked = rankChartRows(rows)
   const n = ranked.length
   const top = ranked.slice().reverse()
-  const labels = top.map((r) => `${crownMark(r.chartRank)}${labelOf(r)}`)
-  const values = top.map((r) => Number(r[field] ?? 0))
-  const colors = top.map((r) => {
-    if (r.chartRank <= 3) return podiumColors[r.chartRank - 1]
-    return barColor
-  })
+  const shopRowByKey = new Map(
+    top.map((r, i) => [String(r.shop_id || r.user_id || i), r]),
+  )
+  const axisKeys = top.map((r, i) => String(r.shop_id || r.user_id || i))
+  const labels = opts?.shopAxis
+    ? axisKeys
+    : top.map((r) => `${crownMark(r.chartRank)}${labelOf(r)}`)
 
   const window = Math.min(CHART_WINDOW, Math.max(n, 1))
   const startValue = Math.max(0, n - window)
@@ -144,7 +343,8 @@ function buildTopChart(
   const needZoom = n > CHART_WINDOW
 
   return {
-    animationDuration: 650,
+    animationDuration: 240,
+    animationDurationUpdate: 0,
     animationEasing: 'cubicOut',
     title: {
       text: title,
@@ -172,14 +372,26 @@ function buildTopChart(
       borderWidth: 0,
       textStyle: { color: '#fff', fontSize: 12 },
       formatter: (params: unknown) => {
-        const p = (params as Array<{ dataIndex: number; value: number }>)[0]
+        const p = (params as Array<{ dataIndex: number; value: number; data?: { shopKey?: string } }>)[0]
         if (!p) return ''
-        const row = top[p.dataIndex]
+        const row =
+          (opts?.shopAxis && p.data?.shopKey
+            ? shopRowByKey.get(p.data.shopKey)
+            : undefined) ?? top[p.dataIndex]
+        if (!row) return ''
         const crown =
           row.chartRank === 1 ? '♛ ' : row.chartRank === 2 ? '♛ ' : row.chartRank === 3 ? '♛ ' : ''
-        const lines = [`${crown}#${row.chartRank}  ${row.display_name}`]
-        if (row.shop_name) lines.push(row.shop_name)
-        if (row.shop_count) lines.push(`绑定 ${row.shop_count} 店`)
+        const lines = opts?.shopAxis
+          ? [
+              `${crown}#${row.chartRank}  ${row.shop_name || row.shop_id}`,
+              row.shop_id ? String(row.shop_id) : '',
+              `${row.display_name}`,
+            ].filter(Boolean)
+          : [
+              `${crown}#${row.chartRank}  ${row.display_name}`,
+              row.shop_name ? String(row.shop_name) : '',
+              row.shop_count ? `绑定 ${row.shop_count} 店` : '',
+            ].filter(Boolean)
         lines.push(`${metricLabel.value}  ${Number(p.value).toLocaleString()}`)
         lines.push(`订单  ${row.today_orders}`)
         return lines.join('<br/>')
@@ -204,11 +416,12 @@ function buildTopChart(
             zoomLock: true,
             brushSelect: false,
             showDetail: false,
-            filterMode: 'empty',
+            filterMode: 'filter',
             fillerColor: 'rgba(0, 113, 227, 0.12)',
             borderColor: 'rgba(0,0,0,0.08)',
             handleSize: 0,
             moveHandleSize: 8,
+            throttle: 80,
           },
           {
             type: 'inside',
@@ -219,6 +432,7 @@ function buildTopChart(
             moveOnMouseWheel: true,
             moveOnMouseMove: true,
             zoomLock: true,
+            throttle: 80,
           },
         ]
       : [],
@@ -242,10 +456,17 @@ function buildTopChart(
       axisLabel: {
         color: '#1d1d1f',
         fontSize: 12,
-        width: 120,
+        width: opts?.shopAxis ? 152 : 128,
         overflow: 'truncate',
         ellipsis: '…',
-        formatter: (value: string) => value,
+        formatter: opts?.shopAxis
+          ? (value: string) => {
+              const r = shopRowByKey.get(value)
+              if (!r) return value
+              const text = shopChartAxisLabel(r)
+              return r.chartRank <= 3 ? `${crownMark(r.chartRank)}${text}` : text
+            }
+          : (value: string) => value,
         rich: {
           c1: { color: '#c9a227', fontSize: 13, fontWeight: 700, padding: [0, 2, 0, 0] },
           c2: { color: '#8e8e93', fontSize: 12, fontWeight: 700, padding: [0, 2, 0, 0] },
@@ -256,15 +477,12 @@ function buildTopChart(
     series: [
       {
         type: 'bar',
-        data: values.map((v, i) => ({
-          value: v,
-          itemStyle: {
-            color: colors[i],
-            borderRadius: [0, 6, 6, 0],
-          },
-        })),
+        data: buildWaveSeriesData(top, 0),
         barMaxWidth: 20,
         barCategoryGap: '28%',
+        animationDuration: 240,
+        animationDurationUpdate: 0,
+        animationEasing: 'cubicOut',
         label: {
           show: true,
           position: 'insideRight',
@@ -290,11 +508,7 @@ const operatorChartOption = computed(() =>
 )
 
 const shopChartOption = computed(() =>
-  buildTopChart(shopItems.value, '店铺榜', (r) => {
-    const name = r.shop_name || r.shop_id || ''
-    // 过长店名截断，避免撑破图表框
-    return name.length > 14 ? `${name.slice(0, 14)}…` : name
-  }),
+  buildTopChart(shopItems.value, '店铺榜', () => '', { shopAxis: true }),
 )
 
 /** 不足 10 条时收矮，避免柱子被拉得过疏；满窗固定高度便于滚轮 */
@@ -316,9 +530,8 @@ const detailRows = computed(() =>
   detailDim.value === 'operator' ? operatorItems.value : shopItems.value,
 )
 
-/** 按当前指标本地排序重排名，切换销售额/毛利不重请求 */
+/** 按榜单模式本地排序重排名 */
 const sortedDetailRows = computed(() => {
-  const field = chartMetric.value
   let rows = [...detailRows.value]
   const q = shopQuery.value.trim().toLowerCase()
   if (q && detailDim.value === 'shop') {
@@ -328,6 +541,7 @@ const sortedDetailRows = computed(() => {
       return name.includes(q) || sid.includes(q)
     })
   }
+  const field = rankMetric.value
   rows.sort((a, b) => Number(b[field] ?? 0) - Number(a[field] ?? 0))
   return rows.map((r, i) => ({ ...r, rank: i + 1 }))
 })
@@ -368,13 +582,15 @@ watch([date, operatorFilter], () => {
   void load()
 })
 
-watch([chartMetric, detailDim, detailPageSize, shopQuery], () => {
+watch([rankMetric, detailDim, detailPageSize, shopQuery], () => {
   detailPage.value = 1
 })
 
 onMounted(() => {
   void load()
   startPolling()
+  setupChartInteractions()
+  setTimeout(() => startChartWave(), 280)
   if (settleTimer) clearTimeout(settleTimer)
   settleTimer = setTimeout(() => {
     pageSettled.value = true
@@ -386,25 +602,36 @@ onActivated(() => {
   if (pageSettled.value) {
     void load(true)
   }
+  setupChartInteractions()
+  startChartWave()
+})
+
+onDeactivated(() => {
+  stopChartWave()
 })
 
 onUnmounted(() => {
   stopPolling()
+  stopChartWave()
+  unbindOpZoom?.()
+  unbindShopZoom?.()
   if (settleTimer) {
     clearTimeout(settleTimer)
     settleTimer = null
   }
 })
+
+watch([operatorItems, shopItems, date, rankMetric, operatorFilter], setupChartInteractions)
 </script>
 
 <template>
   <div class="board" :class="{ 'is-page-settled': pageSettled }">
-    <header class="hero fade-up">
+    <header class="hero hero-dark accent-blue fade-up">
       <div class="hero-copy">
         <p class="eyebrow">TikTok · Mexico</p>
         <h1>今日榜单</h1>
         <p class="hero-desc">
-          按运营合计与店铺表现排行 · 墨西哥业务日
+          销售 · 毛利 · 订单排行 · 墨西哥业务日
           <span class="dot">·</span>
           {{ date || '—' }}
           <span class="dot">·</span>
@@ -418,26 +645,37 @@ onUnmounted(() => {
             <span>业务日</span>
             <input v-model="date" type="date" :max="mexicoTodayStr" />
           </label>
-          <div class="seg-wrap" role="group" aria-label="指标">
+          <div class="seg-wrap" role="group" aria-label="排行维度">
             <button
               type="button"
               class="seg"
-              :class="{ on: chartMetric === 'today_sales' }"
-              @click="chartMetric = 'today_sales'"
+              :class="{ on: rankMetric === 'today_sales' }"
+              @click="rankMetric = 'today_sales'"
             >
               销售额
             </button>
             <button
               type="button"
               class="seg"
-              :class="{ on: chartMetric === 'today_profit' }"
-              @click="chartMetric = 'today_profit'"
+              :class="{ on: rankMetric === 'today_profit' }"
+              @click="rankMetric = 'today_profit'"
             >
               毛利
+            </button>
+            <button
+              type="button"
+              class="seg"
+              :class="{ on: rankMetric === 'today_orders' }"
+              @click="rankMetric = 'today_orders'"
+            >
+              订单
             </button>
           </div>
           <button type="button" class="btn btn-sm refresh" :disabled="loading" @click="load()">
             {{ loading ? '刷新中…' : '刷新' }}
+          </button>
+          <button type="button" class="btn btn-sm btn-primary" @click="openProfitDetail()">
+            毛利明细
           </button>
         </div>
       </div>
@@ -496,7 +734,7 @@ onUnmounted(() => {
           <p class="muted">{{ p.shop_count || 0 }} 店绑定 · {{ p.today_orders }} 单</p>
           <p class="podium-value">
             <span class="muted">{{ metricLabel }}</span>
-            <strong>{{ fmt(p.value) }}</strong>
+            <strong>{{ rankMetric === 'today_orders' ? Math.round(p.value).toLocaleString() : fmt(p.value) }}</strong>
           </p>
           <div class="podium-base" aria-hidden="true" />
         </article>
@@ -504,19 +742,21 @@ onUnmounted(() => {
     </section>
 
     <section class="charts fade-up fade-up-d3">
-      <div class="chart-panel">
+      <div class="chart-panel" @wheel.passive="pauseChartWave">
         <EChart
           v-if="operatorItems.length > 0"
-          :key="`op-${chartMetric}-${date}-${operatorFilter}`"
+          ref="operatorChartRef"
+          :key="`op-${rankMetric}-${date}-${operatorFilter}`"
           :option="operatorChartOption"
           :height="operatorChartHeight"
         />
         <p v-else class="empty muted">暂无运营榜数据</p>
       </div>
-      <div class="chart-panel">
+      <div class="chart-panel" @wheel.passive="pauseChartWave">
         <EChart
           v-if="shopItems.length > 0"
-          :key="`shop-${chartMetric}-${date}-${operatorFilter}`"
+          ref="shopChartRef"
+          :key="`shop-${rankMetric}-${date}-${operatorFilter}`"
           :option="shopChartOption"
           :height="shopChartHeight"
         />
@@ -534,6 +774,14 @@ onUnmounted(() => {
           </p>
         </div>
         <div class="panel-tools">
+          <button type="button" class="btn btn-sm btn-primary" @click="openProfitDetail()">
+            毛利明细
+          </button>
+          <div class="seg-wrap" role="group" aria-label="榜单排序">
+            <button type="button" class="seg" :class="{ on: rankMetric === 'today_sales' }" @click="rankMetric = 'today_sales'">销售榜</button>
+            <button type="button" class="seg" :class="{ on: rankMetric === 'today_profit' }" @click="rankMetric = 'today_profit'">毛利榜</button>
+            <button type="button" class="seg" :class="{ on: rankMetric === 'today_orders' }" @click="rankMetric = 'today_orders'">订单榜</button>
+          </div>
           <div class="seg-wrap" role="group" aria-label="明细维度">
             <button
               type="button"
@@ -595,7 +843,7 @@ onUnmounted(() => {
           </thead>
           <tbody>
             <tr v-if="!loading && sortedDetailRows.length === 0">
-              <td colspan="9" class="muted">
+              <td colspan="12" class="muted">
                 {{
                   shopQuery.trim() && detailDim === 'shop'
                     ? '没有匹配的店铺，请调整关键词'
@@ -637,8 +885,14 @@ onUnmounted(() => {
                 <span class="type-chip">{{ r.operator_type_label || '—' }}</span>
               </td>
               <td v-if="detailDim === 'shop'">
-                <div>{{ r.shop_name }}</div>
-                <div class="muted mono tiny">{{ r.shop_id }}</div>
+                <button
+                  type="button"
+                  class="shop-link"
+                  @click="openProfitDetail(String(r.shop_id || ''))"
+                >
+                  <div>{{ r.shop_name }}</div>
+                  <div class="muted mono tiny">{{ r.shop_id }}</div>
+                </button>
               </td>
               <td v-else class="num">{{ r.shop_count ?? 0 }}</td>
               <td class="num">{{ fmt(r.today_sales) }}</td>
@@ -656,6 +910,13 @@ onUnmounted(() => {
         :total="sortedDetailRows.length"
       />
     </section>
+
+    <ProfitDetailDrawer
+      v-model:open="profitDetailOpen"
+      :biz-date="date"
+      :shop-id="profitDetailShopId"
+      :shop-options="profitShopOptions"
+    />
   </div>
 </template>
 
@@ -672,15 +933,10 @@ onUnmounted(() => {
 
 .hero {
   position: relative;
-  overflow: hidden;
-  border-radius: 20px;
-  padding: 22px 22px 18px;
-  margin-bottom: 14px;
-  background:
-    radial-gradient(ellipse 80% 120% at 100% -20%, rgba(0, 113, 227, 0.16), transparent 55%),
-    radial-gradient(ellipse 60% 80% at 0% 100%, rgba(52, 199, 89, 0.08), transparent 50%),
-    linear-gradient(165deg, #fbfbfd 0%, #f0f3f8 100%);
-  border: 1px solid var(--board-line);
+  overflow: visible;
+  border-radius: 14px;
+  padding: 14px 18px;
+  margin-bottom: 12px;
   display: flex;
   justify-content: space-between;
   gap: 16px;
@@ -1081,7 +1337,10 @@ onUnmounted(() => {
   .podium-card,
   .podium-crown,
   .podium-card::after,
-  .confetti .bit {
+  .confetti .bit,
+  .podium-row.r1,
+  .podium-row.r2,
+  .podium-row.r3 {
     animation: none !important;
   }
   .confetti .bit {
@@ -1234,20 +1493,88 @@ onUnmounted(() => {
   background: rgba(0, 113, 227, 0.03);
 }
 
+.podium-row {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
 .podium-row.r1 {
-  background: rgba(201, 162, 39, 0.08);
+  background: linear-gradient(
+    110deg,
+    rgba(201, 162, 39, 0.05) 0%,
+    rgba(220, 208, 168, 0.11) 42%,
+    rgba(201, 162, 39, 0.06) 68%,
+    rgba(201, 162, 39, 0.05) 100%
+  );
+  background-size: 260% 100%;
+  animation: tableWaterFlow 5.5s ease-in-out infinite;
+  box-shadow: inset 3px 0 0 rgba(201, 162, 39, 0.75);
 }
 .podium-row.r2 {
-  background: rgba(142, 142, 147, 0.08);
+  background: linear-gradient(
+    110deg,
+    rgba(142, 142, 147, 0.05) 0%,
+    rgba(210, 210, 214, 0.12) 42%,
+    rgba(142, 142, 147, 0.06) 68%,
+    rgba(142, 142, 147, 0.05) 100%
+  );
+  background-size: 260% 100%;
+  animation: tableWaterFlow 6s ease-in-out infinite 0.4s;
+  box-shadow: inset 3px 0 0 rgba(174, 174, 178, 0.75);
 }
 .podium-row.r3 {
-  background: rgba(176, 141, 87, 0.08);
+  background: linear-gradient(
+    110deg,
+    rgba(176, 141, 87, 0.05) 0%,
+    rgba(216, 196, 170, 0.11) 42%,
+    rgba(176, 141, 87, 0.06) 68%,
+    rgba(176, 141, 87, 0.05) 100%
+  );
+  background-size: 260% 100%;
+  animation: tableWaterFlow 5.8s ease-in-out infinite 0.8s;
+  box-shadow: inset 3px 0 0 rgba(176, 141, 87, 0.75);
+}
+
+.podium-row td {
+  background: transparent;
+}
+
+@keyframes tableWaterFlow {
+  0%,
+  100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
 }
 
 .rank-cell {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.shop-link {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  transition: color 0.15s var(--ease);
+}
+
+.shop-link:hover {
+  color: var(--accent);
+}
+
+.shop-link:hover .mono {
+  color: var(--accent);
 }
 
 .crown-mini.c1 {

@@ -13,6 +13,7 @@ const error = ref<string | null>(null)
 const shops = ref<Array<{ shop_id: string; shop_name: string }>>([])
 
 const shopFilter = ref('')
+const actionKindFilter = ref<'replenish' | 'zero' | ''>('')
 const localSkuDraft = ref('')
 const sellerSkuDraft = ref('')
 const productIdDraft = ref('')
@@ -31,6 +32,7 @@ async function load() {
       local_sku: localSku.value || undefined,
       seller_sku: sellerSku.value || undefined,
       product_id: productId.value || undefined,
+      action_kind: actionKindFilter.value || undefined,
     })
     items.value = data.items
     total.value = data.total
@@ -69,7 +71,31 @@ function resultClass(row: InventoryAdjustLogRow) {
   return 'st-fail'
 }
 
+const ACTION_LABELS: Record<string, string> = {
+  replenish: '补货',
+  zero_one: '单SKU调零',
+  zero_empty: '批量调零',
+  allocate: 'TopN分配+调零',
+  manual_one: '手动改库存',
+  bulk_set: '批量设库存',
+}
+
+function actionLabel(row: InventoryAdjustLogRow) {
+  return ACTION_LABELS[row.action_code] || row.action_code || '—'
+}
+
+function actionClass(row: InventoryAdjustLogRow) {
+  if (row.action_code === 'replenish') return 'act-replenish'
+  if (['zero_one', 'zero_empty', 'allocate'].includes(row.action_code)) return 'act-zero'
+  return 'act-other'
+}
+
 watch(shopFilter, () => {
+  page.value = 1
+  void load()
+})
+
+watch(actionKindFilter, () => {
   page.value = 1
   void load()
 })
@@ -85,14 +111,14 @@ onMounted(() => {
 
 <template>
   <div class="adjustment-logs">
-    <header class="hero fade-up">
+    <header class="hero hero-dark accent-purple fade-up">
       <div class="hero-copy">
         <p class="eyebrow">TikTok · 防超卖</p>
         <h1>库存调整日志</h1>
         <p class="hero-desc">
           记录每一次被调整的 TikTok 商品链接
           <span class="dot">·</span>
-          含消息确认、自动调零、手动改库存、补货等
+          可按「补货 / 库存调零」筛选查看
         </p>
       </div>
       <button type="button" class="btn btn-sm btn-primary" :disabled="loading" @click="load()">
@@ -109,6 +135,13 @@ onMounted(() => {
           <span class="muted">共 {{ total }} 条</span>
         </div>
         <div class="filters">
+          <label class="field compact">
+            <select v-model="actionKindFilter" aria-label="按操作类型筛选">
+              <option value="">全部操作</option>
+              <option value="replenish">补货</option>
+              <option value="zero">库存调零</option>
+            </select>
+          </label>
           <label class="field compact">
             <select v-model="shopFilter" aria-label="按店铺筛选">
               <option value="">全部店铺</option>
@@ -148,13 +181,14 @@ onMounted(() => {
               <th>卖家 SKU</th>
               <th>商品 ID</th>
               <th>规格 ID</th>
+              <th>操作类型</th>
               <th>目标库存</th>
               <th>结果</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="!loading && items.length === 0">
-              <td colspan="8" class="empty muted">暂无调整记录</td>
+              <td colspan="9" class="empty muted">暂无调整记录</td>
             </tr>
             <tr v-for="row in items" :key="row.id">
               <td class="muted">{{ formatBeijingTime(row.computed_at) || '—' }}</td>
@@ -166,6 +200,9 @@ onMounted(() => {
               <td class="mono">{{ row.seller_sku || '—' }}</td>
               <td class="mono">{{ row.product_id || '—' }}</td>
               <td class="mono">{{ row.sku_id || '—' }}</td>
+              <td>
+                <span class="action-tag" :class="actionClass(row)">{{ actionLabel(row) }}</span>
+              </td>
               <td class="mono">
                 <span v-if="row.qty_before != null">{{ row.qty_before }} → </span>
                 {{ row.qty_after }}
@@ -396,6 +433,30 @@ th {
 .result-tag.st-dry {
   background: rgba(0, 113, 227, 0.1);
   color: #0071e3;
+}
+
+.action-tag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 650;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.action-tag.act-replenish {
+  background: rgba(14, 165, 233, 0.14);
+  color: #0369a1;
+}
+
+.action-tag.act-zero {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+
+.action-tag.act-other {
+  background: rgba(110, 110, 115, 0.1);
+  color: #6e6e73;
 }
 
 .err-note {

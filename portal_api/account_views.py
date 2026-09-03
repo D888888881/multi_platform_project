@@ -29,13 +29,116 @@ from accounts.models import (
     ShopAssignment,
     ShopBindRequest,
 )
-from oversell_app.models import OrderLine, ProfitOrder, Shop
+from oversell_app.models import (
+    OperatorPerformanceTarget,
+    OrderLine,
+    ProfitOrder,
+    PurchaseHeadwayCost,
+    Shop,
+)
 from portal_api.responses import fail, ok
 
 User = get_user_model()
 
 # 未付款：保留订单行，但不计入销售额 / 毛利
 UNPAID_STATUSES = ("UNPAID", "ON_HOLD", "待付款", "挂起")
+# OrderLine 未映射 / 出库未匹配：ProfitOrder 仍写入，聚合时排除
+PROFIT_CALC_VERSION_UNMAPPED = "v1-unmapped"
+PROFIT_CALC_VERSION_NO_OUTBOUND = "v1-no-outbound"
+PROFIT_CALC_VERSIONS_EXCLUDED = frozenset(
+    {PROFIT_CALC_VERSION_UNMAPPED, PROFIT_CALC_VERSION_NO_OUTBOUND}
+)
+
+PROFIT_SKIP_LABELS = {
+    "no_profit_row": "未跑毛利",
+    "unmapped": "SKU未映射",
+    "no_outbound": "出库未匹配",
+    "pack_excluded": "出库不可计",
+}
+
+
+def _has_profit_tracking(tracking_id: str | None) -> bool:
+    from . import tiktok_bridge  # noqa: F401
+    from outbound_tracking import normalize_tracking_id
+
+    return bool(normalize_tracking_id(str(tracking_id or "")))
+
+
+def _profit_counted_q() -> Q:
+    """
+    首页 / 总览大盘毛利口径：
+    出库未匹配但有物流 tracking 且已跑毛利（非 v1-no-outbound）的单计入；
+    无 tracking、SKU 未映射、已作废/未提交仍排除。
+    """
+    from . import tiktok_bridge  # noqa: F401
+    from langex_pack_state import LANGEX_PACK_STATE_UNMATCHED, LANGEX_PACK_STATES_EXCLUDED
+
+    hard_excluded = LANGEX_PACK_STATES_EXCLUDED - {LANGEX_PACK_STATE_UNMATCHED}
+    tracking_ok = ~Q(tracking_id="") & Q(tracking_id__isnull=False)
+    return (
+        ~Q(status__in=UNPAID_STATUSES)
+        & ~Q(calc_version__in=PROFIT_CALC_VERSIONS_EXCLUDED)
+        & ~Q(langex_pack_state__in=hard_excluded)
+        & (~Q(langex_pack_state=LANGEX_PACK_STATE_UNMATCHED) | tracking_ok)
+    )
+
+
+def _profit_counts_toward_home(
+    *,
+    status: str | None,
+    calc_version: str | None,
+    langex_pack_state: str | None,
+    tracking_id: str | None,
+    order_line_mapped: bool = True,
+) -> bool:
+    if not order_line_mapped:
+        return False
+    if str(calc_version or "") in PROFIT_CALC_VERSIONS_EXCLUDED:
+        return False
+    if _is_unpaid_status(status):
+        return False
+    from . import tiktok_bridge  # noqa: F401
+    from langex_pack_state import LANGEX_PACK_STATE_UNMATCHED, LANGEX_PACK_STATES_EXCLUDED
+
+    pack = str(langex_pack_state or "").strip()
+    if pack == LANGEX_PACK_STATE_UNMATCHED:
+        return _has_profit_tracking(tracking_id)
+    if pack in LANGEX_PACK_STATES_EXCLUDED:
+        return False
+    from langex_pack_state import is_langex_pack_counted
+
+    return is_langex_pack_counted(pack)
+
+
+def _profit_ready_meta(
+    po: ProfitOrder | None,
+    *,
+    line_mapped: bool,
+) -> tuple[bool, str]:
+    """返回 (profit_ready, profit_skip_reason)。"""
+    from . import tiktok_bridge  # noqa: F401
+    from langex_pack_state import (
+        LANGEX_PACK_STATE_UNMATCHED,
+        is_langex_pack_counted,
+    )
+
+    if po is None:
+        return False, "no_profit_row"
+    if not line_mapped:
+        return False, "unmapped"
+    cv = str(po.calc_version or "")
+    if cv == PROFIT_CALC_VERSION_UNMAPPED:
+        return False, "unmapped"
+    if cv == PROFIT_CALC_VERSION_NO_OUTBOUND:
+        return False, "no_outbound"
+    if cv in PROFIT_CALC_VERSIONS_EXCLUDED:
+        return False, "unmapped"
+    pack = str(getattr(po, "langex_pack_state", "") or "")
+    if pack == LANGEX_PACK_STATE_UNMATCHED:
+        return False, "no_outbound"
+    if not is_langex_pack_counted(pack):
+        return False, "pack_excluded"
+    return True, ""
 
 
 def _is_unpaid_status(status: str | None) -> bool:
@@ -48,37 +151,504 @@ def _is_unpaid_status(status: str | None) -> bool:
 
 
 def _sum_sales_excl_unpaid():
-    """聚合销售额：未付款、出库「已作废/未提交」按 0。"""
+    """聚合销售额：未付款、未映射/无 tracking 出库未匹配等按 0；有 tracking 的未匹配计入。"""
     from django.db.models import Case, FloatField, Value, When
-
-    from . import tiktok_bridge  # noqa: F401
-    from langex_pack_state import LANGEX_PACK_STATES_EXCLUDED
 
     return Sum(
         Case(
-            When(status__in=UNPAID_STATUSES, then=Value(0.0)),
-            When(langex_pack_state__in=LANGEX_PACK_STATES_EXCLUDED, then=Value(0.0)),
-            default="sales",
+            When(_profit_counted_q(), then="sales"),
+            default=Value(0.0),
             output_field=FloatField(),
         )
     )
 
 
 def _sum_profit_excl_unpaid():
-    """聚合毛利：未付款、出库「已作废/未提交」按 0。"""
+    """聚合毛利：未付款、未映射/无 tracking 出库未匹配等按 0；有 tracking 的未匹配计入。"""
     from django.db.models import Case, FloatField, Value, When
-
-    from . import tiktok_bridge  # noqa: F401
-    from langex_pack_state import LANGEX_PACK_STATES_EXCLUDED
 
     return Sum(
         Case(
-            When(status__in=UNPAID_STATUSES, then=Value(0.0)),
-            When(langex_pack_state__in=LANGEX_PACK_STATES_EXCLUDED, then=Value(0.0)),
-            default="gross_profit",
+            When(_profit_counted_q(), then="gross_profit"),
+            default=Value(0.0),
             output_field=FloatField(),
         )
     )
+
+
+def _sum_refund_excl_unpaid():
+    """聚合退款额：口径与销售额/毛利一致。"""
+    from django.db.models import Case, FloatField, Value, When
+
+    return Sum(
+        Case(
+            When(_profit_counted_q(), then="refund"),
+            default=Value(0.0),
+            output_field=FloatField(),
+        )
+    )
+
+
+def _profit_metrics_for_row(row: dict) -> tuple[float, float, float, float]:
+    """单行毛利口径：sales, profit, refund, return_qty。"""
+    m = _profit_dim_row_metrics(row)
+    return m["sales"], m["profit"], m["refund"], m["return_qty"]
+
+
+def _profit_dim_row_metrics(row: dict) -> dict[str, float]:
+    """单行产品维度口径（含销售货值、费用拆分）。"""
+    zero = {
+        "sales": 0.0,
+        "profit": 0.0,
+        "refund": 0.0,
+        "return_qty": 0.0,
+        "sales_value": 0.0,
+        "affiliate_commission": 0.0,
+        "last_mile_fee": 0.0,
+        "tax_fee": 0.0,
+    }
+    if not _profit_counts_toward_home(
+        status=row.get("status"),
+        calc_version=row.get("calc_version"),
+        langex_pack_state=row.get("langex_pack_state"),
+        tracking_id=row.get("tracking_id"),
+        order_line_mapped=True,
+    ):
+        return zero
+
+    sales = float(row.get("sales") or 0)
+    profit = float(row.get("gross_profit") or 0)
+    refund = float(row.get("refund") or 0)
+    qty = float(row.get("qty") or 0)
+    return_qty = qty * refund / sales if sales > 0 else 0.0
+    purchase = float(row.get("purchase_cost_total") or 0)
+    headway = float(row.get("headway_cost_total") or 0)
+    affiliate = float(row.get("influencer_commission") or 0) + float(
+        row.get("influencer_ad_commission") or 0
+    )
+    last_mile = float(row.get("last_mile_fee") or 0) + float(
+        row.get("last_mile_extra_fee") or 0
+    )
+    tax = float(row.get("iva_tax") or 0) + float(row.get("isr_tax") or 0)
+    return {
+        "sales": sales,
+        "profit": profit,
+        "refund": refund,
+        "return_qty": return_qty,
+        "sales_value": purchase + headway,
+        "affiliate_commission": affiliate,
+        "last_mile_fee": last_mile,
+        "tax_fee": tax,
+    }
+
+
+def _sum_field_excl_unpaid(field_expr):
+    """按与销售额相同口径聚合数值字段。"""
+    from django.db.models import Case, FloatField, Value, When
+
+    return Sum(
+        Case(
+            When(_profit_counted_q(), then=field_expr),
+            default=Value(0.0),
+            output_field=FloatField(),
+        )
+    )
+
+
+def _pct_ratio(numerator: float, denominator: float) -> float | None:
+    if denominator <= 0:
+        return None
+    return round(float(numerator) / float(denominator) * 100, 2)
+
+
+def _apply_product_dim_derived(row: dict) -> dict:
+    """由汇总值计算占比 / ROI / 毛利率等。"""
+    sales = float(row.get("sales") or 0)
+    profit = float(row.get("profit") or 0)
+    refund = float(row.get("refund") or 0)
+    sales_value = float(row.get("sales_value") or 0)
+    affiliate = float(row.get("affiliate_commission") or 0)
+    last_mile = float(row.get("last_mile_fee") or 0)
+    tax = float(row.get("tax_fee") or 0)
+    row["gross_margin_rate"] = _pct_ratio(profit, sales)
+    row["refund_rate"] = _pct_ratio(refund, sales)
+    row["roi"] = _pct_ratio(profit, sales_value)
+    row["affiliate_commission_rate"] = _pct_ratio(affiliate, sales)
+    row["last_mile_rate"] = _pct_ratio(last_mile, sales)
+    row["tax_rate"] = _pct_ratio(tax, sales)
+    row["sales_value_rate"] = _pct_ratio(sales_value, sales)
+    turnover = row.get("inventory_turnover_days")
+    if turnover is not None:
+        row["inventory_turnover_days"] = round(float(turnover), 1)
+    row.pop("_turnover_avail", None)
+    row.pop("_turnover_weight", None)
+    return row
+
+
+def _aggregate_profit_by_local_sku(pq) -> dict[str, dict[str, float]]:
+    """按 local_sku 汇总毛利字段（与首页 KPI 一致）。"""
+    out: dict[str, dict[str, float]] = {}
+    for row in pq.values(
+        "local_sku",
+        "status",
+        "langex_pack_state",
+        "calc_version",
+        "tracking_id",
+        "sales",
+        "gross_profit",
+        "refund",
+        "qty",
+        "purchase_cost_total",
+        "headway_cost_total",
+        "influencer_commission",
+        "influencer_ad_commission",
+        "last_mile_fee",
+        "last_mile_extra_fee",
+        "iva_tax",
+        "isr_tax",
+    ):
+        key = str(row.get("local_sku") or "").strip() or "(未映射)"
+        metrics = _profit_dim_row_metrics(row)
+        bucket = out.setdefault(key, _empty_product_dim_metrics())
+        for k, v in metrics.items():
+            if k in bucket:
+                bucket[k] = float(bucket[k]) + float(v)
+    return out
+
+
+def _empty_product_dim_metrics() -> dict[str, float | int]:
+    return {
+        "sales": 0.0,
+        "profit": 0.0,
+        "refund": 0.0,
+        "return_qty": 0.0,
+        "orders": 0,
+        "sales_value": 0.0,
+        "affiliate_commission": 0.0,
+        "last_mile_fee": 0.0,
+        "tax_fee": 0.0,
+    }
+
+
+def _round_product_dim_row(row: dict) -> dict:
+    out = {
+        **row,
+        "sales": round(float(row.get("sales") or 0), 2),
+        "profit": round(float(row.get("profit") or 0), 2),
+        "refund": round(float(row.get("refund") or 0), 2),
+        "return_qty": round(float(row.get("return_qty") or 0), 2),
+        "orders": int(row.get("orders") or 0),
+        "sales_value": round(float(row.get("sales_value") or 0), 2),
+        "affiliate_commission": round(float(row.get("affiliate_commission") or 0), 2),
+        "last_mile_fee": round(float(row.get("last_mile_fee") or 0), 2),
+        "tax_fee": round(float(row.get("tax_fee") or 0), 2),
+    }
+    return _apply_product_dim_derived(out)
+
+
+def _merge_product_dim_metrics(target: dict, source: dict) -> None:
+    for key in (
+        "sales",
+        "profit",
+        "refund",
+        "return_qty",
+        "orders",
+        "sales_value",
+        "affiliate_commission",
+        "last_mile_fee",
+        "tax_fee",
+    ):
+        target[key] = float(target.get(key) or 0) + float(source.get(key) or 0)
+
+
+def _merge_turnover_weight(row: dict, turnover_days: float | None, weight: float) -> None:
+    if turnover_days is None or weight <= 0:
+        return
+    row["_turnover_weight"] = float(row.get("_turnover_weight") or 0) + float(
+        turnover_days
+    ) * float(weight)
+    row["_turnover_avail"] = float(row.get("_turnover_avail") or 0) + float(weight)
+
+
+def _finalize_turnover(row: dict) -> None:
+    avail = float(row.pop("_turnover_avail", 0) or 0)
+    weight = float(row.pop("_turnover_weight", 0) or 0)
+    row["inventory_turnover_days"] = round(weight / avail, 1) if avail > 0 else None
+
+
+def _parse_home_date_range(
+    request,
+    *,
+    default_end: str | None = None,
+) -> tuple[str, str, str]:
+    """解析首页日期区间（墨西哥业务日，不可选未来）。"""
+    mexico_today = _mexico_today_str()
+    start = (request.GET.get("start") or request.GET.get("start_date") or "").strip()
+    end = (request.GET.get("end") or request.GET.get("end_date") or "").strip()
+    day = (request.GET.get("date") or "").strip()
+    if day and not start and not end:
+        start = end = day
+    if not end:
+        end = default_end or mexico_today
+    if not start:
+        start = end
+    if end > mexico_today:
+        end = mexico_today
+    if start > mexico_today:
+        start = mexico_today
+    if start > end:
+        start, end = end, start
+    return start, end, mexico_today
+
+
+def _paginate_list(items: list, page: int, page_size: int) -> tuple[list, int]:
+    total = len(items)
+    if total <= 0:
+        return [], 0
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 50), 200))
+    start_idx = (page - 1) * page_size
+    return items[start_idx : start_idx + page_size], total
+
+
+def _build_product_dimension_stats(
+    visible_ids: list[str] | None,
+    start: str,
+    end: str,
+    *,
+    dimension: str = "sku",
+    page: int = 1,
+    page_size: int = 50,
+) -> dict:
+    """SKU / SPU / 项目组维度经营汇总（日期区间，口径与首页 KPI 一致）。"""
+    from collections import defaultdict
+
+    dimension = str(dimension or "sku").strip().lower()
+    if dimension not in {"sku", "spu", "project_group"}:
+        dimension = "sku"
+
+    cancelled = ("CANCELLED", "已取消")
+    catalog = {
+        str(r["local_sku"]): r
+        for r in PurchaseHeadwayCost.objects.values(
+            "local_sku", "spu", "spu_name", "project_group"
+        )
+    }
+
+    ol = OrderLine.objects.filter(
+        create_date__gte=start, create_date__lte=end
+    ).exclude(status__in=cancelled)
+    if visible_ids is not None:
+        ol = ol.filter(shop_id__in=visible_ids)
+    orders_by_sku = {
+        str(r["local_sku"] or "").strip(): int(r["orders"] or 0)
+        for r in ol.values("local_sku").annotate(orders=Count("order_id", distinct=True))
+    }
+
+    pq = ProfitOrder.objects.filter(create_date__gte=start, create_date__lte=end)
+    if visible_ids is not None:
+        pq = pq.filter(shop_id__in=visible_ids)
+    profit_by_sku = _aggregate_profit_by_local_sku(pq)
+
+    from oversell_app.models import SkuMetrics
+
+    turnover_by_sku: dict[str, tuple[float | None, int]] = {}
+    sku_keys = [k for k in set(orders_by_sku) | set(profit_by_sku) if k != "(未映射)"]
+    if sku_keys:
+        for m in SkuMetrics.objects.filter(local_sku__in=sku_keys).only(
+            "local_sku", "days_left", "avail"
+        ):
+            avail = int(m.avail or 0)
+            days = float(m.days_left) if m.days_left is not None and avail > 0 else None
+            turnover_by_sku[str(m.local_sku)] = (days, avail)
+
+    sku_metrics: dict[str, dict] = {}
+
+    def sku_bucket(raw: str) -> str:
+        s = str(raw or "").strip()
+        return s if s else "(未映射)"
+
+    for raw_sku, cnt in orders_by_sku.items():
+        key = sku_bucket(raw_sku)
+        bucket = sku_metrics.setdefault(key, _empty_product_dim_metrics())
+        bucket["orders"] = int(cnt or 0)
+
+    for key, metrics in profit_by_sku.items():
+        bucket = sku_metrics.setdefault(key, _empty_product_dim_metrics())
+        _merge_product_dim_metrics(bucket, metrics)
+
+    sku_items: list[dict] = []
+    for local_sku, metrics in sku_metrics.items():
+        info = catalog.get(local_sku, {}) if local_sku != "(未映射)" else {}
+        turnover_days, turnover_avail = turnover_by_sku.get(local_sku, (None, 0))
+        sku_items.append(
+            _round_product_dim_row(
+                {
+                    "local_sku": local_sku,
+                    "spu": str(info.get("spu") or ""),
+                    "spu_name": str(info.get("spu_name") or ""),
+                    "project_group": str(info.get("project_group") or ""),
+                    "inventory_turnover_days": turnover_days,
+                    **metrics,
+                    "_turnover_avail": turnover_avail,
+                }
+            )
+        )
+    sku_items.sort(key=lambda x: (x["sales"], x["orders"]), reverse=True)
+
+    spu_agg: dict[str, dict] = {}
+    pg_agg: dict[str, dict] = {}
+
+    for item in sku_items:
+        spu_key = str(item.get("spu") or "").strip() or "(未配置 SPU)"
+        pg_key = str(item.get("project_group") or "").strip() or "(未配置项目组)"
+
+        spu_row = spu_agg.setdefault(
+            spu_key,
+            {
+                **_empty_product_dim_metrics(),
+                "spu": spu_key if spu_key != "(未配置 SPU)" else "",
+                "spu_name": "",
+                "project_groups": set(),
+                "sku_count": 0,
+            },
+        )
+        spu_row["sales"] += item["sales"]
+        spu_row["profit"] += item["profit"]
+        spu_row["refund"] += item["refund"]
+        spu_row["return_qty"] += item["return_qty"]
+        spu_row["orders"] += item["orders"]
+        spu_row["sales_value"] = float(spu_row.get("sales_value") or 0) + float(
+            item.get("sales_value") or 0
+        )
+        spu_row["affiliate_commission"] = float(
+            spu_row.get("affiliate_commission") or 0
+        ) + float(item.get("affiliate_commission") or 0)
+        spu_row["last_mile_fee"] = float(spu_row.get("last_mile_fee") or 0) + float(
+            item.get("last_mile_fee") or 0
+        )
+        spu_row["tax_fee"] = float(spu_row.get("tax_fee") or 0) + float(
+            item.get("tax_fee") or 0
+        )
+        spu_row["sku_count"] += 1
+        _merge_turnover_weight(
+            spu_row,
+            item.get("inventory_turnover_days"),
+            float(item.get("_turnover_avail") or item.get("sales") or 0),
+        )
+        if item.get("project_group"):
+            spu_row["project_groups"].add(str(item["project_group"]))
+        if not spu_row["spu_name"] and item.get("spu_name"):
+            spu_row["spu_name"] = str(item["spu_name"])
+
+        pg_row = pg_agg.setdefault(
+            pg_key,
+            {
+                **_empty_product_dim_metrics(),
+                "project_group": pg_key if pg_key != "(未配置项目组)" else "",
+                "spu_count": set(),
+                "sku_count": 0,
+            },
+        )
+        pg_row["sales"] += item["sales"]
+        pg_row["profit"] += item["profit"]
+        pg_row["refund"] += item["refund"]
+        pg_row["return_qty"] += item["return_qty"]
+        pg_row["orders"] += item["orders"]
+        pg_row["sales_value"] = float(pg_row.get("sales_value") or 0) + float(
+            item.get("sales_value") or 0
+        )
+        pg_row["affiliate_commission"] = float(
+            pg_row.get("affiliate_commission") or 0
+        ) + float(item.get("affiliate_commission") or 0)
+        pg_row["last_mile_fee"] = float(pg_row.get("last_mile_fee") or 0) + float(
+            item.get("last_mile_fee") or 0
+        )
+        pg_row["tax_fee"] = float(pg_row.get("tax_fee") or 0) + float(
+            item.get("tax_fee") or 0
+        )
+        pg_row["sku_count"] += 1
+        _merge_turnover_weight(
+            pg_row,
+            item.get("inventory_turnover_days"),
+            float(item.get("_turnover_avail") or item.get("sales") or 0),
+        )
+        if item.get("spu"):
+            pg_row["spu_count"].add(str(item["spu"]))
+
+    spu_items: list[dict] = []
+    for _key, row in spu_agg.items():
+        groups = row.pop("project_groups")
+        sku_count = int(row.pop("sku_count") or 0)
+        _finalize_turnover(row)
+        if len(groups) == 1:
+            pg_label = next(iter(groups))
+        elif len(groups) > 1:
+            pg_label = "多个项目组"
+        else:
+            pg_label = ""
+        spu_items.append(
+            _round_product_dim_row(
+                {
+                    "spu": row.pop("spu"),
+                    "spu_name": row.pop("spu_name"),
+                    "project_group": pg_label,
+                    "sku_count": sku_count,
+                    **row,
+                }
+            )
+        )
+    spu_items.sort(key=lambda x: (x["sales"], x["orders"]), reverse=True)
+
+    pg_items: list[dict] = []
+    for _key, row in pg_agg.items():
+        spu_count = len(row.pop("spu_count"))
+        sku_count = int(row.pop("sku_count") or 0)
+        _finalize_turnover(row)
+        pg_items.append(
+            _round_product_dim_row(
+                {
+                    "project_group": row.pop("project_group"),
+                    "spu_count": spu_count,
+                    "sku_count": sku_count,
+                    **row,
+                }
+            )
+        )
+    pg_items.sort(key=lambda x: (x["sales"], x["orders"]), reverse=True)
+
+    def summarize(items: list[dict]) -> dict:
+        base = _empty_product_dim_metrics()
+        for item in items:
+            _merge_product_dim_metrics(base, item)
+            _merge_turnover_weight(
+                base,
+                item.get("inventory_turnover_days"),
+                float(item.get("sales") or 0),
+            )
+        _finalize_turnover(base)
+        return _round_product_dim_row(base)
+
+    lists = {
+        "sku": sku_items,
+        "spu": spu_items,
+        "project_group": pg_items,
+    }
+    active = lists[dimension]
+    page_items, total = _paginate_list(active, page, page_size)
+    return {
+        "dimension": dimension,
+        "items": page_items,
+        "page": max(1, int(page or 1)),
+        "page_size": max(1, min(int(page_size or 50), 200)),
+        "total": total,
+        "totals": summarize(active),
+        "counts": {
+            "sku": len(sku_items),
+            "spu": len(spu_items),
+            "project_group": len(pg_items),
+        },
+    }
 
 
 def _money_for_display(
@@ -87,13 +657,17 @@ def _money_for_display(
     profit: float,
     *,
     langex_pack_state: str | None = None,
+    calc_version: str | None = None,
+    order_line_mapped: bool = True,
+    tracking_id: str | None = None,
 ) -> tuple[float, float]:
-    if _is_unpaid_status(status):
-        return 0.0, 0.0
-    from . import tiktok_bridge  # noqa: F401
-    from langex_pack_state import is_langex_pack_counted
-
-    if not is_langex_pack_counted(langex_pack_state):
+    if not _profit_counts_toward_home(
+        status=status,
+        calc_version=calc_version,
+        langex_pack_state=langex_pack_state,
+        tracking_id=tracking_id,
+        order_line_mapped=order_line_mapped,
+    ):
         return 0.0, 0.0
     return float(sales or 0), float(profit or 0)
 
@@ -630,6 +1204,7 @@ def shops_manage_list(request):
     """店铺管理列表：运营看未绑定+自己的；超管/财务看全部。"""
     status_f = (request.GET.get("status") or "").strip()  # unbound/bound/pending_bind/...
     team_f = (request.GET.get("team") or "").strip()
+    enabled_f = (request.GET.get("enabled") or "").strip()  # active / disabled / all
     q = (request.GET.get("q") or "").strip()
     try:
         page = max(int(request.GET.get("page") or 1), 1)
@@ -640,7 +1215,16 @@ def shops_manage_list(request):
     except ValueError:
         return fail("page_size must be int", status=400)
 
-    qs = Shop.objects.filter(enabled=True).order_by("shop_id")
+    view_all = can_view_all_shops(request.user)
+    if view_all:
+        qs = Shop.objects.all().order_by("shop_id")
+        if enabled_f == "disabled":
+            qs = qs.filter(enabled=False)
+        elif enabled_f in ("", "active"):
+            qs = qs.filter(enabled=True)
+        # enabled_f == "all" → 不过滤
+    else:
+        qs = Shop.objects.filter(enabled=True).order_by("shop_id")
     if q:
         qs = qs.filter(Q(shop_id__icontains=q) | Q(name__icontains=q))
     if team_f in {Shop.TEAM_HONGGE, Shop.TEAM_LIPING}:
@@ -649,7 +1233,6 @@ def shops_manage_list(request):
     my_shop_ids = list(
         ShopAssignment.objects.filter(user=request.user).values_list("shop_id", flat=True)
     )
-    view_all = can_view_all_shops(request.user)
     can_edit = is_super_admin(request.user) or is_finance(request.user)
 
     items_all = []
@@ -766,6 +1349,37 @@ def shops_update_finance(request):
             "can_edit_finance_fields": True,
             "updated_fields": updated,
             "message": "已保存店铺经营配置",
+        }
+    )
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_super_admin
+def shops_set_enabled(request):
+    """超管启用/停用店铺；停用后 Open API / 补货 / 调库存等不再处理该店。"""
+    data = _body(request)
+    shop_id = str(data.get("shop_id") or "").strip()
+    if not shop_id:
+        return fail("需要 shop_id")
+    if "enabled" not in data:
+        return fail("需要 enabled（true/false）")
+    enabled = bool(data.get("enabled"))
+    shop = Shop.objects.filter(pk=shop_id).first()
+    if shop is None:
+        return fail("店铺不存在", status=404)
+    if shop.enabled == enabled:
+        msg = "店铺已是启用状态" if enabled else "店铺已是停用状态"
+        return ok({"shop_id": shop.shop_id, "enabled": shop.enabled, "message": msg})
+    shop.enabled = enabled
+    shop.updated_at = timezone.now()
+    shop.save(update_fields=["enabled", "updated_at"])
+    action = "启用" if enabled else "停用"
+    return ok(
+        {
+            "shop_id": shop.shop_id,
+            "enabled": shop.enabled,
+            "message": f"已{action}店铺 {shop.shop_id}",
         }
     )
 
@@ -1118,7 +1732,14 @@ def _daily_trend_for_shops(shop_ids: list[str], start: str, end: str) -> list[di
         cur = start_d
         while cur <= end_d:
             out.append(
-                {"date": cur.isoformat(), "sales": 0.0, "profit": 0.0, "orders": 0}
+                {
+                    "date": cur.isoformat(),
+                    "sales": 0.0,
+                    "profit": 0.0,
+                    "orders": 0,
+                    "sales_value": 0.0,
+                    "roi": None,
+                }
             )
             cur += timedelta(days=1)
         return out
@@ -1126,17 +1747,21 @@ def _daily_trend_for_shops(shop_ids: list[str], start: str, end: str) -> list[di
     if not shop_ids:
         return _empty_days()
 
+    from django.db.models import F
+
     by_day: dict[str, dict] = {}
     qs = ProfitOrder.objects.filter(
         shop_id__in=shop_ids,
         create_date__gte=start,
         create_date__lte=end,
     )
+    sales_value_expr = F("purchase_cost_total") + F("headway_cost_total")
     for row in (
         qs.values("create_date")
         .annotate(
             sales=_sum_sales_excl_unpaid(),
             profit=_sum_profit_excl_unpaid(),
+            sales_value=_sum_field_excl_unpaid(sales_value_expr),
             orders=Count("id"),
         )
         .order_by("create_date")
@@ -1148,11 +1773,16 @@ def _daily_trend_for_shops(shop_ids: list[str], start: str, end: str) -> list[di
             d = str(raw or "")[:10]
         if not d:
             continue
+        sales = round(float(row["sales"] or 0), 2)
+        profit = round(float(row["profit"] or 0), 2)
+        sales_value = round(float(row["sales_value"] or 0), 2)
         by_day[d] = {
             "date": d,
-            "sales": round(float(row["sales"] or 0), 2),
-            "profit": round(float(row["profit"] or 0), 2),
+            "sales": sales,
+            "profit": profit,
             "orders": int(row["orders"] or 0),
+            "sales_value": sales_value,
+            "roi": _pct_ratio(profit, sales_value),
         }
 
     out: list[dict] = []
@@ -1162,7 +1792,14 @@ def _daily_trend_for_shops(shop_ids: list[str], start: str, end: str) -> list[di
         out.append(
             by_day.get(
                 key,
-                {"date": key, "sales": 0.0, "profit": 0.0, "orders": 0},
+                {
+                    "date": key,
+                    "sales": 0.0,
+                    "profit": 0.0,
+                    "orders": 0,
+                    "sales_value": 0.0,
+                    "roi": None,
+                },
             )
         )
         cur += timedelta(days=1)
@@ -1172,12 +1809,20 @@ def _daily_trend_for_shops(shop_ids: list[str], start: str, end: str) -> list[di
 @require_GET
 @require_login
 def home_shop_stats(request):
-    """首页：关联店铺（或全店）今日/近7天经营表 + 按日趋势。"""
-    today_d = _mexico_today_date()
-    today = today_d.isoformat()
-    start_7 = (today_d - timedelta(days=6)).isoformat()
-    # 近 30 日（含今天）：供首页「月趋势」；前端可切半月（近 15 日）
-    start_30 = (today_d - timedelta(days=29)).isoformat()
+    """首页：关联店铺（或全店）指定业务日/近7天经营表 + 按日趋势。
+
+    可选 query ``date``（YYYY-MM-DD，墨西哥业务日），默认今天；不可选未来日。
+    """
+    mexico_today = _mexico_today_str()
+    raw_date = (request.GET.get("date") or "").strip()
+    biz_date = raw_date or mexico_today
+    if biz_date > mexico_today:
+        biz_date = mexico_today
+
+    biz_d = date.fromisoformat(biz_date)
+
+    start_7 = (biz_d - timedelta(days=6)).isoformat()
+    start_30 = (biz_d - timedelta(days=29)).isoformat()
     shop_ids = visible_shop_ids(request.user)
     shops_qs = Shop.objects.filter(enabled=True)
     if shop_ids is not None:
@@ -1186,8 +1831,12 @@ def home_shop_stats(request):
     shop_list = list(shops_qs.order_by("shop_id"))
     visible_ids = [s.shop_id for s in shop_list]
 
-    day_stats = _shop_day_stats_batch(visible_ids, today)
-    d7_stats = _profit_range_by_shop_batch(visible_ids, start_7, today)
+    day_stats = _shop_day_stats_batch(visible_ids, biz_date)
+    yesterday = (biz_d - timedelta(days=1)).isoformat()
+    lw_same_day = (biz_d - timedelta(days=7)).isoformat()
+    yday_stats = _shop_day_stats_batch(visible_ids, yesterday)
+    lw_stats = _shop_day_stats_batch(visible_ids, lw_same_day)
+    d7_stats = _profit_range_by_shop_batch(visible_ids, start_7, biz_date)
     op_by_shop = _operator_by_shop_map(visible_ids)
 
     rows = []
@@ -1216,6 +1865,9 @@ def home_shop_stats(request):
                 "today_profit": round(float(today_stats.get("profit") or 0), 2),
                 "profit_ready": bool(today_stats.get("profit_ready")),
                 "sales_source": today_stats.get("sales_source") or "none",
+                "yesterday_orders": int((yday_stats.get(sid) or {}).get("orders") or 0),
+                "yesterday_sales": round(float((yday_stats.get(sid) or {}).get("sales") or 0), 2),
+                "yesterday_profit": round(float((yday_stats.get(sid) or {}).get("profit") or 0), 2),
                 "d7_orders": int(profit_7.get("orders") or 0),
                 "d7_sales": round(float(profit_7.get("sales") or 0), 2),
                 "d7_profit": round(float(profit_7.get("profit") or 0), 2),
@@ -1226,33 +1878,75 @@ def home_shop_stats(request):
         "today_sales": round(sum(r["today_sales"] for r in rows), 2),
         "today_profit": round(sum(r["today_profit"] for r in rows), 2),
         "today_orders": sum(r["today_orders"] for r in rows),
+        "yesterday_sales": round(sum(r["yesterday_sales"] for r in rows), 2),
+        "yesterday_profit": round(sum(r["yesterday_profit"] for r in rows), 2),
+        "yesterday_orders": sum(r["yesterday_orders"] for r in rows),
+        "lw_same_day_sales": round(
+            sum(float((lw_stats.get(sid) or {}).get("sales") or 0) for sid in visible_ids), 2
+        ),
+        "lw_same_day_profit": round(
+            sum(float((lw_stats.get(sid) or {}).get("profit") or 0) for sid in visible_ids), 2
+        ),
+        "lw_same_day_orders": sum(
+            int((lw_stats.get(sid) or {}).get("orders") or 0) for sid in visible_ids
+        ),
     }
-    # 近7日 / 近30日趋势：历史日只读毛利表；「今天」与上方 KPI / 柱状图同口径
-    live_today_pt = {
-        "date": today,
+    profit_orders_today = int(
+        ProfitOrder.objects.filter(shop_id__in=visible_ids, create_date=biz_date).count()
+    )
+    totals["profit_coverage_pct"] = round(
+        profit_orders_today / totals["today_orders"] * 100, 1
+    ) if totals["today_orders"] else 0.0
+    totals["avg_order_sales"] = round(
+        totals["today_sales"] / totals["today_orders"], 2
+    ) if totals["today_orders"] else 0.0
+    totals["sales_change_pct"] = round(
+        (totals["today_sales"] - totals["yesterday_sales"]) / totals["yesterday_sales"] * 100,
+        1,
+    ) if totals["yesterday_sales"] else None
+    totals["profit_change_pct"] = round(
+        (totals["today_profit"] - totals["yesterday_profit"]) / totals["yesterday_profit"] * 100,
+        1,
+    ) if totals["yesterday_profit"] else None
+    totals["orders_change_pct"] = round(
+        (totals["today_orders"] - totals["yesterday_orders"]) / totals["yesterday_orders"] * 100,
+        1,
+    ) if totals["yesterday_orders"] else None
+    totals["yesterday_profit_rate"] = round(
+        totals["yesterday_profit"] / totals["yesterday_sales"] * 100, 1
+    ) if totals["yesterday_sales"] else None
+    totals["lw_same_day_profit_rate"] = round(
+        totals["lw_same_day_profit"] / totals["lw_same_day_sales"] * 100, 1
+    ) if totals["lw_same_day_sales"] else None
+    # 近7日 / 近30日趋势：所选业务日为终点；选「今天」时终点与 KPI 同口径实时汇总
+    live_pt = {
+        "date": biz_date,
         "sales": totals["today_sales"],
         "profit": totals["today_profit"],
         "orders": totals["today_orders"],
     }
-    yesterday = (today_d - timedelta(days=1)).isoformat()
 
-    if start_7 < today:
-        daily_trend = _daily_trend_for_shops(visible_ids, start_7, yesterday)
-    else:
-        daily_trend = []
-    daily_trend = [
-        p for p in daily_trend if str(p.get("date") or "")[:10] != today
-    ]
-    daily_trend.append(dict(live_today_pt))
+    if biz_date == mexico_today:
+        if start_7 < biz_date:
+            daily_trend = _daily_trend_for_shops(visible_ids, start_7, yesterday)
+        else:
+            daily_trend = []
+        daily_trend = [
+            p for p in daily_trend if str(p.get("date") or "")[:10] != biz_date
+        ]
+        daily_trend.append(dict(live_pt))
 
-    if start_30 < today:
-        monthly_trend = _daily_trend_for_shops(visible_ids, start_30, yesterday)
+        if start_30 < biz_date:
+            monthly_trend = _daily_trend_for_shops(visible_ids, start_30, yesterday)
+        else:
+            monthly_trend = []
+        monthly_trend = [
+            p for p in monthly_trend if str(p.get("date") or "")[:10] != biz_date
+        ]
+        monthly_trend.append(dict(live_pt))
     else:
-        monthly_trend = []
-    monthly_trend = [
-        p for p in monthly_trend if str(p.get("date") or "")[:10] != today
-    ]
-    monthly_trend.append(dict(live_today_pt))
+        daily_trend = _daily_trend_for_shops(visible_ids, start_7, biz_date)
+        monthly_trend = _daily_trend_for_shops(visible_ids, start_30, biz_date)
 
     operators = sorted(
         operators_map.values(),
@@ -1261,7 +1955,8 @@ def home_shop_stats(request):
 
     return ok(
         {
-            "date": today,
+            "date": biz_date,
+            "mexico_today": mexico_today,
             "is_super_admin": is_super_admin(request.user),
             "items": rows,
             "operators": operators,
@@ -1272,12 +1967,1219 @@ def home_shop_stats(request):
     )
 
 
+def _aggregate_trend_points(
+    daily: list[dict], granularity: str
+) -> list[dict]:
+    """日趋势按周/月聚合；granularity=day 原样返回。"""
+    if granularity == "day" or not daily:
+        return daily
+    buckets: dict[str, dict] = {}
+    order: list[str] = []
+    for p in daily:
+        raw = str(p.get("date") or "")[:10]
+        if not raw:
+            continue
+        d = date.fromisoformat(raw)
+        if granularity == "week":
+            key = (d - timedelta(days=d.weekday())).isoformat()
+        else:
+            key = d.replace(day=1).isoformat()
+        if key not in buckets:
+            buckets[key] = {
+                "date": key,
+                "sales": 0.0,
+                "profit": 0.0,
+                "orders": 0,
+                "sales_value": 0.0,
+            }
+            order.append(key)
+        buckets[key]["sales"] += float(p.get("sales") or 0)
+        buckets[key]["profit"] += float(p.get("profit") or 0)
+        buckets[key]["orders"] += int(p.get("orders") or 0)
+        buckets[key]["sales_value"] += float(p.get("sales_value") or 0)
+    out: list[dict] = []
+    for key in sorted(order):
+        row = buckets[key]
+        profit = round(row["profit"], 2)
+        sales_value = round(row["sales_value"], 2)
+        out.append(
+            {
+                "date": row["date"],
+                "sales": round(row["sales"], 2),
+                "profit": profit,
+                "orders": row["orders"],
+                "sales_value": sales_value,
+                "roi": _pct_ratio(profit, sales_value),
+            }
+        )
+    return out
+
+
+def _trend_totals(points: list[dict]) -> dict:
+    sales = round(sum(float(p.get("sales") or 0) for p in points), 2)
+    profit = round(sum(float(p.get("profit") or 0) for p in points), 2)
+    orders = sum(int(p.get("orders") or 0) for p in points)
+    sales_value = round(sum(float(p.get("sales_value") or 0) for p in points), 2)
+    profit_rate = round(profit / sales * 100, 1) if sales > 0 else None
+    avg_order_sales = round(sales / orders, 2) if orders else 0.0
+    roi = _pct_ratio(profit, sales_value)
+    return {
+        "sales": sales,
+        "profit": profit,
+        "orders": orders,
+        "sales_value": sales_value,
+        "profit_rate": profit_rate,
+        "avg_order_sales": avg_order_sales,
+        "roi": roi,
+    }
+
+
+def _month_bounds(period_month: str) -> tuple[str, str]:
+    """YYYY-MM → (月初, 月末) ISO 日期。"""
+    y, m = period_month.split("-")[:2]
+    year, month = int(y), int(m)
+    start = date(year, month, 1)
+    if month == 12:
+        end = date(year + 1, 1, 1) - timedelta(days=1)
+    else:
+        end = date(year, month + 1, 1) - timedelta(days=1)
+    return start.isoformat(), end.isoformat()
+
+
+def _operator_actual_for_range(
+    shop_ids: list[str], start: str, end: str
+) -> dict[int, dict]:
+    """运营 user_id → 区间实际 {sales, profit, orders, shop_count}。"""
+    op_by_shop = _operator_by_shop_map(shop_ids)
+    range_stats = _profit_range_by_shop_batch(shop_ids, start, end)
+    out: dict[int, dict] = {}
+    for sid, stats in range_stats.items():
+        op = op_by_shop.get(sid)
+        if not op:
+            continue
+        uid = int(op["user_id"])
+        row = out.setdefault(
+            uid,
+            {
+                "user_id": uid,
+                "display_name": op["display_name"],
+                "username": op["username"],
+                "sales": 0.0,
+                "profit": 0.0,
+                "orders": 0,
+                "shop_count": 0,
+            },
+        )
+        row["sales"] += float(stats.get("sales") or 0)
+        row["profit"] += float(stats.get("profit") or 0)
+        row["orders"] += int(stats.get("orders") or 0)
+        row["shop_count"] += 1
+    for row in out.values():
+        row["sales"] = round(row["sales"], 2)
+        row["profit"] = round(row["profit"], 2)
+    return out
+
+
+@require_GET
+@require_login
+def home_performance_trend(request):
+    """业绩趋势：自定义区间 + 日/周/月粒度。"""
+    mexico_today = _mexico_today_str()
+    raw_start = (request.GET.get("start") or "").strip()
+    raw_end = (request.GET.get("end") or "").strip()
+    end = raw_end or mexico_today
+    start = raw_start or end
+    if end > mexico_today:
+        end = mexico_today
+    if start > mexico_today:
+        start = mexico_today
+    if start > end:
+        start, end = end, start
+
+    granularity = (request.GET.get("granularity") or "day").strip().lower()
+    if granularity not in {"day", "week", "month"}:
+        granularity = "day"
+
+    shop_ids = visible_shop_ids(request.user)
+    shops_qs = Shop.objects.filter(enabled=True)
+    if shop_ids is not None:
+        shops_qs = shops_qs.filter(shop_id__in=shop_ids)
+    visible_ids = [s.shop_id for s in shops_qs]
+
+    daily = _daily_trend_for_shops(visible_ids, start, end)
+    if end == mexico_today and daily:
+        day_stats = _shop_day_stats_batch(visible_ids, mexico_today)
+        live_sales = sum(float((day_stats.get(sid) or {}).get("sales") or 0) for sid in visible_ids)
+        live_profit = sum(float((day_stats.get(sid) or {}).get("profit") or 0) for sid in visible_ids)
+        live_orders = sum(int((day_stats.get(sid) or {}).get("orders") or 0) for sid in visible_ids)
+        for p in daily:
+            if str(p.get("date") or "")[:10] == mexico_today:
+                p["sales"] = round(live_sales, 2)
+                p["profit"] = round(live_profit, 2)
+                p["orders"] = live_orders
+                from django.db.models import F
+
+                sv_row = ProfitOrder.objects.filter(
+                    shop_id__in=visible_ids, create_date=mexico_today
+                ).aggregate(
+                    sales_value=_sum_field_excl_unpaid(
+                        F("purchase_cost_total") + F("headway_cost_total")
+                    )
+                )
+                live_sv = round(float(sv_row.get("sales_value") or 0), 2)
+                p["sales_value"] = live_sv
+                p["roi"] = _pct_ratio(live_profit, live_sv)
+                break
+
+    points = _aggregate_trend_points(daily, granularity)
+    totals = _trend_totals(points)
+
+    span_days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+    prev_end = date.fromisoformat(start) - timedelta(days=1)
+    prev_start = prev_end - timedelta(days=span_days - 1)
+    prev_daily = _daily_trend_for_shops(
+        visible_ids, prev_start.isoformat(), prev_end.isoformat()
+    )
+    prev_points = _aggregate_trend_points(prev_daily, granularity)
+    prev_totals = _trend_totals(prev_points)
+
+    def _delta_pct(cur: float, prev: float) -> float | None:
+        if prev <= 0:
+            return None
+        return round((cur - prev) / prev * 100, 1)
+
+    def _delta_pp(cur: float | None, prev: float | None) -> float | None:
+        if cur is None or prev is None:
+            return None
+        return round(float(cur) - float(prev), 1)
+
+    def _delta_pct_optional(cur: float | None, prev: float | None) -> float | None:
+        if cur is None or prev is None:
+            return None
+        return _delta_pct(float(cur), float(prev))
+
+    compare = {
+        "sales_change_pct": _delta_pct(totals["sales"], prev_totals["sales"]),
+        "profit_change_pct": _delta_pct(totals["profit"], prev_totals["profit"]),
+        "orders_change_pct": _delta_pct(float(totals["orders"]), float(prev_totals["orders"])),
+        "profit_rate_change_pp": _delta_pp(
+            totals.get("profit_rate"), prev_totals.get("profit_rate")
+        ),
+        "roi_change_pct": _delta_pct_optional(totals.get("roi"), prev_totals.get("roi")),
+    }
+
+    wow_end_d = date.fromisoformat(end) - timedelta(days=7)
+    wow_start_d = date.fromisoformat(start) - timedelta(days=7)
+    wow_daily = _daily_trend_for_shops(
+        visible_ids, wow_start_d.isoformat(), wow_end_d.isoformat()
+    )
+    wow_points = _aggregate_trend_points(wow_daily, granularity)
+    wow_totals = _trend_totals(wow_points)
+    compare_wow = {
+        "sales_change_pct": _delta_pct(totals["sales"], wow_totals["sales"]),
+        "profit_change_pct": _delta_pct(totals["profit"], wow_totals["profit"]),
+        "orders_change_pct": _delta_pct(
+            float(totals["orders"]), float(wow_totals["orders"])
+        ),
+        "profit_rate_change_pp": _delta_pp(
+            totals.get("profit_rate"), wow_totals.get("profit_rate")
+        ),
+        "roi_change_pct": _delta_pct_optional(totals.get("roi"), wow_totals.get("roi")),
+        "ref_start": wow_start_d.isoformat(),
+        "ref_end": wow_end_d.isoformat(),
+    }
+
+    return ok(
+        {
+            "start": start,
+            "end": end,
+            "granularity": granularity,
+            "mexico_today": mexico_today,
+            "points": points,
+            "totals": totals,
+            "compare": compare,
+            "compare_wow": compare_wow,
+        }
+    )
+
+
+@require_GET
+@require_login
+def home_operator_performance(request):
+    """运营业绩完成度：按自然月汇总实际 vs 目标。"""
+    mexico_today = _mexico_today_str()
+    raw_period = (request.GET.get("period") or "").strip()
+    raw_end = (request.GET.get("end") or request.GET.get("date") or "").strip()
+    anchor = raw_end or mexico_today
+    if anchor > mexico_today:
+        anchor = mexico_today
+    period = raw_period or anchor[:7]
+    if len(period) != 7 or period[4] != "-":
+        period = anchor[:7]
+
+    month_start, month_end = _month_bounds(period)
+    range_end = month_end if month_end <= mexico_today else mexico_today
+    if range_end < month_start:
+        range_end = month_start
+
+    shop_ids = visible_shop_ids(request.user)
+    shops_qs = Shop.objects.filter(enabled=True)
+    if shop_ids is not None:
+        shops_qs = shops_qs.filter(shop_id__in=shop_ids)
+    visible_ids = [s.shop_id for s in shops_qs]
+
+    actual_map = _operator_actual_for_range(visible_ids, month_start, range_end)
+    targets = {
+        int(t.user_id): t
+        for t in OperatorPerformanceTarget.objects.filter(period_month=period)
+    }
+
+    all_uids = set(actual_map.keys()) | set(targets.keys())
+    items = []
+    for uid in all_uids:
+        actual = actual_map.get(uid) or {}
+        tgt = targets.get(uid)
+        target_sales = float(tgt.target_sales) if tgt else 0.0
+        target_profit = float(tgt.target_profit) if tgt else 0.0
+        target_orders = int(tgt.target_orders) if tgt else 0
+        act_sales = float(actual.get("sales") or 0)
+        act_profit = float(actual.get("profit") or 0)
+        act_orders = int(actual.get("orders") or 0)
+
+        def _pct(actual_val: float, target_val: float) -> float | None:
+            if target_val <= 0:
+                return None
+            return round(actual_val / target_val * 100, 1)
+
+        user_obj = User.objects.filter(pk=uid).select_related("operator_profile").first()
+        if user_obj:
+            profile = getattr(user_obj, "operator_profile", None)
+            display_name = (profile.display_name if profile else "") or user_obj.username
+            username = user_obj.username
+        else:
+            display_name = actual.get("display_name") or str(uid)
+            username = actual.get("username") or str(uid)
+
+        items.append(
+            {
+                "user_id": uid,
+                "display_name": display_name or username,
+                "username": username,
+                "shop_count": int(actual.get("shop_count") or 0),
+                "actual_sales": act_sales,
+                "actual_profit": act_profit,
+                "actual_orders": act_orders,
+                "target_sales": target_sales,
+                "target_profit": target_profit,
+                "target_orders": target_orders,
+                "sales_progress_pct": _pct(act_sales, target_sales),
+                "profit_progress_pct": _pct(act_profit, target_profit),
+                "orders_progress_pct": _pct(float(act_orders), float(target_orders)),
+            }
+        )
+
+    items.sort(key=lambda x: (-(x["actual_sales"] or 0), x["display_name"] or ""))
+
+    return ok(
+        {
+            "period": period,
+            "range_start": month_start,
+            "range_end": range_end,
+            "mexico_today": mexico_today,
+            "items": items,
+        }
+    )
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+@require_super_or_finance
+def operator_performance_config(request):
+    """运营业绩目标配置（超管 / 财务）。"""
+    mexico_today = _mexico_today_str()
+    if request.method == "GET":
+        period = (request.GET.get("period") or mexico_today[:7]).strip()
+        if len(period) != 7:
+            period = mexico_today[:7]
+        targets = {
+            int(t.user_id): t
+            for t in OperatorPerformanceTarget.objects.filter(period_month=period)
+        }
+        ops = []
+        for asg in ShopAssignment.objects.select_related(
+            "user", "user__operator_profile"
+        ).order_by("user_id"):
+            uid = int(asg.user_id)
+            if any(o["user_id"] == uid for o in ops):
+                continue
+            profile = getattr(asg.user, "operator_profile", None)
+            tgt = targets.get(uid)
+            ops.append(
+                {
+                    "user_id": uid,
+                    "username": asg.user.username,
+                    "display_name": (profile.display_name if profile else "")
+                    or asg.user.username,
+                    "target_sales": float(tgt.target_sales) if tgt else 0,
+                    "target_profit": float(tgt.target_profit) if tgt else 0,
+                    "target_orders": int(tgt.target_orders) if tgt else 0,
+                    "note": tgt.note if tgt else "",
+                }
+            )
+        ops.sort(key=lambda x: (x["display_name"] or x["username"]).lower())
+        return ok({"period": period, "items": ops})
+
+    try:
+        body = json.loads(request.body.decode() or "{}")
+    except json.JSONDecodeError:
+        return fail("invalid json", status=400)
+
+    period = str(body.get("period") or mexico_today[:7]).strip()
+    if len(period) != 7 or period[4] != "-":
+        return fail("period must be YYYY-MM", status=400)
+    rows = body.get("items") or []
+    if not isinstance(rows, list):
+        return fail("items must be a list", status=400)
+
+    who = serialize_user(request.user).get("display_name") or request.user.username
+    saved = 0
+    for row in rows:
+        try:
+            uid = int(row.get("user_id"))
+        except (TypeError, ValueError):
+            continue
+        target_sales = float(row.get("target_sales") or 0)
+        target_profit = float(row.get("target_profit") or 0)
+        try:
+            target_orders = int(row.get("target_orders") or 0)
+        except (TypeError, ValueError):
+            target_orders = 0
+        note = str(row.get("note") or "")[:255]
+        if target_sales <= 0 and target_profit <= 0 and target_orders <= 0:
+            OperatorPerformanceTarget.objects.filter(
+                user_id=uid, period_month=period
+            ).delete()
+            continue
+        OperatorPerformanceTarget.objects.update_or_create(
+            user_id=uid,
+            period_month=period,
+            defaults={
+                "target_sales": target_sales,
+                "target_profit": target_profit,
+                "target_orders": target_orders,
+                "note": note,
+                "updated_by": who,
+                "updated_at": timezone.now(),
+            },
+        )
+        saved += 1
+
+    return ok({"period": period, "saved": saved})
+
+
+@require_GET
+@require_login
+def home_product_dimension_stats(request):
+    """首页：SKU / SPU / 项目组维度经营表（支持日期区间与分页）。"""
+    start, end, mexico_today = _parse_home_date_range(request)
+    dimension = (request.GET.get("dimension") or "sku").strip().lower()
+    if dimension not in {"sku", "spu", "project_group"}:
+        dimension = "sku"
+    try:
+        page = max(int(request.GET.get("page") or 1), 1)
+    except ValueError:
+        return fail("page must be an integer", status=400)
+    try:
+        page_size = min(max(int(request.GET.get("page_size") or 50), 1), 200)
+    except ValueError:
+        return fail("page_size must be an integer", status=400)
+
+    shop_ids = visible_shop_ids(request.user)
+    shops_qs = Shop.objects.filter(enabled=True)
+    if shop_ids is not None:
+        shops_qs = shops_qs.filter(shop_id__in=shop_ids)
+    visible_ids = list(shops_qs.values_list("shop_id", flat=True))
+
+    payload = _build_product_dimension_stats(
+        visible_ids,
+        start,
+        end,
+        dimension=dimension,
+        page=page,
+        page_size=page_size,
+    )
+    return ok(
+        {
+            "start": start,
+            "end": end,
+            "mexico_today": mexico_today,
+            **payload,
+        }
+    )
+
+
+def _build_product_structure_charts(
+    visible_ids: list[str] | None,
+    start: str,
+    end: str,
+    *,
+    dimension: str = "project_group",
+    top_n: int = 10,
+) -> dict:
+    """首页紧凑卡：维度 Top + 库龄分档（件数/货值）。"""
+    from oversell_app.models import PurchaseHeadwayCost, SkuMetrics, StockSnapshot
+    from oversell.stock_age import (
+        accumulate_age_chart_buckets,
+        age_chart_bucket_label,
+        age_from_listed_at,
+        age_value_at_most_days,
+        coarse_bucket_lines,
+        empty_age_chart_bucket_values,
+        empty_age_chart_buckets,
+        normalize_age_batch_lines,
+    )
+
+    dimension = str(dimension or "project_group").strip().lower()
+    if dimension not in {"sku", "spu", "project_group"}:
+        dimension = "project_group"
+    top_n = max(5, min(int(top_n or 10), 20))
+
+    dim_payload = _build_product_dimension_stats(
+        visible_ids,
+        start,
+        end,
+        dimension=dimension,
+        page=1,
+        page_size=top_n,
+    )
+    top_items = list(dim_payload.get("items") or [])
+
+    catalog = {
+        str(r["local_sku"]): r
+        for r in PurchaseHeadwayCost.objects.values(
+            "local_sku",
+            "spu",
+            "spu_name",
+            "project_group",
+            "purchase_price",
+            "headway_price",
+            "total_cost",
+            "listed_at",
+            "weight_kg",
+        )
+    }
+    metrics_by_sku = {
+        str(r["local_sku"]): r
+        for r in SkuMetrics.objects.values("local_sku", "v", "days_left", "avail")
+    }
+    snaps = list(
+        StockSnapshot.objects.filter(avail__gt=0).only(
+            "local_sku",
+            "avail",
+            "stock_age_days",
+            "age_qty_0_30",
+            "age_qty_31_60",
+            "age_qty_61_90",
+            "age_qty_90_plus",
+            "age_batch_lines",
+            "age_source",
+        )
+    )
+
+    bucket_qty = empty_age_chart_buckets()
+    bucket_value = empty_age_chart_bucket_values()
+    age_weight_sum = 0.0
+    age_qty_sum = 0
+    aged_90_sku = 0
+    aged_90_value = 0.0
+    total_avail = 0
+    total_value = 0.0
+
+    sku_age: dict[str, dict] = {}
+    for snap in snaps:
+        sku = str(snap.local_sku)
+        avail = int(snap.avail or 0)
+        if avail <= 0:
+            continue
+        info = catalog.get(sku, {})
+        unit_cost = float(info.get("total_cost") or 0) or (
+            float(info.get("purchase_price") or 0) + float(info.get("headway_price") or 0)
+        )
+        stock_value = avail * unit_cost
+        total_avail += avail
+        total_value += stock_value
+
+        age_days = snap.stock_age_days
+        b0 = int(snap.age_qty_0_30 or 0)
+        b1 = int(snap.age_qty_31_60 or 0)
+        b2 = int(snap.age_qty_61_90 or 0)
+        b3 = int(snap.age_qty_90_plus or 0)
+        if age_days is None or (b0 + b1 + b2 + b3) <= 0:
+            approx = age_from_listed_at(info.get("listed_at"), avail)
+            if approx:
+                age_days = approx["stock_age_days"]
+                b0 = int(approx["age_qty_0_30"])
+                b1 = int(approx["age_qty_31_60"])
+                b2 = int(approx["age_qty_61_90"])
+                b3 = int(approx["age_qty_90_plus"])
+        if age_days is None:
+            continue
+
+        batch_lines = normalize_age_batch_lines(getattr(snap, "age_batch_lines", None))
+        if not batch_lines and (b0 + b1 + b2 + b3) > 0:
+            batch_lines = normalize_age_batch_lines(
+                coarse_bucket_lines(b0, b1, b2, b3, age_days_fallback=float(age_days))
+            )
+        elif not batch_lines:
+            batch_lines = normalize_age_batch_lines(
+                [{"days": float(age_days), "qty": avail}]
+            )
+
+        sku_age[sku] = {
+            "stock_age_days": float(age_days),
+            "avail": avail,
+            "stock_value": stock_value,
+            "project_group": str(info.get("project_group") or "").strip() or "(未配置项目组)",
+            "spu": str(info.get("spu") or "").strip() or "(未配置 SPU)",
+        }
+        w_sum, q_sum, a90_val, a90_qty = accumulate_age_chart_buckets(
+            bucket_qty, bucket_value, batch_lines, unit_cost
+        )
+        age_weight_sum += w_sum
+        age_qty_sum += q_sum
+        if a90_qty > 0:
+            aged_90_sku += 1
+            aged_90_value += a90_val
+
+    def dim_key_for_sku(sku: str) -> str:
+        info = catalog.get(sku, {})
+        if dimension == "sku":
+            return sku
+        if dimension == "spu":
+            return str(info.get("spu") or "").strip() or "(未配置 SPU)"
+        return str(info.get("project_group") or "").strip() or "(未配置项目组)"
+
+    # 维度加权库龄（SPU/SKU 展示用）
+    dim_age_acc: dict[str, list[float]] = {}
+    # 项目组可卖周期：sum(avail) / sum(V)，避免库龄简单平均失真
+    dim_sell_acc: dict[str, list[float]] = {}
+    for sku, row in sku_age.items():
+        key = dim_key_for_sku(sku)
+        bucket = dim_age_acc.setdefault(key, [0.0, 0.0, 0.0, 0.0])  # age*qty, qty, value, avail
+        bucket[0] += float(row["stock_age_days"]) * int(row["avail"])
+        bucket[1] += int(row["avail"])
+        bucket[2] += float(row["stock_value"])
+        bucket[3] += int(row["avail"])
+        if dimension == "project_group":
+            avail_i = int(row["avail"])
+            v = float((metrics_by_sku.get(sku) or {}).get("v") or 0)
+            if avail_i > 0 and v > 0:
+                sell = dim_sell_acc.setdefault(key, [0.0, 0.0])
+                sell[0] += avail_i
+                sell[1] += v
+
+    enriched_top = []
+    for item in top_items:
+        if dimension == "sku":
+            name = str(item.get("local_sku") or "") or "(未映射)"
+        elif dimension == "spu":
+            name = str(item.get("spu") or "").strip() or "(未配置 SPU)"
+        else:
+            name = str(item.get("project_group") or "").strip() or "(未配置项目组)"
+        acc = dim_age_acc.get(name) or [0.0, 0.0, 0.0, 0.0]
+        sell_acc = dim_sell_acc.get(name) or [0.0, 0.0]
+        days_left = None
+        if dimension == "project_group" and sell_acc[1] > 0:
+            days_left = round(sell_acc[0] / sell_acc[1], 1)
+        enriched_top.append(
+            {
+                "name": name,
+                "sales": float(item.get("sales") or 0),
+                "profit": float(item.get("profit") or 0),
+                "orders": int(item.get("orders") or 0),
+                "stock_age_days": round(acc[0] / acc[1], 1) if acc[1] > 0 else None,
+                "days_left": days_left,
+                "avail": int(acc[3]),
+                "stock_value": round(acc[2], 2),
+            }
+        )
+
+    avg_age = round(age_weight_sum / age_qty_sum, 1) if age_qty_sum > 0 else None
+    fresh_60_value = age_value_at_most_days(bucket_value, max_days=60)
+    fresh_60_pct = (
+        round(fresh_60_value / total_value * 100, 1) if total_value > 0 else None
+    )
+
+    def bucket_list(mode: str) -> list[dict]:
+        src = bucket_qty if mode == "qty" else bucket_value
+        rows = []
+        for key in bucket_qty:
+            val = float(src[key])
+            if val <= 0:
+                continue
+            rows.append({
+                "name": age_chart_bucket_label(key),
+                "value": round(val, 2 if mode == "value" else 0),
+            })
+        return rows
+
+    return {
+        "dimension": dimension,
+        "kpis": {
+            "avg_age_days": avg_age,
+            "fresh_60_value_pct": fresh_60_pct,
+            "fresh_60_value": round(fresh_60_value, 2),
+            "aged_90_sku_count": aged_90_sku,
+            "total_avail": total_avail,
+            "total_value": round(total_value, 2),
+        },
+        "top": enriched_top,
+        "age_buckets": {
+            "qty": bucket_list("qty"),
+            "value": bucket_list("value"),
+        },
+        "counts": dim_payload.get("counts") or {},
+    }
+
+
+@require_GET
+@require_login
+def home_product_structure_charts(request):
+    """首页：产品结构 Top + 库龄分档图（放在业绩趋势/库存概览下方）。"""
+    from django.core.cache import cache
+
+    start, end, mexico_today = _parse_home_date_range(request)
+    dimension = (request.GET.get("dimension") or "project_group").strip().lower()
+    if dimension not in {"sku", "spu", "project_group"}:
+        dimension = "project_group"
+    try:
+        top_n = int(request.GET.get("top_n") or 10)
+    except ValueError:
+        top_n = 10
+
+    shop_ids = visible_shop_ids(request.user)
+    shops_qs = Shop.objects.filter(enabled=True)
+    if shop_ids is not None:
+        shops_qs = shops_qs.filter(shop_id__in=shop_ids)
+    visible_ids = list(shops_qs.values_list("shop_id", flat=True))
+    visible_key = ",".join(sorted(str(s) for s in visible_ids))
+    cache_key = (
+        f"home:product_structure:v1:{start}:{end}:{dimension}:{top_n}:{visible_key}"
+    )
+    payload = cache.get(cache_key)
+    if payload is None:
+        payload = _build_product_structure_charts(
+            visible_ids,
+            start,
+            end,
+            dimension=dimension,
+            top_n=top_n,
+        )
+        cache.set(cache_key, payload, 120)
+
+    return ok(
+        {
+            "start": start,
+            "end": end,
+            "mexico_today": mexico_today,
+            **payload,
+        }
+    )
+
+
+_ORDER_GEO_EXCLUDED_STATUSES = frozenset(
+    {
+        "CANCELLED",
+        "已取消",
+        "UNPAID",
+        "ON_HOLD",
+        "待付款",
+        "挂起",
+    }
+)
+
+
+def _build_order_geo_distribution(
+    shop_ids: list[str],
+    start: str,
+    end: str,
+    *,
+    metric: str = "orders",
+) -> dict:
+    """按墨西哥州聚合订单分布（OrderLine.recipient_state）。"""
+    from collections import defaultdict
+
+    from oversell.mx_state import normalize_mx_state, to_map_geo_name
+
+    ids = [str(s) for s in shop_ids if s]
+    metric = (metric or "orders").strip().lower()
+    if metric not in {"orders", "sales"}:
+        metric = "orders"
+
+    order_state: dict[tuple[str, str], str] = {}
+    order_city: dict[tuple[str, str], str] = {}
+    total_orders = 0
+
+    if ids:
+        qs = (
+            OrderLine.objects.filter(
+                shop_id__in=ids,
+                create_date__gte=start,
+                create_date__lte=end,
+            )
+            .exclude(status__in=_ORDER_GEO_EXCLUDED_STATUSES)
+            .values("shop_id", "order_id", "recipient_state", "recipient_city")
+            .order_by("shop_id", "order_id")
+        )
+        seen: set[tuple[str, str]] = set()
+        for row in qs.iterator(chunk_size=2000):
+            key = (str(row["shop_id"]), str(row["order_id"]))
+            if key in seen:
+                continue
+            seen.add(key)
+            total_orders += 1
+            raw_state = str(row.get("recipient_state") or "").strip()
+            state = normalize_mx_state(raw_state) or normalize_mx_state(
+                row.get("recipient_city")
+            )
+            if state:
+                order_state[key] = state
+            city = str(row.get("recipient_city") or "").strip()
+            if city:
+                order_city[key] = city
+
+    sales_by_order: dict[tuple[str, str], float] = {}
+    if ids and metric == "sales":
+        for row in (
+            ProfitOrder.objects.filter(
+                shop_id__in=ids,
+                create_date__gte=start,
+                create_date__lte=end,
+            )
+            .filter(_profit_counted_q())
+            .values("shop_id", "order_id", "sales")
+        ):
+            key = (str(row["shop_id"]), str(row["order_id"]))
+            sales_by_order[key] = float(row.get("sales") or 0)
+
+    by_state: dict[str, dict] = defaultdict(lambda: {"orders": 0, "sales": 0.0})
+    mapped_orders = 0
+    for key in order_state:
+        state = order_state[key]
+        mapped_orders += 1
+        by_state[state]["orders"] += 1
+        by_state[state]["sales"] += sales_by_order.get(key, 0.0)
+
+    total_value = (
+        float(mapped_orders)
+        if metric == "orders"
+        else round(sum(sales_by_order.get(k, 0) for k in order_state), 2)
+    )
+
+    regions: list[dict] = []
+    for name, stats in by_state.items():
+        orders = int(stats["orders"])
+        sales = round(float(stats["sales"]), 2)
+        value = orders if metric == "orders" else sales
+        pct = round(value / total_value * 100, 1) if total_value > 0 else 0.0
+        regions.append(
+            {
+                "name": name,
+                "map_name": to_map_geo_name(name) or name,
+                "orders": orders,
+                "sales": sales,
+                "value": value,
+                "pct": pct,
+            }
+        )
+    regions.sort(key=lambda x: (-float(x["value"]), x["name"]))
+
+    map_data = [
+        {"name": r["map_name"], "value": r["value"]}
+        for r in regions
+        if r.get("map_name") and r["value"] > 0
+    ]
+    coverage_pct = (
+        round(mapped_orders / total_orders * 100, 1) if total_orders > 0 else None
+    )
+
+    return {
+        "metric": metric,
+        "total_orders": total_orders,
+        "mapped_orders": mapped_orders,
+        "geo_coverage_pct": coverage_pct,
+        "total_value": total_value,
+        "regions": regions,
+        "map_data": map_data,
+    }
+
+
+_ORDER_PROFIT_SLICE_DEFS: tuple[tuple[str, str, str], ...] = (
+    ("platform_commission", "平台佣金", "platform_commission"),
+    ("influencer_commission", "达人佣金", "influencer_commission"),
+    ("influencer_ad_commission", "达人广告佣金", "influencer_ad_commission"),
+    ("last_mile", "尾程", "last_mile_combined"),
+    ("iva_tax", "IVA", "iva_tax"),
+    ("isr_tax", "ISR", "isr_tax"),
+    ("ad_fee", "广告费", "ad_fee"),
+    ("warehouse_op_fee", "操作费", "warehouse_op_fee"),
+    ("refund", "退款", "refund"),
+    ("warehouse_storage_fee", "仓储费", "warehouse_storage_fee"),
+    ("purchase_cost_total", "采购费", "purchase_cost_total"),
+    ("headway_cost_total", "头程", "headway_cost_total"),
+)
+# 费用列表始终展示（饼图仍仅含 amount>0）
+_ORDER_PROFIT_ALWAYS_SHOW_SLICE_KEYS = frozenset(
+    {"influencer_commission", "influencer_ad_commission"}
+)
+
+
+def _build_order_profit_breakdown(shop_ids: list[str], start: str, end: str) -> dict:
+    """订单利润结构：与首页毛利口径一致，字段对齐毛利详情合计。"""
+    ids = [str(s) for s in shop_ids if s]
+    empty = {
+        "income": 0.0,
+        "expense": 0.0,
+        "gross_profit": 0.0,
+        "gross_margin_pct": None,
+        "slices": [],
+        "order_count": 0,
+    }
+    if not ids:
+        return empty
+
+    agg = ProfitOrder.objects.filter(
+        shop_id__in=ids,
+        create_date__gte=start,
+        create_date__lte=end,
+    ).aggregate(
+        income=_sum_sales_excl_unpaid(),
+        gross_profit=_sum_profit_excl_unpaid(),
+        order_count=Count("id", filter=_profit_counted_q()),
+        refund=_sum_field_excl_unpaid("refund"),
+        platform_commission=_sum_field_excl_unpaid("platform_commission"),
+        influencer_commission=_sum_field_excl_unpaid("influencer_commission"),
+        influencer_ad_commission=_sum_field_excl_unpaid("influencer_ad_commission"),
+        last_mile_fee=_sum_field_excl_unpaid("last_mile_fee"),
+        last_mile_extra_fee=_sum_field_excl_unpaid("last_mile_extra_fee"),
+        iva_tax=_sum_field_excl_unpaid("iva_tax"),
+        isr_tax=_sum_field_excl_unpaid("isr_tax"),
+        ad_fee=_sum_field_excl_unpaid("ad_fee"),
+        warehouse_op_fee=_sum_field_excl_unpaid("warehouse_op_fee"),
+        warehouse_storage_fee=_sum_field_excl_unpaid("warehouse_storage_fee"),
+        purchase_cost_total=_sum_field_excl_unpaid("purchase_cost_total"),
+        headway_cost_total=_sum_field_excl_unpaid("headway_cost_total"),
+        platform_net_receipt=_sum_field_excl_unpaid("platform_net_receipt"),
+    )
+
+    income = round(float(agg.get("income") or 0), 2)
+    gross_profit = round(float(agg.get("gross_profit") or 0), 2)
+    last_mile_combined = round(
+        float(agg.get("last_mile_fee") or 0) + float(agg.get("last_mile_extra_fee") or 0),
+        2,
+    )
+    field_values = {
+        **{
+            k: round(float(agg.get(k) or 0), 2)
+            for k in agg
+            if k not in {"income", "gross_profit", "order_count"}
+        },
+        "last_mile_combined": last_mile_combined,
+    }
+
+    slices: list[dict] = []
+    expense = 0.0
+    for key, label, field_key in _ORDER_PROFIT_SLICE_DEFS:
+        amount = round(abs(float(field_values.get(field_key) or 0)), 2)
+        if amount <= 0 and key not in _ORDER_PROFIT_ALWAYS_SHOW_SLICE_KEYS:
+            continue
+        if amount > 0:
+            expense += amount
+        pct = round(amount / expense * 100, 2) if expense > 0 else 0.0  # will recalc below
+        slices.append(
+            {
+                "key": key,
+                "label": label,
+                "amount": amount,
+                "pct": 0.0,
+            }
+        )
+
+    expense = round(sum(s["amount"] for s in slices if s["amount"] > 0), 2)
+    for s in slices:
+        s["pct"] = (
+            round(s["amount"] / expense * 100, 2)
+            if expense > 0 and s["amount"] > 0
+            else 0.0
+        )
+
+    gross_margin_pct = _pct_ratio(gross_profit, income)
+
+    return {
+        "income": income,
+        "expense": expense,
+        "gross_profit": gross_profit,
+        "gross_margin_pct": gross_margin_pct,
+        "order_count": int(agg.get("order_count") or 0),
+        "slices": slices,
+        # 毛利详情另有「平台净入账」，非费用项，供前端提示
+        "platform_net_receipt": round(float(agg.get("platform_net_receipt") or 0), 2),
+    }
+
+
+@require_GET
+@require_login
+def home_order_geo_distribution(request):
+    """首页：订单地理分布（墨西哥州）。"""
+    from django.core.cache import cache
+
+    start, end, mexico_today = _parse_home_date_range(request)
+    metric = (request.GET.get("metric") or "orders").strip().lower()
+
+    shop_ids = visible_shop_ids(request.user)
+    shops_qs = Shop.objects.filter(enabled=True)
+    if shop_ids is not None:
+        shops_qs = shops_qs.filter(shop_id__in=shop_ids)
+    visible_ids = list(shops_qs.values_list("shop_id", flat=True))
+    visible_key = ",".join(sorted(str(s) for s in visible_ids))
+    cache_key = f"home:order_geo:v2:{start}:{end}:{metric}:{visible_key}"
+    payload = cache.get(cache_key)
+    if payload is None:
+        payload = _build_order_geo_distribution(
+            visible_ids, start, end, metric=metric
+        )
+        cache.set(cache_key, payload, 120)
+
+    return ok(
+        {
+            "start": start,
+            "end": end,
+            "mexico_today": mexico_today,
+            **payload,
+        }
+    )
+
+
+@require_GET
+@require_login
+def home_order_profit_breakdown(request):
+    """首页：订单利润结构（费用饼图 + 收入/支出/毛利/毛利率）。"""
+    from django.core.cache import cache
+
+    start, end, mexico_today = _parse_home_date_range(request)
+
+    shop_ids = visible_shop_ids(request.user)
+    shops_qs = Shop.objects.filter(enabled=True)
+    if shop_ids is not None:
+        shops_qs = shops_qs.filter(shop_id__in=shop_ids)
+    visible_ids = list(shops_qs.values_list("shop_id", flat=True))
+    visible_key = ",".join(sorted(str(s) for s in visible_ids))
+    cache_key = f"home:order_profit:v2:{start}:{end}:{visible_key}"
+    payload = cache.get(cache_key)
+    if payload is None:
+        payload = _build_order_profit_breakdown(visible_ids, start, end)
+        cache.set(cache_key, payload, 120)
+
+    return ok(
+        {
+            "start": start,
+            "end": end,
+            "mexico_today": mexico_today,
+            **payload,
+        }
+    )
+
+
+def _build_stock_age_detail(
+    *,
+    bucket: str = "",
+    q: str = "",
+    page: int = 1,
+    page_size: int = 50,
+) -> dict:
+    """全 SKU 库龄批次明细（与首页库龄结构图同一分档规则）。"""
+    from oversell_app.models import PurchaseHeadwayCost, StockSnapshot
+    from oversell.stock_age import (
+        age_chart_bucket_key,
+        age_chart_bucket_label,
+        age_chart_bucket_options,
+        age_from_listed_at,
+        coarse_bucket_lines,
+        normalize_age_batch_lines,
+        valid_age_chart_bucket_key,
+    )
+
+    bucket_key = str(bucket or "").strip()
+    if bucket_key and not valid_age_chart_bucket_key(bucket_key):
+        bucket_key = ""
+    needle = str(q or "").strip().lower()
+    page = max(1, int(page or 1))
+    page_size = max(10, min(int(page_size or 50), 200))
+
+    catalog = {
+        str(r["local_sku"]): r
+        for r in PurchaseHeadwayCost.objects.values(
+            "local_sku",
+            "spu",
+            "spu_name",
+            "project_group",
+            "listed_at",
+        )
+    }
+    snaps = list(
+        StockSnapshot.objects.filter(avail__gt=0).only(
+            "local_sku",
+            "avail",
+            "stock_age_days",
+            "age_qty_0_30",
+            "age_qty_31_60",
+            "age_qty_61_90",
+            "age_qty_90_plus",
+            "age_batch_lines",
+            "age_source",
+        )
+    )
+
+    rows: list[dict] = []
+    total_batches = 0
+    filtered_batch_qty = 0
+
+    for snap in snaps:
+        sku = str(snap.local_sku or "").strip()
+        if not sku:
+            continue
+        if needle and needle not in sku.lower():
+            info = catalog.get(sku, {})
+            spu = str(info.get("spu") or "").strip().lower()
+            pg = str(info.get("project_group") or "").strip().lower()
+            if needle not in spu and needle not in pg:
+                continue
+
+        avail = int(snap.avail or 0)
+        if avail <= 0:
+            continue
+
+        age_days = snap.stock_age_days
+        b0 = int(snap.age_qty_0_30 or 0)
+        b1 = int(snap.age_qty_31_60 or 0)
+        b2 = int(snap.age_qty_61_90 or 0)
+        b3 = int(snap.age_qty_90_plus or 0)
+        info = catalog.get(sku, {})
+        if age_days is None or (b0 + b1 + b2 + b3) <= 0:
+            approx = age_from_listed_at(info.get("listed_at"), avail)
+            if approx:
+                age_days = approx["stock_age_days"]
+                b0 = int(approx["age_qty_0_30"])
+                b1 = int(approx["age_qty_31_60"])
+                b2 = int(approx["age_qty_61_90"])
+                b3 = int(approx["age_qty_90_plus"])
+        if age_days is None:
+            continue
+
+        batch_lines = normalize_age_batch_lines(getattr(snap, "age_batch_lines", None))
+        if not batch_lines and (b0 + b1 + b2 + b3) > 0:
+            batch_lines = normalize_age_batch_lines(
+                coarse_bucket_lines(b0, b1, b2, b3, age_days_fallback=float(age_days))
+            )
+        elif not batch_lines:
+            batch_lines = normalize_age_batch_lines(
+                [{"days": float(age_days), "qty": avail}]
+            )
+
+        batches: list[dict] = []
+        for raw in batch_lines:
+            days = float(raw["days"])
+            qty = int(raw["qty"])
+            bkey = age_chart_bucket_key(days)
+            if bucket_key and bkey != bucket_key:
+                continue
+            batches.append(
+                {
+                    "days": round(days, 1),
+                    "qty": qty,
+                    "bucket_key": bkey,
+                    "bucket_label": age_chart_bucket_label(bkey),
+                }
+            )
+
+        if not batches:
+            continue
+
+        batch_qty = sum(int(b["qty"]) for b in batches)
+        filtered_batch_qty += batch_qty
+        total_batches += len(batches)
+        rows.append(
+            {
+                "local_sku": sku,
+                "spu": str(info.get("spu") or "").strip() or "(未配置 SPU)",
+                "spu_name": str(info.get("spu_name") or "").strip(),
+                "project_group": str(info.get("project_group") or "").strip()
+                or "(未配置项目组)",
+                "stock_age_days": round(float(age_days), 1),
+                "avail": avail,
+                "batch_qty": batch_qty,
+                "batches": batches,
+                "age_source": str(getattr(snap, "age_source", "") or "").strip() or None,
+            }
+        )
+
+    rows.sort(
+        key=lambda r: (
+            -float(r["stock_age_days"] or 0),
+            str(r["local_sku"]),
+        )
+    )
+    total = len(rows)
+    start_i = (page - 1) * page_size
+    end_i = start_i + page_size
+    page_items = rows[start_i:end_i]
+
+    return {
+        "items": page_items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "bucket": bucket_key or None,
+        "q": needle or None,
+        "bucket_options": age_chart_bucket_options(),
+        "summary": {
+            "sku_count": total,
+            "batch_count": total_batches,
+            "batch_qty": filtered_batch_qty,
+        },
+    }
+
+
+@require_GET
+@require_login
+def home_stock_age_detail(request):
+    """首页库龄结构明细：SKU 各批次库龄与件数，可按图表分档筛选。"""
+    try:
+        page = int(request.GET.get("page") or 1)
+    except ValueError:
+        page = 1
+    try:
+        page_size = int(request.GET.get("page_size") or 50)
+    except ValueError:
+        page_size = 50
+    bucket = (request.GET.get("bucket") or "").strip()
+    q = (request.GET.get("q") or "").strip()
+    payload = _build_stock_age_detail(
+        bucket=bucket,
+        q=q,
+        page=page,
+        page_size=page_size,
+    )
+    return ok(payload)
+
+
 @require_GET
 @require_login
 def home_profit_detail(request):
     """首页毛利明细：订单口径与首页 KPI 一致（OrderLine 去重，排除取消）。
 
-    销售/毛利仍取 ProfitOrder（已核算）；未核算订单销售/毛利显示为 0。
+    销售/毛利仍取 ProfitOrder（已核算）；出库未匹配但有 tracking 的单计入展示。
+    订单维度可按 profit_skip 筛选（含「出库未匹配」）。
     """
     today = _mexico_today_str()
     start = (request.GET.get("start") or request.GET.get("start_date") or "").strip()
@@ -1299,6 +3201,13 @@ def home_profit_detail(request):
     shop_id = (request.GET.get("shop_id") or "").strip()
     seller_sku = (request.GET.get("seller_sku") or "").strip()
     local_sku = (request.GET.get("local_sku") or "").strip()
+    profit_skip = (request.GET.get("profit_skip") or "").strip()
+    if profit_skip == "ready":
+        profit_skip_filter = "ready"
+    elif profit_skip in PROFIT_SKIP_LABELS:
+        profit_skip_filter = profit_skip
+    else:
+        profit_skip_filter = ""
     group_by = (request.GET.get("group_by") or "order").strip().lower()
     if group_by not in {"order", "shop"}:
         group_by = "order"
@@ -1472,6 +3381,42 @@ def home_profit_detail(request):
             )
         }
 
+        if profit_skip_filter and group_by == "order":
+            from oversell.sku_alias import is_valid_persisted_local_sku
+
+            all_lines = list(
+                OrderLine.objects.filter(
+                    shop_id__in=all_shop_ids,
+                    order_id__in=all_order_ids,
+                    create_date__gte=start,
+                    create_date__lte=end,
+                )
+                .exclude(status__in=cancelled)
+                .order_by("shop_id", "order_id", "line_key")
+            )
+            line_by_order: dict[tuple[str, str], OrderLine] = {}
+            for ln in all_lines:
+                key = (str(ln.shop_id), str(ln.order_id))
+                if key not in line_by_order:
+                    line_by_order[key] = ln
+            filtered_keys: list[dict] = []
+            for k in order_keys:
+                sid = str(k["shop_id"])
+                oid = str(k["order_id"])
+                ln = line_by_order.get((sid, oid))
+                line_mapped = bool(
+                    ln and is_valid_persisted_local_sku(str(ln.local_sku or ""))
+                )
+                po = profit_map.get((sid, oid))
+                ready, reason = _profit_ready_meta(po, line_mapped=line_mapped)
+                if profit_skip_filter == "ready":
+                    if ready:
+                        filtered_keys.append(k)
+                elif reason == profit_skip_filter:
+                    filtered_keys.append(k)
+            order_keys = filtered_keys
+            order_total = len(order_keys)
+
         def _order_sort_tuple(row: dict) -> tuple:
             sid = str(row.get("shop_id") or "")
             oid = str(row.get("order_id") or "")
@@ -1483,6 +3428,8 @@ def home_profit_detail(request):
                     float(po.sales or 0),
                     float(po.gross_profit or 0),
                     langex_pack_state=getattr(po, "langex_pack_state", "") or "",
+                    calc_version=str(getattr(po, "calc_version", "") or ""),
+                    tracking_id=getattr(po, "tracking_id", "") or "",
                 )
             else:
                 sales_v, profit_v = 0.0, 0.0
@@ -1530,6 +3477,8 @@ def home_profit_detail(request):
                 for key in profit_map
                 if key[0] in page_shop_ids and key[1] in page_order_ids
             }
+            from oversell.sku_alias import is_valid_persisted_local_sku
+
             names = {
                 s.shop_id: (s.name or s.shop_id)
                 for s in Shop.objects.filter(shop_id__in=page_shop_ids)
@@ -1538,20 +3487,28 @@ def home_profit_detail(request):
                 sid = str(k["shop_id"])
                 oid = str(k["order_id"])
                 ln = line_by_key.get((sid, oid))
+                line_mapped = bool(
+                    ln and is_valid_persisted_local_sku(str(ln.local_sku or ""))
+                )
                 po = profits.get((sid, oid))
                 if po is not None:
+                    tracking = po.tracking_id or (ln.tracking_id if ln else "")
                     sales_v, profit_v = _money_for_display(
                         po.status,
                         float(po.sales or 0),
                         float(po.gross_profit or 0),
                         langex_pack_state=getattr(po, "langex_pack_state", "") or "",
+                        calc_version=getattr(po, "calc_version", "") or "",
+                        order_line_mapped=line_mapped,
+                        tracking_id=tracking,
                     )
                     seller = po.seller_sku or (ln.seller_sku if ln else "")
                     local = po.local_sku or (ln.local_sku if ln else "") or ""
                     status = po.status or (ln.status if ln else "")
                     create_date = po.create_date or (ln.create_date if ln else "")
-                    tracking = po.tracking_id or (ln.tracking_id if ln else "")
-                    profit_ready = True
+                    profit_ready, profit_skip_reason = _profit_ready_meta(
+                        po, line_mapped=line_mapped
+                    )
                 else:
                     sales_v, profit_v = 0.0, 0.0
                     seller = ln.seller_sku if ln else ""
@@ -1559,7 +3516,9 @@ def home_profit_detail(request):
                     status = ln.status if ln else ""
                     create_date = ln.create_date if ln else ""
                     tracking = ln.tracking_id if ln else ""
-                    profit_ready = False
+                    profit_ready, profit_skip_reason = _profit_ready_meta(
+                        None, line_mapped=line_mapped
+                    )
                 items.append(
                     {
                         "shop_id": sid,
@@ -1573,6 +3532,7 @@ def home_profit_detail(request):
                         "gross_profit": round(profit_v, 2),
                         "tracking_id": tracking,
                         "profit_ready": profit_ready,
+                        "profit_skip_reason": profit_skip_reason,
                     }
                 )
 
@@ -1587,6 +3547,7 @@ def home_profit_detail(request):
             "shop_id": shop_id,
             "seller_sku": seller_sku,
             "local_sku": local_sku,
+            "profit_skip": profit_skip_filter,
             "page": page,
             "page_size": page_size,
             "total": total,

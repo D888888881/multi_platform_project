@@ -23,6 +23,8 @@ from tk_open_api_alliance import get_alliance_order_index_open_api  # noqa: E402
 
 from .engine import (  # noqa: E402
     build_cancelled_profit_row,
+    build_unmapped_profit_row,
+    build_no_outbound_profit_row,
     calc_profit_row,
     load_purchase_and_headway_price,
     load_sku_weight,
@@ -38,8 +40,25 @@ def _calc_version() -> str:
         return "v1"
 
 
-# 兼容旧引用；实际写入以 _calc_version() 为准
 CALC_VERSION = "v1"
+# OrderLine 未映射 local_sku：写入 ProfitOrder 但 sales/毛利为 0，聚合时排除
+PROFIT_CALC_VERSION_UNMAPPED = "v1-unmapped"
+PROFIT_CALC_VERSION_NO_OUTBOUND = "v1-no-outbound"
+PROFIT_CALC_VERSIONS_EXCLUDED = frozenset(
+    {PROFIT_CALC_VERSION_UNMAPPED, PROFIT_CALC_VERSION_NO_OUTBOUND}
+)
+PROFIT_TRIGGER_PORTAL = "portal"
+
+
+def _profit_strict_outbound_match(trigger: str) -> bool:
+    """门户毛利核算须出库匹配；防超卖/定时路径有 tracking 即可先算毛利。"""
+    return str(trigger or "").strip().lower() == PROFIT_TRIGGER_PORTAL
+
+
+def _order_has_tracking(order: dict[str, Any]) -> bool:
+    from outbound_tracking import normalize_tracking_id
+
+    return bool(normalize_tracking_id(str(order.get("tracking_id") or "")))
 
 
 def _setup_django() -> None:
@@ -50,7 +69,15 @@ def _setup_django() -> None:
 
 def _is_cancelled(status: str) -> bool:
     s = (status or "").strip()
-    return s in {"CANCELLED", "已取消"} or s.upper() == "CANCELLED"
+    if s in {"CANCELLED", "已取消"}:
+        return True
+    return s.upper() == "CANCELLED"
+
+
+def _normalize_tk_order_status(status: str | None) -> str:
+    from tk_open_api_orders import map_open_api_status
+
+    return map_open_api_status(status)
 
 
 def _is_unpaid(status: str) -> bool:
@@ -61,23 +88,313 @@ def _is_unpaid(status: str) -> bool:
     return s.upper() in {"UNPAID", "ON_HOLD"}
 
 
+def _order_line_is_mapped(order: dict[str, Any]) -> bool:
+    """
+    OrderLine 是否已映射本地 SKU。
+    仅认 DB 映射结果（order_line_mapped），且 local_sku 须为货盘内真实 SKU（组合须逐段合法）。
+    """
+    if order.get("order_line_mapped") is not True:
+        return False
+    try:
+        from oversell.sku_alias import is_valid_persisted_local_sku
+
+        hint = str(order.get("local_sku_hint") or order.get("local_sku") or "").strip()
+        if hint and is_valid_persisted_local_sku(hint):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _order_line_local_is_mapped(local_sku: str) -> bool:
+    try:
+        from oversell.sku_alias import is_valid_persisted_local_sku
+
+        return is_valid_persisted_local_sku(str(local_sku or "").strip())
+    except Exception:
+        return bool(str(local_sku or "").strip())
+
+
+def _order_has_outbound_match(
+    order: dict[str, Any], tracking_index: dict[str, dict]
+) -> bool:
+    """Tracking / 订单号是否在出库索引中命中（未命中 → 出库状态「未匹配」）。"""
+    from langex_pack_state import LANGEX_PACK_STATE_UNMATCHED, resolve_langex_pack_state
+
+    state = resolve_langex_pack_state(
+        order.get("tracking_id"),
+        tracking_index,
+        order_id=order.get("main_order_id"),
+    )
+    return state != LANGEX_PACK_STATE_UNMATCHED
+
+
 def _tracking_index_from_db() -> dict[str, dict]:
     from oversell_app.models import MapTracking
+    from langex_pack_state import warehouse_label_for_source
 
+    has_outbound_qty = any(
+        f.name == "outbound_qty" for f in MapTracking._meta.get_fields()
+    )
     out: dict[str, dict] = {}
-    for tid, local, pack_state, source in MapTracking.objects.values_list(
-        "tracking_id", "local_sku", "pack_state", "source"
-    ):
+    if has_outbound_qty:
+        rows = MapTracking.objects.values_list(
+            "tracking_id", "local_sku", "pack_state", "source", "outbound_qty"
+        )
+    else:
+        rows = MapTracking.objects.values_list(
+            "tracking_id", "local_sku", "pack_state", "source"
+        )
+    for row in rows:
+        if has_outbound_qty:
+            tid, local, pack_state, source, outbound_qty = row
+        else:
+            tid, local, pack_state, source = row
+            outbound_qty = None
         tid_n = normalize_tracking_id(tid)
         if tid_n and local:
-            out[tid_n] = {
+            src = source or "db"
+            item: dict[str, Any] = {
                 "local_sku": local,
-                "warehouse": "蓝舸仓",
-                "source": source or "db",
+                "warehouse": warehouse_label_for_source(src),
+                "source": src,
                 "state": str(pack_state or "").strip(),
                 "pack_state": str(pack_state or "").strip(),
             }
+            if outbound_qty is not None and int(outbound_qty) > 0:
+                item["outbound_qty"] = int(outbound_qty)
+            out[tid_n] = item
     return out
+
+
+def _refresh_partner_warehouse_outbound(
+    index: dict[str, dict],
+    start_date: str,
+    end_date: str,
+    *,
+    verbose: bool = False,
+) -> None:
+    """
+    毛利重算时刷新芯宏 / 领星出库（含 pack_state），避免 MapTracking 缓存空状态 → 未知。
+    蓝舸仍走缺口增量逻辑。
+    """
+    if not start_date or not end_date:
+        return
+    from langex_pack_state import merge_pack_entries_into_index
+    from lingxing_outbound import fetch_lingxing_outbound_index
+    from oversell.db import bulk_upsert_tracking_maps
+    from xinhong_outbound import fetch_xinhong_outbound_index
+
+    from datetime import datetime, timedelta
+
+    try:
+        end_dt = datetime.strptime(end_date[:10], "%Y-%m-%d") + timedelta(days=7)
+        et = f"{end_dt.date().isoformat()} 23:59:59"
+    except ValueError:
+        et = f"{end_date} 23:59:59"
+    st = f"{start_date} 00:00:00"
+    written_rows: list[dict[str, Any]] = []
+
+    fetchers: list[tuple[str, Any]] = [
+        ("芯宏", lambda: fetch_xinhong_outbound_index(st, et, verbose=verbose)),
+        (
+            "领星",
+            lambda: fetch_lingxing_outbound_index(
+                st, et, persist_tracking_maps=False, verbose=verbose
+            ),
+        ),
+    ]
+    for label, fetcher in fetchers:
+        try:
+            entries = fetcher()
+        except Exception as exc:
+            if verbose:
+                print(f"[profit] {label}出库刷新失败（沿用 MapTracking）: {exc}")
+            continue
+        added = merge_pack_entries_into_index(index, entries, overwrite=True)
+        for entry in entries:
+            tid = normalize_tracking_id(entry.get("tracking_id"))
+            local = str(entry.get("local_sku") or "").strip()
+            if not tid or not local:
+                continue
+            pack_state = str(
+                entry.get("pack_state") or entry.get("state") or ""
+            ).strip()
+            outbound_qty = entry.get("outbound_qty")
+            written_rows.append(
+                {
+                    "tracking_id": tid,
+                    "local_sku": local,
+                    "source": str(entry.get("source") or "langex"),
+                    "pack_state": pack_state,
+                    "outbound_qty": outbound_qty,
+                }
+            )
+            oid = str(entry.get("order_no") or "").strip()
+            if oid and oid != tid:
+                written_rows.append(
+                    {
+                        "tracking_id": oid,
+                        "local_sku": local,
+                        "source": str(entry.get("source") or "langex"),
+                        "pack_state": pack_state,
+                        "outbound_qty": outbound_qty,
+                    }
+                )
+        if verbose and entries:
+            print(f"[profit] {label}出库刷新 {len(entries)} 条，索引新增 {added} 键")
+
+    if written_rows:
+        try:
+            n = bulk_upsert_tracking_maps(written_rows)
+            if verbose:
+                print(f"[profit] 芯宏/领星 MapTracking 回写 {n} 条")
+        except Exception as exc:
+            if verbose:
+                print(f"[profit] 芯宏/领星 MapTracking 回写失败: {exc}")
+
+
+def _enrich_xinhong_outbound_for_orders(
+    index: dict[str, dict],
+    orders: list[dict[str, Any]],
+    start_date: str,
+    end_date: str,
+    *,
+    verbose: bool = False,
+) -> None:
+    """芯宏出库：tracking 命中 + 已映射卖家 SKU → 命名规则件数，不打详情 API。"""
+    from outbound_tracking import lookup_outbound_match, normalize_tracking_id
+    from xinhong_outbound import (
+        _lookup_seller_mapped_local,
+        _ship_qty_from_seller_sku,
+        enrich_index_with_platform_orders,
+    )
+
+    if not orders or not start_date or not end_date:
+        return
+    need: list[dict[str, str]] = []
+    seen: set[str] = set()
+    patched_rows: list[dict[str, Any]] = []
+    for order in orders:
+        oid = str(order.get("main_order_id") or "").strip()
+        if not oid or oid in seen:
+            continue
+        seen.add(oid)
+        seller = str(order.get("sku") or order.get("seller_sku") or "").strip()
+        shop_id = str(
+            order.get("shop_id") or order.get("shop_name") or ""
+        ).strip()
+        mapped_local = _lookup_seller_mapped_local(seller, shop_id=shop_id)
+        match = lookup_outbound_match(order.get("tracking_id"), index)
+        if match and mapped_local:
+            named_qty = _ship_qty_from_seller_sku(seller)
+            cur_qty = int(match.get("outbound_qty") or 0)
+            cur_local = str(match.get("local_sku") or "").strip()
+            if cur_qty >= named_qty and cur_local == mapped_local:
+                continue
+            entry = {
+                **match,
+                "tracking_id": str(order.get("tracking_id") or match.get("tracking_id") or "").strip(),
+                "local_sku": mapped_local,
+                "outbound_qty": named_qty,
+                "source": "xinhong",
+                "order_no": oid,
+            }
+            from langex_pack_state import merge_pack_entries_into_index, pack_index_row
+
+            merge_pack_entries_into_index(index, [entry], overwrite=True)
+            index[oid] = pack_index_row(entry)
+            tid = normalize_tracking_id(entry.get("tracking_id"))
+            if tid:
+                index[tid] = pack_index_row(entry)
+            for map_tid in (tid, oid):
+                if map_tid and mapped_local:
+                    patched_rows.append(
+                        {
+                            "tracking_id": map_tid,
+                            "local_sku": mapped_local,
+                            "source": "xinhong",
+                            "pack_state": str(
+                                entry.get("pack_state") or entry.get("state") or ""
+                            ).strip(),
+                            "outbound_qty": named_qty,
+                        }
+                    )
+            if verbose:
+                print(
+                    f"[profit] 芯宏已映射 {seller} tracking 命中 → "
+                    f"qty={named_qty}（跳过详情 API）"
+                )
+            continue
+        oq = int((match or {}).get("outbound_qty") or 0)
+        if oq > 1:
+            continue
+        need.append(
+            {
+                "order_id": oid,
+                "seller_sku": seller,
+                "shop_id": shop_id,
+            }
+        )
+    if patched_rows:
+        try:
+            from oversell.db import bulk_upsert_tracking_maps
+
+            bulk_upsert_tracking_maps(patched_rows)
+        except Exception as exc:
+            if verbose:
+                print(f"[profit] 芯宏已映射 MapTracking 回写失败: {exc}")
+    if not need:
+        return
+    from datetime import datetime, timedelta
+
+    try:
+        start_dt = datetime.strptime(start_date[:10], "%Y-%m-%d") - timedelta(days=14)
+        end_dt = datetime.strptime(end_date[:10], "%Y-%m-%d") + timedelta(days=7)
+        st = f"{start_dt.date().isoformat()} 00:00:00"
+        et = f"{end_dt.date().isoformat()} 23:59:59"
+    except ValueError:
+        st = f"{start_date} 00:00:00"
+        et = f"{end_date} 23:59:59"
+    try:
+        entries = enrich_index_with_platform_orders(
+            index, need, st, et, verbose=verbose
+        )
+    except Exception as exc:
+        if verbose:
+            print(f"[profit] 芯宏平台单补拉失败: {exc}")
+        return
+    if not entries:
+        return
+    try:
+        from oversell.db import bulk_upsert_tracking_maps
+
+        rows = []
+        for entry in entries:
+            tid = normalize_tracking_id(entry.get("tracking_id"))
+            local = str(entry.get("local_sku") or "").strip()
+            pack_state = str(
+                entry.get("pack_state") or entry.get("state") or ""
+            ).strip()
+            outbound_qty = entry.get("outbound_qty")
+            oid = str(entry.get("order_no") or "").strip()
+            for map_tid in (tid, oid):
+                if not map_tid or not local:
+                    continue
+                rows.append(
+                    {
+                        "tracking_id": map_tid,
+                        "local_sku": local,
+                        "source": "xinhong",
+                        "pack_state": pack_state,
+                        "outbound_qty": outbound_qty,
+                    }
+                )
+        if rows:
+            bulk_upsert_tracking_maps(rows)
+    except Exception as exc:
+        if verbose:
+            print(f"[profit] 芯宏平台单 MapTracking 回写失败: {exc}")
 
 
 def _build_profit_tracking_index(
@@ -103,6 +420,10 @@ def _build_profit_tracking_index(
     if not start_date or not end_date:
         return index
 
+    _refresh_partner_warehouse_outbound(
+        index, start_date, end_date, verbose=verbose
+    )
+
     plan = plan_outbound_fetches(
         start_date,
         end_date,
@@ -121,26 +442,8 @@ def _build_profit_tracking_index(
             )
             print(
                 f"[profit] 蓝舸出库缺口为空（已覆盖 {cov_txt}），"
-                f"复用 MapTracking 并刷新 commitDates 索引"
+                f"完全复用 MapTracking（{len(index)} 条），跳过蓝舸 API"
             )
-        try:
-            from langex_pack_state import merge_pack_entries_into_index
-
-            refresh_entries = fetch_langex_outbound_index(
-                start_date,
-                end_date,
-                page_workers=20,
-                verbose=verbose,
-            )
-            added = merge_pack_entries_into_index(index, refresh_entries)
-            if verbose:
-                print(
-                    f"[profit] 内存索引刷新 +{added} 键（含待处理/出库中），"
-                    f"合计 {len(index)}"
-                )
-        except Exception as exc:
-            if verbose:
-                print(f"[profit] commitDates 刷新失败，沿用 MapTracking: {exc}")
         return index
 
     if verbose:
@@ -288,11 +591,15 @@ def _db_order_enrichment(
                     tracking = t
             if not local_sku and l.local_sku:
                 local_sku = str(l.local_sku)
+        mapped = any(
+            _order_line_local_is_mapped(str(l.local_sku or "")) for l in lines
+        )
         out[order_id] = {
             "origin": origin,
             "discount": discount,
             "tracking": tracking,
             "local_sku": local_sku,
+            "order_line_mapped": mapped,
             "lines": lines,
         }
     return out
@@ -348,10 +655,11 @@ def _orders_from_db(
                 "create_date": first.create_date or "",
                 "product_name": first.product_name or "",
                 "tracking_id": info["tracking"] or "暂无订单",
-                "order_status": first.status or "",
+                "order_status": _normalize_tk_order_status(first.status or ""),
                 "weight_kg": 0.0,
                 "image_url": "",
                 "local_sku_hint": info["local_sku"],
+                "order_line_mapped": bool(info.get("order_line_mapped")),
             }
         )
     _attach_local_sku_fallbacks(flat, shop_id=shop_id)
@@ -399,6 +707,10 @@ def _orders_from_open_api(
             o["tracking_id"] = info["tracking"]
         if info["local_sku"]:
             o["local_sku_hint"] = info["local_sku"]
+        o["order_line_mapped"] = bool(info.get("order_line_mapped"))
+    for o in flat:
+        if "order_line_mapped" not in o:
+            o["order_line_mapped"] = False
     _attach_local_sku_fallbacks(flat, shop_id=shop_id)
     return flat
 
@@ -472,8 +784,10 @@ def _row_to_profit_fields(row: dict[str, Any], shop_id: str) -> dict[str, Any]:
         "order_id": str(row.get("main_order_id") or ""),
         "seller_sku": str(row.get("seller_sku") or row.get("sku") or ""),
         "local_sku": str(row.get("local_sku") or ""),
-        "qty": int(row.get("quantity") or 1),
-        "status": str(row.get("order_status") or ""),
+        "qty": int(
+            row.get("physical_qty") or row.get("quantity") or 1
+        ),
+        "status": _normalize_tk_order_status(str(row.get("order_status") or "")),
         "create_time": create_time,
         "create_date": create_date,
         "tracking_id": str(row.get("tracking_id") or ""),
@@ -499,7 +813,7 @@ def _row_to_profit_fields(row: dict[str, Any], shop_id: str) -> dict[str, Any]:
         "purchase_cost_total": float(row.get("purchase_cost_total") or 0),
         "headway_cost_total": float(row.get("headway_cost_total") or 0),
         "gross_profit": float(row.get("gross_profit") or 0),
-        "calc_version": _calc_version(),
+        "calc_version": str(row.get("calc_version") or _calc_version()),
     }
 
 
@@ -662,16 +976,27 @@ def recompute_shop_profit(
         refund_rate_ctx = build_refund_rate_context()
     except Exception:
         refund_rate_ctx = None
-    if verbose:
-        print(
-            f"[profit] shop={shop_id} 成本表 SKU={len(purchase_price)} "
-            f"重量表={len(sku_weight_map)} tracking索引={len(tracking_index)}"
-            + (
-                f" 退货率月={getattr(refund_rate_ctx.get('latest_month'), 'label', '') or '默认'}"
-                if refund_rate_ctx
-                else ""
+        if verbose:
+            print(
+                f"[profit] shop={shop_id} 成本表 SKU={len(purchase_price)} "
+                f"重量表={len(sku_weight_map)} tracking索引={len(tracking_index)}"
+                + (
+                    f" 退货率月={getattr(refund_rate_ctx.get('latest_month'), 'label', '') or '默认'}"
+                    if refund_rate_ctx
+                    else ""
+                )
             )
-        )
+
+    for o in orders:
+        o.setdefault("shop_id", shop_id)
+
+    _enrich_xinhong_outbound_for_orders(
+        tracking_index,
+        orders,
+        start_date,
+        end_date,
+        verbose=verbose,
+    )
 
     alliance: dict[str, dict] = {}
     if fetch_alliance:
@@ -692,6 +1017,10 @@ def recompute_shop_profit(
 
     profit_rows: list[dict[str, Any]] = []
     cancelled = 0
+    unmapped = 0
+    no_outbound = 0
+    tracking_only = 0
+    strict_outbound = _profit_strict_outbound_match(trigger)
 
     # 店铺级佣金 / 账号费（优先于全局公式佣金率）
     shop_commission_rate: float | None = None
@@ -725,6 +1054,28 @@ def recompute_shop_profit(
         elif _is_unpaid(st):
             # 与取消单同样置零金额，但保留未付款状态
             profit_rows.append(build_cancelled_profit_row(order, tracking_index))
+        elif not _order_line_is_mapped(order):
+            unmapped += 1
+            profit_rows.append(build_unmapped_profit_row(order, tracking_index))
+        elif not _order_has_outbound_match(order, tracking_index):
+            if not strict_outbound and _order_has_tracking(order):
+                tracking_only += 1
+                profit_rows.append(
+                    calc_profit_row(
+                        order,
+                        alliance,
+                        storage_coeff,
+                        purchase_price,
+                        headway_price,
+                        sku_weight_map,
+                        tracking_index,
+                        platform_commission_rate=shop_commission_rate,
+                        refund_rate_ctx=refund_rate_ctx,
+                    )
+                )
+            else:
+                no_outbound += 1
+                profit_rows.append(build_no_outbound_profit_row(order, tracking_index))
         else:
             profit_rows.append(
                 calc_profit_row(
@@ -749,6 +1100,7 @@ def recompute_shop_profit(
             for r in profit_rows
             if not _is_cancelled(str(r.get("order_status")))
             and not _is_unpaid(str(r.get("order_status")))
+            and _order_line_is_mapped(r)
             and is_langex_pack_counted(
                 r.get("langex_pack_state")
                 or resolve_langex_pack_state(
@@ -772,7 +1124,8 @@ def recompute_shop_profit(
     counted = [
         r
         for r in payload
-        if is_langex_pack_counted(r.get("langex_pack_state"))
+        if str(r.get("calc_version") or "") not in PROFIT_CALC_VERSIONS_EXCLUDED
+        and is_langex_pack_counted(r.get("langex_pack_state"))
         and not _is_cancelled(str(r.get("status") or ""))
         and not _is_unpaid(str(r.get("status") or ""))
     ]
@@ -792,13 +1145,26 @@ def recompute_shop_profit(
         trigger=str(trigger or "realtime"),
     )
     if verbose:
+        extra = (
+            f"，tracking先算 {tracking_only}" if tracking_only else ""
+        )
         print(
-            f"[profit] 写入 {written} 条（取消 {cancelled}），"
+            f"[profit] 写入 {written} 条（取消 {cancelled}，未映射 {unmapped}，"
+            f"出库未匹配 {no_outbound}{extra}），"
             f"净销售合计 {sales_sum:.2f} MXN，毛利合计 {profit_sum:.2f}"
+            + (
+                f" [模式={'门户严格' if strict_outbound else '防超卖/定时'}]"
+                if strict_outbound or tracking_only
+                else ""
+            )
         )
     return {
         "total": len(payload),
         "cancelled": cancelled,
+        "unmapped": unmapped,
+        "no_outbound": no_outbound,
+        "tracking_only": tracking_only,
+        "strict_outbound": strict_outbound,
         "written": written,
         "profit_sum": round(profit_sum, 4),
         "sales_sum": round(sales_sum, 4),

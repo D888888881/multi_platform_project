@@ -1,8 +1,8 @@
 """防超卖定时任务启停（Celery Beat + django-celery-beat）。
 
 网页「开始/停止轮询」会启用/禁用 PeriodicTask；
-真正执行依赖独立进程：
-  celery -A multi_platform_project worker -l info --pool=solo
+真正执行依赖独立进程（Linux 生产见 scripts/start_celery_linux.sh）：
+  celery -A multi_platform_project worker -Q oversell.loop -c 1 -l info
   celery -A multi_platform_project beat -l info
 """
 
@@ -17,6 +17,11 @@ from .runner import JOB_LAST_STATUS, JOB_LOOP_INTERVAL_MIN, JOB_LOOP_MODE
 # django-celery-beat PeriodicTask 固定名称
 PERIODIC_TASK_NAME = "oversell-loop"
 CELERY_TASK_NAME = "oversell.run_once"
+
+_WORKER_HINT = (
+    "请确保已启动 Celery：Linux 用 scripts/start_celery_linux.sh；"
+    "开发 Windows 用 scripts/start_celery.ps1（loop 与 profit/heavy/light 分 Worker）"
+)
 
 
 def _setup_django() -> None:
@@ -99,6 +104,8 @@ def start_loop(interval_minutes: float | None = None) -> dict[str, Any]:
     from django.utils import timezone
     from django_celery_beat.models import PeriodicTask
 
+    from multi_platform_project.celery_queues import QUEUE_LOOP
+
     minutes = max(1.0, float(interval_minutes or cfg.POLL_INTERVAL_MINUTES))
     init_db()
     schedule, every = _get_or_create_interval(minutes)
@@ -117,11 +124,8 @@ def start_loop(interval_minutes: float | None = None) -> dict[str, Any]:
             "started": False,
             "created": False,
             "message": f"Celery Beat 轮询已在运行（每 {every} 分钟）",
-            "hint": (
-                "请确保已启动: "
-                "celery -A multi_platform_project worker -l info --pool=solo  以及  "
-                "celery -A multi_platform_project beat -l info"
-            ),
+            "hint": _WORKER_HINT,
+            "hint_worker": _WORKER_HINT,
             **snap,
         }
 
@@ -129,6 +133,7 @@ def start_loop(interval_minutes: float | None = None) -> dict[str, Any]:
         name=PERIODIC_TASK_NAME,
         defaults={
             "task": CELERY_TASK_NAME,
+            "queue": QUEUE_LOOP,
             "interval": schedule,
             "crontab": None,
             "solar": None,
@@ -154,11 +159,8 @@ def start_loop(interval_minutes: float | None = None) -> dict[str, Any]:
         "started": True,
         "created": created,
         "message": msg,
-        "hint": (
-            "请确保已启动: "
-            "celery -A multi_platform_project worker -l info --pool=solo  以及  "
-            "celery -A multi_platform_project beat -l info"
-        ),
+        "hint": _WORKER_HINT,
+        "hint_worker": _WORKER_HINT,
         "updated_at": timezone.now().isoformat(),
         **snap,
     }

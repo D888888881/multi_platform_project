@@ -1,18 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '../stores/auth'
 import { useNotifications } from '../stores/notifications'
 import { usePlatform, type PlatformId } from '../stores/platform'
-import { useShop } from '../stores/shop'
 import { useMessages } from '../stores/messages'
 import { useTabs } from '../stores/tabs'
 
 const route = useRoute()
 const router = useRouter()
 const { currentUser, logout, isSuperAdmin } = useAuth()
-const { platform, setPlatform, labels, menuItems } = usePlatform()
-const { shops, currentShopId, setShop, loadShops } = useShop()
+const { platform, setPlatform, labels, homePath, findMenuItem } = usePlatform()
 const { hasUnread, badgeText } = useMessages()
 const { hasPendingRegistrations, regBadgeText } = useNotifications()
 const { openTabs, active, activate, closeTab, resetToPlatform, clearTabs } = useTabs()
@@ -22,7 +20,14 @@ const platforms = (Object.keys(labels) as PlatformId[]).map((id) => ({
   label: labels[id],
 }))
 
-const showShopSwitcher = computed(() => platform.value === 'tiktok')
+const showTiktokActions = computed(() => platform.value === 'tiktok')
+
+const effectiveHomePath = computed(() => {
+  if (platform.value === 'tiktok' && !isSuperAdmin.value) {
+    return '/app/tiktok/leaderboard'
+  }
+  return homePath.value
+})
 
 const platformTabs = computed(() =>
   openTabs.value.filter(
@@ -41,30 +46,23 @@ function onClose(e: Event, path: string) {
   e.stopPropagation()
   const next = closeTab(path)
   if (route.path === path) {
-    void router.push(next || menuItems.value[0]?.path || `/app/${platform.value}/home`)
+    void router.push(next || effectiveHomePath.value || `/app/${platform.value}/leaderboard`)
   }
 }
 
 function switchPlatform(id: PlatformId) {
   if (id === platform.value && route.path.startsWith(`/app/${id}/`)) return
   setPlatform(id)
-  const home = `/app/${id}/home`
-  resetToPlatform(id, { key: home, title: '首页', path: home, platform: id })
+  const home =
+    id === 'tiktok' && !isSuperAdmin.value
+      ? '/app/tiktok/leaderboard'
+      : `/app/${id}/home`
+  const homeTitle =
+    id === 'tiktok' && !isSuperAdmin.value
+      ? findMenuItem('leaderboard')?.title || '今日榜单'
+      : findMenuItem('home')?.title || '首页'
+  resetToPlatform(id, { key: home, title: homeTitle, path: home, platform: id })
   void router.push(home)
-}
-
-function onShopChange(e: Event) {
-  const value = (e.target as HTMLSelectElement).value
-  if (!value || value === currentShopId.value) return
-  setShop(value)
-  // 切换店铺：清空页签，回到该平台首页（毛利页会随 store 刷新）
-  const home = `/app/tiktok/home`
-  resetToPlatform('tiktok', { key: home, title: '首页', path: home, platform: 'tiktok' })
-  if (route.path.startsWith('/app/tiktok/profit')) {
-    void router.push('/app/tiktok/profit')
-  } else {
-    void router.push(home)
-  }
 }
 
 function goMessages() {
@@ -93,18 +91,6 @@ async function onLogout() {
   clearTabs()
   void router.push('/login')
 }
-
-onMounted(() => {
-  if (platform.value === 'tiktok') {
-    void loadShops().catch(() => undefined)
-  }
-})
-
-watch(platform, (id) => {
-  if (id === 'tiktok') {
-    void loadShops().catch(() => undefined)
-  }
-})
 </script>
 
 <template>
@@ -141,26 +127,8 @@ watch(platform, (id) => {
         </button>
       </div>
 
-      <label v-if="showShopSwitcher" class="shop-switch" title="切换店铺">
-        <span class="shop-label">店铺</span>
-        <select
-          :value="currentShopId"
-          aria-label="TikTok 店铺"
-          @change="onShopChange"
-        >
-          <option v-if="shops.length === 0" value="default">default</option>
-          <option
-            v-for="s in shops"
-            :key="s.shop_id"
-            :value="s.shop_id"
-          >
-            {{ s.name || s.shop_id }}
-          </option>
-        </select>
-      </label>
-
       <button
-        v-if="showShopSwitcher"
+        v-if="showTiktokActions"
         type="button"
         class="msg-btn"
         title="消息"
@@ -302,29 +270,6 @@ watch(platform, (id) => {
   background: rgba(0, 0, 0, 0.04);
   border-radius: 980px;
   padding: 3px;
-}
-
-.shop-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.shop-label {
-  white-space: nowrap;
-}
-
-.shop-switch select {
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-  border-radius: 980px;
-  padding: 5px 10px;
-  font-size: 12px;
-  color: var(--text);
-  max-width: 160px;
-  cursor: pointer;
 }
 
 .msg-btn {

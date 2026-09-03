@@ -5,12 +5,13 @@ import { useAuth } from '../stores/auth'
 import { useMessages } from '../stores/messages'
 import { useNotifications } from '../stores/notifications'
 import {
-  configMenuOpen,
-  setConfigMenuOpen,
+  isMenuGroupOpen,
+  toggleMenuGroup,
   usePlatform,
   type MenuItem,
 } from '../stores/platform'
 import { useTabs } from '../stores/tabs'
+import MenuGroupIcon from './MenuGroupIcon.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -20,47 +21,67 @@ const { hasUnread, badgeText } = useMessages()
 const { hasPendingShopBinds, shopBadgeText } = useNotifications()
 const { isSuperAdmin, isFinance } = useAuth()
 
-/** 财务：首页 / 榜单 / 店铺 / 防超卖 / 毛利核算 / 配置组 */
+/** 财务可见的叶子菜单 key（分组容器 key 仅用于过滤整组） */
 const FINANCE_MENU_KEYS = new Set([
-  'home',
+  'group-overview',
   'leaderboard',
   'shops',
+  'group-inventory',
   'oversell',
+  'supply',
   'oversell-skus',
+  'sku-360',
+  'messages',
+  'stockout-logs',
+  'adjustment-logs',
+  'group-fulfillment',
+  'outbound',
   'profit',
   'config',
   'profit-config',
+  'operator-performance-config',
   'mapping-rules',
+  'seller-sku-maps',
 ])
 
-function filterMenu(items: MenuItem[]): MenuItem[] {
-  if (isSuperAdmin.value) return items
+function filterLeaf(item: MenuItem): MenuItem | null {
+  if (item.key === 'home' && !isSuperAdmin.value) return null
+  if (isSuperAdmin.value) return item
   if (isFinance.value && platform.value === 'tiktok') {
-    return items
-      .filter((i) => FINANCE_MENU_KEYS.has(i.key))
-      .map((i) => {
-        if (!i.children) return i
-        return {
-          ...i,
-          children: i.children.filter((c) => FINANCE_MENU_KEYS.has(c.key)),
-        }
-      })
+    return FINANCE_MENU_KEYS.has(item.key) ? item : null
   }
-  // 运营：可见映射和规则，不可见毛利配置
-  return items
-    .map((i) => {
-      if (!i.children) {
-        if (i.key === 'profit-config') return null
-        return i
+  if (item.key === 'profit-config') return null
+  return item
+}
+
+function filterMenu(items: MenuItem[]): MenuItem[] {
+  const out: MenuItem[] = []
+  for (const item of items) {
+    if (item.children?.length) {
+      const children = item.children
+        .map(filterLeaf)
+        .filter((x): x is MenuItem => !!x)
+      if (!children.length) continue
+      if (isFinance.value && platform.value === 'tiktok' && !FINANCE_MENU_KEYS.has(item.key)) {
+        continue
       }
-      const children = i.children.filter((c) => c.key !== 'profit-config')
-      if (!children.length) return null
-      return { ...i, children }
-    })
-    .filter((x): x is MenuItem => !!x)
+      out.push({ ...item, children })
+      continue
+    }
+    const leaf = filterLeaf(item)
+    if (leaf) out.push(leaf)
+  }
+  return out
 }
 
 const visibleMenu = computed(() => filterMenu(menuItems.value))
+
+const effectiveHomePath = computed(() => {
+  if (platform.value === 'tiktok' && !isSuperAdmin.value) {
+    return '/app/tiktok/leaderboard'
+  }
+  return homePath.value
+})
 
 function isActive(item: MenuItem): boolean {
   if (!item.path) return false
@@ -71,8 +92,19 @@ function isGroupActive(item: MenuItem): boolean {
   return !!item.children?.some((c) => isActive(c))
 }
 
-function toggleConfig() {
-  setConfigMenuOpen(!configMenuOpen.value)
+function groupExpanded(item: MenuItem): boolean {
+  return isMenuGroupOpen(item.key) || isGroupActive(item)
+}
+
+function onToggleGroup(item: MenuItem) {
+  toggleMenuGroup(item.key)
+}
+
+function menuBadge(item: MenuItem): string | null {
+  if (platform.value !== 'tiktok') return null
+  if (item.key === 'messages' && hasUnread.value) return badgeText.value
+  if (item.key === 'shops' && hasPendingShopBinds.value) return shopBadgeText.value
+  return null
 }
 
 function goSelect() {
@@ -81,7 +113,7 @@ function goSelect() {
 }
 
 function goHome() {
-  void router.push(homePath.value)
+  void router.push(effectiveHomePath.value)
 }
 </script>
 
@@ -101,14 +133,17 @@ function goHome() {
           <button
             type="button"
             class="menu-item menu-group"
-            :class="{ active: isGroupActive(item), open: configMenuOpen }"
-            @click="toggleConfig"
+            :class="{ active: isGroupActive(item), open: groupExpanded(item) }"
+            @click="onToggleGroup(item)"
           >
-            <span class="menu-dot" />
+            <span v-if="item.icon" class="menu-icon">
+              <MenuGroupIcon :name="item.icon" />
+            </span>
+            <span v-else class="menu-dot" />
             <span class="menu-title">{{ item.title }}</span>
-            <span class="chev" :class="{ open: configMenuOpen }">▾</span>
+            <span class="chev" :class="{ open: groupExpanded(item) }">▾</span>
           </button>
-          <div v-show="configMenuOpen" class="submenu">
+          <div v-show="groupExpanded(item)" class="submenu">
             <RouterLink
               v-for="child in item.children"
               :key="child.key"
@@ -118,6 +153,7 @@ function goHome() {
             >
               <span class="menu-dot" />
               <span class="menu-title">{{ child.title }}</span>
+              <span v-if="menuBadge(child)" class="menu-badge">{{ menuBadge(child) }}</span>
               <span v-if="!child.ready" class="soon">未开通</span>
             </RouterLink>
           </div>
@@ -130,14 +166,7 @@ function goHome() {
         >
           <span class="menu-dot" />
           <span class="menu-title">{{ item.title }}</span>
-          <span
-            v-if="platform === 'tiktok' && item.key === 'messages' && hasUnread"
-            class="menu-badge"
-          >{{ badgeText }}</span>
-          <span
-            v-if="platform === 'tiktok' && item.key === 'shops' && hasPendingShopBinds"
-            class="menu-badge"
-          >{{ shopBadgeText }}</span>
+          <span v-if="menuBadge(item)" class="menu-badge">{{ menuBadge(item) }}</span>
           <span v-if="!item.ready" class="soon">未开通</span>
         </RouterLink>
       </template>
@@ -243,16 +272,33 @@ function goHome() {
   font-weight: 550;
 }
 
+.menu-group {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.menu-group.active {
+  color: var(--menu-active-text);
+}
+
+.menu-group.open {
+  color: var(--text);
+}
+
 .menu-item.sub {
   padding-left: 28px;
   font-size: 13px;
+  font-weight: 450;
+  color: var(--text);
 }
 
 .submenu {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .chev {
@@ -276,6 +322,29 @@ function goHome() {
 }
 
 .menu-item.active .menu-dot {
+  opacity: 1;
+}
+
+.menu-group .menu-dot {
+  width: 4px;
+  height: 4px;
+  opacity: 0.5;
+}
+
+.menu-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  opacity: 0.85;
+}
+
+.menu-group.active .menu-icon,
+.menu-group.open .menu-icon {
+  color: var(--menu-active-text);
   opacity: 1;
 }
 
@@ -321,6 +390,10 @@ function goHome() {
   .home-link,
   .chev {
     display: none;
+  }
+
+  .menu-group .menu-icon {
+    opacity: 1;
   }
 
   .menu-item {

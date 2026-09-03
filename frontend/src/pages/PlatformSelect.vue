@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
+import { useAuth } from '../stores/auth'
 import { usePlatform, type PlatformId } from '../stores/platform'
 import { useTabs } from '../stores/tabs'
 
 const router = useRouter()
+const { isSuperAdmin } = useAuth()
 const { setPlatform } = usePlatform()
 const { resetToPlatform } = useTabs()
 
@@ -33,10 +35,18 @@ const platforms: {
   },
 ]
 
+function platformEntryPath(id: PlatformId) {
+  if (id === 'tiktok' && !isSuperAdmin.value) {
+    return '/app/tiktok/leaderboard'
+  }
+  return `/app/${id}/home`
+}
+
 function enter(id: PlatformId) {
   setPlatform(id)
-  const home = `/app/${id}/home`
-  resetToPlatform(id, { key: home, title: '首页', path: home, platform: id })
+  const home = platformEntryPath(id)
+  const title = id === 'tiktok' && !isSuperAdmin.value ? '今日榜单' : '首页'
+  resetToPlatform(id, { key: home, title, path: home, platform: id })
   void router.push(home)
 }
 </script>

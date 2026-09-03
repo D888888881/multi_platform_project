@@ -1,4 +1,4 @@
-"""领星 OMS 开放平台 API（api.xlwms.com）：签名、库存、小包出库。"""
+"""领星 OMS 开放平台 API（api.xlwms.com）：三账号库存、小包出库 Tracking 匹配。"""
 
 from __future__ import annotations
 
@@ -8,17 +8,18 @@ import json
 import os
 import re
 import time
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import requests
 
-from fetch_config import DEFAULT_PAGE_WORKERS
-
 BASE_URL = "https://api.xlwms.com/openapi"
 DEFAULT_PAGE_SIZE = 20
-HTTP_TIMEOUT = (15, 60)
+STOCK_PAGE_SIZE = 100
+DETAIL_BATCH_SIZE = 50
+HTTP_TIMEOUT = (15, 90)
 
 _DEFAULT_SECRET_FILE = Path(__file__).resolve().parent / "file" / "领星密钥.txt"
 _FILE_DIR = Path(__file__).resolve().parent / "file"
@@ -26,6 +27,13 @@ _FILE_DIR = Path(__file__).resolve().parent / "file"
 
 class LingxingOpenAPIError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class LingxingAccount:
+    label: str
+    app_key: str
+    app_secret: str
 
 
 def _sort_data_json(data: dict[str, Any]) -> str:
@@ -49,36 +57,60 @@ def build_authcode(app_key: str, app_secret: str, data: dict[str, Any], req_time
     return hmac.new(app_secret.encode(), plain.encode(), hashlib.sha256).hexdigest()
 
 
-def load_lingxing_credentials(
-    account_label: str = "美妆2号仓",
-    secret_file: str | Path | None = None,
-) -> tuple[str, str]:
-    """从环境变量或领星密钥文件读取 appKey / appSecret。"""
+def load_lingxing_accounts(secret_file: str | Path | None = None) -> list[LingxingAccount]:
+    """读取全部领星 OMS 账号（环境变量单账号 或 领星密钥.txt 多账号块）。"""
     env_key = os.environ.get("LINGXING_APP_KEY", "").strip()
     env_secret = os.environ.get("LINGXING_APP_SECRET", "").strip()
+    env_label = os.environ.get("LINGXING_ACCOUNT_LABEL", "领星").strip() or "领星"
     if env_key and env_secret:
-        return env_key, env_secret
+        return [LingxingAccount(env_label, env_key, env_secret)]
 
     path = Path(secret_file) if secret_file else _DEFAULT_SECRET_FILE
     if not path.exists():
         raise LingxingOpenAPIError(
-            f"找不到领星密钥：请设置 LINGXING_APP_KEY/SECRET 或创建 {path}"
+            f"找不到领星密钥文件: {path}（或设置 LINGXING_APP_KEY / LINGXING_APP_SECRET）"
         )
 
     text = path.read_text(encoding="utf-8")
-    block_re = re.compile(
-        rf"{re.escape(account_label)}\s*[：:]?\s*(.*?)(?=\n\s*\S+?\s*[：:]|\Z)",
-        re.DOTALL | re.IGNORECASE,
-    )
-    block = block_re.search(text)
-    scope = block.group(1) if block else text
-    key_match = re.search(r"appKey\s*[：:]\s*(\S+)", scope, re.IGNORECASE)
-    secret_match = re.search(r"appSecret\s*[：:]\s*(\S+)", scope, re.IGNORECASE)
-    if not key_match or not secret_match:
-        raise LingxingOpenAPIError(
-            f"密钥文件需含 appKey / appSecret（可选账号块「{account_label}」）: {path}"
-        )
-    return key_match.group(1).strip(), secret_match.group(1).strip()
+    accounts: list[LingxingAccount] = []
+    blocks = re.split(r"\n\s*\n", text.strip())
+    for block in blocks:
+        block = block.strip()
+        if not block:
+            continue
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        label = "领星"
+        key_match = secret_match = None
+        for ln in lines:
+            if re.match(r"appKey\s*[：:]", ln, re.I):
+                key_match = re.search(r"appKey\s*[：:]\s*(\S+)", ln, re.I)
+            elif re.match(r"appSecret\s*[：:]", ln, re.I):
+                secret_match = re.search(r"appSecret\s*[：:]\s*(\S+)", ln, re.I)
+            elif not re.match(r"app", ln, re.I):
+                label = ln
+        if key_match and secret_match:
+            accounts.append(
+                LingxingAccount(
+                    label=label,
+                    app_key=key_match.group(1).strip(),
+                    app_secret=secret_match.group(1).strip(),
+                )
+            )
+
+    if not accounts:
+        key_match = re.search(r"appKey\s*[：:]\s*(\S+)", text, re.I)
+        secret_match = re.search(r"appSecret\s*[：:]\s*(\S+)", text, re.I)
+        if key_match and secret_match:
+            accounts.append(
+                LingxingAccount(
+                    "领星",
+                    key_match.group(1).strip(),
+                    secret_match.group(1).strip(),
+                )
+            )
+    if not accounts:
+        raise LingxingOpenAPIError(f"密钥文件格式错误: {path}")
+    return accounts
 
 
 def oms_post(
@@ -95,7 +127,7 @@ def oms_post(
     resp = requests.post(url, json=body, timeout=HTTP_TIMEOUT)
     if resp.status_code >= 400:
         raise LingxingOpenAPIError(
-            f"领星 OMS HTTP {resp.status_code} {path}: {resp.text[:200]}"
+            f"领星 OMS HTTP {resp.status_code} {path}: {resp.text[:240]}"
         )
     result = resp.json()
     if result.get("code") not in (200, "200"):
@@ -105,18 +137,355 @@ def oms_post(
     return result
 
 
+def _chunked(items: list[str], size: int) -> Iterator[list[str]]:
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
+
+
+# ── 库存 ─────────────────────────────────────────────────────────────
+
+
+def fetch_stock_page(
+    page: int,
+    *,
+    page_size: int = STOCK_PAGE_SIZE,
+    stock_type: int = 0,
+    app_key: str,
+    app_secret: str,
+) -> tuple[list[dict[str, Any]], int]:
+    result = oms_post(
+        "/v1/integratedInventory/pageOpen",
+        {"page": page, "pageSize": page_size, "stockType": stock_type},
+        app_key=app_key,
+        app_secret=app_secret,
+    )
+    data = result.get("data") or {}
+    records = list(data.get("records") or [])
+    total = int(data.get("total") or 0)
+    return records, total
+
+
+def fetch_all_stock_records(
+    account: LingxingAccount,
+    *,
+    page_size: int = STOCK_PAGE_SIZE,
+    verbose: bool = True,
+) -> list[dict[str, Any]]:
+    records, total = fetch_stock_page(
+        1,
+        page_size=page_size,
+        app_key=account.app_key,
+        app_secret=account.app_secret,
+    )
+    all_records = list(records)
+    total_pages = max(1, (total + page_size - 1) // page_size if total else 1)
+    if verbose:
+        print(
+            f"[领星-{account.label}] 库存第1页 {len(records)} 条，"
+            f"共 {total} / {total_pages} 页"
+        )
+    for page in range(2, total_pages + 1):
+        page_records, _ = fetch_stock_page(
+            page,
+            page_size=page_size,
+            app_key=account.app_key,
+            app_secret=account.app_secret,
+        )
+        all_records.extend(page_records)
+        if verbose:
+            print(f"[领星-{account.label}] 库存第 {page} 页 +{len(page_records)} 累计 {len(all_records)}")
+    return all_records
+
+
+def _default_stock_age_statistic_date() -> str:
+    """领星库龄按库存统计日落库，默认查昨日（北京时间 16:00 后更新）。"""
+    return (date.today() - timedelta(days=1)).isoformat()
+
+
+def fetch_stock_age_page(
+    page: int,
+    *,
+    page_size: int = STOCK_PAGE_SIZE,
+    stock_item_type: int = 0,
+    stock_type: int = 0,
+    statistic_date: str | None = None,
+    app_key: str,
+    app_secret: str,
+) -> tuple[list[dict[str, Any]], int]:
+    """分页查询产品/箱/退货库龄。stockItemType: 0 产品库存 1 箱 2 退货。"""
+    stat = statistic_date or _default_stock_age_statistic_date()
+    result = oms_post(
+        "/v1/integratedInventory/pageStockAge",
+        {
+            "page": page,
+            "pageSize": page_size,
+            "stockItemType": int(stock_item_type),
+            "stockType": int(stock_type),
+            "timeType": "statisticDate",
+            "startTime": stat,
+            "endTime": stat,
+        },
+        app_key=app_key,
+        app_secret=app_secret,
+    )
+    data = result.get("data") or {}
+    records = list(data.get("records") or [])
+    total = int(data.get("total") or 0)
+    return records, total
+
+
+def fetch_all_stock_age_records(
+    account: LingxingAccount,
+    *,
+    page_size: int = STOCK_PAGE_SIZE,
+    stock_item_type: int = 0,
+    statistic_date: str | None = None,
+    verbose: bool = True,
+) -> list[dict[str, Any]]:
+    """拉取某账号库龄；统计日无数据时回退最近 7 天。"""
+    from datetime import timedelta as _td
+
+    dates_to_try: list[str] = []
+    if statistic_date:
+        dates_to_try.append(statistic_date)
+    else:
+        for days_back in range(1, 8):
+            dates_to_try.append((date.today() - _td(days=days_back)).isoformat())
+
+    for stat in dates_to_try:
+        records, total = fetch_stock_age_page(
+            1,
+            page_size=page_size,
+            stock_item_type=stock_item_type,
+            statistic_date=stat,
+            app_key=account.app_key,
+            app_secret=account.app_secret,
+        )
+        all_records = list(records)
+        total_pages = max(1, (total + page_size - 1) // page_size if total else 1)
+        for page in range(2, total_pages + 1):
+            page_records, _ = fetch_stock_age_page(
+                page,
+                page_size=page_size,
+                stock_item_type=stock_item_type,
+                statistic_date=stat,
+                app_key=account.app_key,
+                app_secret=account.app_secret,
+            )
+            all_records.extend(page_records)
+        if all_records:
+            if verbose:
+                print(
+                    f"[领星-{account.label}] 库龄 statisticDate={stat} "
+                    f"{len(all_records)} 条"
+                )
+            return all_records
+    if verbose:
+        print(f"[领星-{account.label}] 库龄近 7 日无数据")
+    return []
+
+
+def parse_stock_age_record(record: dict[str, Any]) -> dict[str, Any] | None:
+    """领星 pageStockAge 行 → 单批次库龄。"""
+    try:
+        from oversell.stock_age import age_fields_from_batch_lines, parse_lingxing_stock_age_batch
+
+        parsed = parse_lingxing_stock_age_batch(record)
+        if not parsed:
+            return None
+        _sku, days, qty = parsed
+        return age_fields_from_batch_lines([{"days": days, "qty": qty}], source="lingxing")
+    except Exception:
+        return None
+
+
+def fetch_lingxing_stock_age_by_slot(
+    accounts: list[LingxingAccount] | None = None,
+    *,
+    statistic_date: str | None = None,
+    verbose: bool = True,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """
+    按领星账号拉库龄，返回 {slot_key: {local_sku: age_fields}}。
+    与 fetch_lingxing_stock_by_slot 账号维度一致。
+    """
+    from oversell.warehouse_slots import lingxing_label_to_slot_key
+
+    from collections import defaultdict
+
+    accounts = accounts or load_lingxing_accounts()
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for account in accounts:
+        slot_key = lingxing_label_to_slot_key(account.label)
+        if not slot_key:
+            continue
+        slot_batches: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        records = fetch_all_stock_age_records(
+            account,
+            statistic_date=statistic_date,
+            verbose=verbose,
+        )
+        for record in records:
+            parsed = parse_stock_age_record(record)
+            if not parsed:
+                continue
+            sku = str(record.get("sku") or "").strip()
+            for line in parsed.get("age_batch_lines") or []:
+                slot_batches[sku].append(line)
+        slot_map: dict[str, dict[str, Any]] = {}
+        try:
+            from oversell.stock_age import age_fields_from_batch_lines
+
+            for sku, lines in slot_batches.items():
+                merged = age_fields_from_batch_lines(lines, source="lingxing")
+                if merged:
+                    slot_map[sku] = merged
+        except Exception:
+            slot_map = {}
+        out[slot_key] = slot_map
+    return out
+
+
+def parse_stock_record(record: dict[str, Any], *, warehouse: str) -> dict[str, Any] | None:
+    sku = str(record.get("sku") or "").strip()
+    if not sku:
+        return None
+    detail = record.get("productStockDtl") or {}
+    try:
+        avail = int(detail.get("availableAmount") or 0)
+    except (TypeError, ValueError):
+        avail = 0
+    try:
+        lock_qty = int(detail.get("lockAmount") or 0)
+    except (TypeError, ValueError):
+        lock_qty = 0
+    try:
+        transport = int(detail.get("transportAmount") or 0)
+    except (TypeError, ValueError):
+        transport = 0
+    wh = str(record.get("whCode") or warehouse or "").strip()
+    out = {
+        "local_sku": sku,
+        "avail": avail,
+        "lock": lock_qty,
+        "broken": 0,
+        "transport": transport,
+        "warehouse": wh or warehouse,
+        "source": "lingxing",
+        "item_name": str(record.get("productName") or "").strip(),
+    }
+    try:
+        from oversell.stock_age import extract_stock_age
+
+        age = extract_stock_age(record, avail=avail, detail=detail if isinstance(detail, dict) else None)
+        if age:
+            out.update(age)
+    except Exception:
+        pass
+    return out
+
+
+def _merge_stock_entries(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """同 SKU 多账号/多行：avail / lock 累加，warehouse 记录来源。"""
+    whs = list(existing.get("warehouses") or [])
+    wh = str(incoming.get("warehouse") or "").strip()
+    if wh and wh not in whs:
+        whs.append(wh)
+    return {
+        **existing,
+        "local_sku": existing.get("local_sku") or incoming.get("local_sku"),
+        "avail": int(existing.get("avail") or 0) + int(incoming.get("avail") or 0),
+        "lock": int(existing.get("lock") or 0) + int(incoming.get("lock") or 0),
+        "broken": int(existing.get("broken") or 0) + int(incoming.get("broken") or 0),
+        "transport": int(existing.get("transport") or 0) + int(incoming.get("transport") or 0),
+        "warehouse": "+".join(whs) if whs else incoming.get("warehouse"),
+        "warehouses": whs,
+        "source": "lingxing",
+    }
+
+
+def fetch_lingxing_stock_map(
+    accounts: list[LingxingAccount] | None = None,
+    *,
+    verbose: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """
+    拉取三账号库存合并为 {local_sku: {...}}。
+    同一 SKU 出现在多个领星账号时 avail/lock 累加。
+    """
+    accounts = accounts or load_lingxing_accounts()
+    stock_map: dict[str, dict[str, Any]] = {}
+    merged_count = 0
+    for account in accounts:
+        records = fetch_all_stock_records(account, verbose=verbose)
+        for record in records:
+            parsed = parse_stock_record(record, warehouse=account.label)
+            if not parsed:
+                continue
+            sku = parsed["local_sku"]
+            if sku in stock_map:
+                stock_map[sku] = _merge_stock_entries(stock_map[sku], parsed)
+                merged_count += 1
+            else:
+                parsed["warehouses"] = [account.label]
+                stock_map[sku] = parsed
+    if verbose:
+        print(
+            f"[领星] 库存 SKU 数: {len(stock_map)}（{len(accounts)} 个账号"
+            f"{f'，合并 {merged_count} 次' if merged_count else ''}）"
+        )
+    return stock_map
+
+
+def fetch_lingxing_stock_by_slot(
+    accounts: list[LingxingAccount] | None = None,
+    *,
+    verbose: bool = True,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """
+    按领星账号（货盘）拉库存，不跨账号合并。
+    返回 {slot_key: {local_sku: parsed_info}}，slot_key 见 oversell.warehouse_slots。
+    """
+    from oversell.warehouse_slots import lingxing_label_to_slot_key
+
+    accounts = accounts or load_lingxing_accounts()
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for account in accounts:
+        slot_key = lingxing_label_to_slot_key(account.label)
+        if not slot_key:
+            if verbose:
+                print(f"[领星] 跳过未映射货盘账号: {account.label}")
+            continue
+        records = fetch_all_stock_records(account, verbose=verbose)
+        slot_map: dict[str, dict[str, Any]] = {}
+        for record in records:
+            parsed = parse_stock_record(record, warehouse=account.label)
+            if not parsed:
+                continue
+            sku = parsed["local_sku"]
+            if sku in slot_map:
+                slot_map[sku] = _merge_stock_entries(slot_map[sku], parsed)
+            else:
+                parsed["warehouses"] = [account.label]
+                slot_map[sku] = parsed
+        out[slot_key] = slot_map
+        if verbose:
+            print(f"[领星-{account.label}] 货盘 {slot_key}: {len(slot_map)} SKU")
+    return out
+
+
+# ── 出库 pageList + batch detail ─────────────────────────────────────
+
+
 def fetch_outbound_page_list(
     start_time: str,
     end_time: str,
     *,
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
-    app_key: str | None = None,
-    app_secret: str | None = None,
-    account_label: str = "美妆2号仓",
+    app_key: str,
+    app_secret: str,
 ) -> dict[str, Any]:
-    if not app_key or not app_secret:
-        app_key, app_secret = load_lingxing_credentials(account_label)
     return oms_post(
         "/v1/outboundOrder/pageList",
         {
@@ -134,97 +503,251 @@ def fetch_outbound_page_list(
 def fetch_all_outbound_page_list(
     start_time: str,
     end_time: str,
+    account: LingxingAccount,
     *,
     page_size: int = DEFAULT_PAGE_SIZE,
-    app_key: str | None = None,
-    app_secret: str | None = None,
-    account_label: str = "美妆2号仓",
     verbose: bool = True,
 ) -> list[dict[str, Any]]:
-    if not app_key or not app_secret:
-        app_key, app_secret = load_lingxing_credentials(account_label)
-
     first = fetch_outbound_page_list(
         start_time,
         end_time,
         page=1,
         page_size=page_size,
-        app_key=app_key,
-        app_secret=app_secret,
+        app_key=account.app_key,
+        app_secret=account.app_secret,
     )
     data = first.get("data") or {}
     records: list[dict[str, Any]] = list(data.get("records") or [])
     total = int(data.get("total") or 0)
     total_pages = max(1, (total + page_size - 1) // page_size if total else 1)
-
     if verbose:
         print(
-            f"[领星-{account_label}] pageList {start_time}~{end_time} "
-            f"第1页 {len(records)} 条，共 {total} 条 / {total_pages} 页"
+            f"[领星-{account.label}] 出库 pageList {start_time[:10]}~{end_time[:10]} "
+            f"第1页 {len(records)} 条，共 {total} / {total_pages} 页"
         )
-
     for page in range(2, total_pages + 1):
         result = fetch_outbound_page_list(
             start_time,
             end_time,
             page=page,
             page_size=page_size,
-            app_key=app_key,
-            app_secret=app_secret,
+            app_key=account.app_key,
+            app_secret=account.app_secret,
         )
         page_records = (result.get("data") or {}).get("records") or []
         records.extend(page_records)
         if verbose:
-            print(f"[领星-{account_label}] 第 {page}/{total_pages} 页 +{len(page_records)} 累计 {len(records)}")
-
+            print(
+                f"[领星-{account.label}] 出库第 {page}/{total_pages} 页 "
+                f"+{len(page_records)} 累计 {len(records)}"
+            )
     return records
+
+
+def fetch_outbound_details_batch(
+    outbound_order_nos: list[str],
+    account: LingxingAccount,
+) -> list[dict[str, Any]]:
+    if not outbound_order_nos:
+        return []
+    result = oms_post(
+        "/v1/outboundOrder/detail",
+        {"outboundOrderNoList": outbound_order_nos},
+        app_key=account.app_key,
+        app_secret=account.app_secret,
+    )
+    return list(result.get("data") or [])
+
+
+def _tracking_candidates(record: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    for raw in (
+        record.get("logisticsTrackNo"),
+        record.get("trackNo"),
+        *(record.get("logisticsTrackNos") or []),
+    ):
+        tid = str(raw or "").strip()
+        if tid and tid not in out:
+            out.append(tid)
+    for pkg in record.get("expressList") or []:
+        tid = str((pkg or {}).get("trackNo") or "").strip()
+        if tid and tid not in out:
+            out.append(tid)
+    return out
+
+
+def parse_lingxing_outbound_detail(
+    record: dict[str, Any],
+    *,
+    warehouse: str,
+) -> list[dict[str, Any]]:
+    """详情单条 → 可能多个 tracking 键指向同一 local_sku。"""
+    product_list = record.get("productList") or []
+    if not product_list:
+        return []
+    local_sku = str((product_list[0] or {}).get("sku") or "").strip()
+    if not local_sku:
+        return []
+    trackings = _tracking_candidates(record)
+    if not trackings:
+        return []
+    wh = str(record.get("whCode") or warehouse or "").strip() or warehouse
+    outbound_no = record.get("outboundOrderNo") or record.get("orderNo")
+    try:
+        from lingxing_pack_state import parse_lingxing_pack_state
+
+        pack_state = parse_lingxing_pack_state(record)
+    except ImportError:
+        pack_state = str(record.get("statusName") or record.get("status") or "").strip()
+    base = {
+        "local_sku": local_sku,
+        "warehouse": wh,
+        "source": "lingxing",
+        "outbound_order_no": outbound_no,
+        "platform_order_no": record.get("platformOrderNo"),
+        "status": record.get("status"),
+        "pack_state": pack_state,
+        "state": pack_state,
+    }
+    return [{**base, "tracking_id": tid} for tid in trackings]
+
+
+def fetch_lingxing_outbound_index(
+    start_time: str,
+    end_time: str,
+    *,
+    accounts: list[LingxingAccount] | None = None,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    detail_batch_size: int = DETAIL_BATCH_SIZE,
+    persist_tracking_maps: bool = True,
+    verbose: bool = True,
+) -> list[dict[str, Any]]:
+    """
+    三账号：pageList 翻页 + detail 批量补 SKU，返回 tracking 索引条目。
+    """
+    accounts = accounts or load_lingxing_accounts()
+    entries: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    for account in accounts:
+        page_rows = fetch_all_outbound_page_list(
+            start_time,
+            end_time,
+            account,
+            page_size=page_size,
+            verbose=verbose,
+        )
+        page_by_no = {
+            str(r.get("outboundOrderNo") or "").strip(): r
+            for r in page_rows
+            if str(r.get("outboundOrderNo") or "").strip()
+        }
+        order_nos = list(page_by_no.keys())
+        if verbose and order_nos:
+            batches = (len(order_nos) + detail_batch_size - 1) // detail_batch_size
+            print(
+                f"[领星-{account.label}] batch detail: {len(order_nos)} 单 / "
+                f"{batches} 批（每批≤{detail_batch_size}）"
+            )
+        details: list[dict[str, Any]] = []
+        for chunk in _chunked(order_nos, detail_batch_size):
+            details.extend(fetch_outbound_details_batch(chunk, account))
+
+        for record in details:
+            no = str(record.get("outboundOrderNo") or record.get("orderNo") or "").strip()
+            prev = page_by_no.get(no) or {}
+            for key in ("status", "statusName", "substate", "substateName"):
+                if record.get(key) in (None, "") and prev.get(key) not in (None, ""):
+                    record[key] = prev[key]
+            for entry in parse_lingxing_outbound_detail(record, warehouse=account.label):
+                key = str(entry.get("tracking_id") or "").strip().upper()
+                if not key or key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                entries.append(entry)
+
+    if verbose:
+        print(f"[领星] 出库索引有效条目 {len(entries)}（{len(accounts)} 账号）")
+
+    if persist_tracking_maps and entries:
+        try:
+            from oversell.db import bulk_upsert_tracking_maps, init_db
+
+            init_db()
+            bulk_upsert_tracking_maps(
+                [
+                    {
+                        "tracking_id": e["tracking_id"],
+                        "local_sku": e["local_sku"],
+                        "source": "lingxing",
+                        "pack_state": str(
+                            e.get("pack_state") or e.get("state") or ""
+                        ).strip(),
+                    }
+                    for e in entries
+                ]
+            )
+            if verbose:
+                print(f"[领星] 已写入 MapTracking {len(entries)} 条")
+        except Exception as exc:
+            if verbose:
+                print(f"[领星] MapTracking 写入跳过: {exc}")
+
+    return entries
 
 
 def save_outbound_page_list_today(
     *,
     day: date | None = None,
-    account_label: str = "美妆2号仓",
+    account_label: str | None = None,
     output_path: str | Path | None = None,
-    app_key: str | None = None,
-    app_secret: str | None = None,
     page_size: int = DEFAULT_PAGE_SIZE,
     verbose: bool = True,
 ) -> Path:
-    """拉取指定日（默认今天）的 pageList 并保存 JSON。"""
+    """调试：保存某日 pageList（不含 detail SKU）。"""
     day = day or date.today()
     start_time = f"{day.isoformat()} 00:00:00"
     end_time = f"{day.isoformat()} 23:59:59"
-    if not app_key or not app_secret:
-        app_key, app_secret = load_lingxing_credentials(account_label)
-
-    records = fetch_all_outbound_page_list(
-        start_time,
-        end_time,
-        page_size=page_size,
-        app_key=app_key,
-        app_secret=app_secret,
-        account_label=account_label,
-        verbose=verbose,
-    )
-
+    accounts = load_lingxing_accounts()
+    if account_label:
+        accounts = [a for a in accounts if a.label == account_label] or accounts[:1]
+    all_records: list[dict[str, Any]] = []
+    for account in accounts:
+        rows = fetch_all_outbound_page_list(
+            start_time,
+            end_time,
+            account,
+            page_size=page_size,
+            verbose=verbose,
+        )
+        for row in rows:
+            all_records.append({**row, "_account": account.label})
     out = Path(output_path) if output_path else _FILE_DIR / f"领星_pageList_{day.isoformat()}.json"
     payload = {
-        "account": account_label,
         "date": day.isoformat(),
         "startTime": start_time,
         "endTime": end_time,
         "fetched_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "source": "lingxing_oms_open_api",
-        "endpoint": "/v1/outboundOrder/pageList",
-        "total": len(records),
-        "records": records,
+        "total": len(all_records),
+        "records": all_records,
     }
-    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     if verbose:
-        print(f"[领星-{account_label}] 已保存 {len(records)} 条 -> {out}")
+        print(f"[领星] pageList 已保存 {len(all_records)} 条 -> {out}")
     return out
 
 
 if __name__ == "__main__":
-    save_outbound_page_list_today()
+    import sys
+
+    if len(sys.argv) > 1 and sys.argv[1] == "stock":
+        mp = fetch_lingxing_stock_map(verbose=True)
+        sample = list(mp.items())[:5]
+        print("库存样例:", sample)
+    elif len(sys.argv) > 1 and sys.argv[1] == "outbound":
+        start = f"{date.today().isoformat()} 00:00:00"
+        end = f"{date.today().isoformat()} 23:59:59"
+        rows = fetch_lingxing_outbound_index(start, end, verbose=True)
+        print("出库样例:", rows[:3])
+    else:
+        save_outbound_page_list_today()

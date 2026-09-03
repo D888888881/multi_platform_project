@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
-import { BarChart, LineChart } from 'echarts/charts'
+import { BarChart, LineChart, PieChart } from 'echarts/charts'
 import {
   GridComponent,
   TooltipComponent,
@@ -15,6 +15,7 @@ import type { EChartsCoreOption } from 'echarts/core'
 echarts.use([
   BarChart,
   LineChart,
+  PieChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,
@@ -34,11 +35,28 @@ const props = withDefaults(
 const el = ref<HTMLElement | null>(null)
 let chart: echarts.ECharts | null = null
 
-function render() {
+function render(full = true) {
   if (!el.value) return
   chart ??= echarts.init(el.value)
-  chart.setOption(props.option, { notMerge: true })
+  chart.setOption(props.option, { notMerge: full })
 }
+
+/** 增量更新（保留 dataZoom 等交互状态，默认无动画） */
+function patchOption(partial: EChartsCoreOption) {
+  if (!el.value) return
+  chart ??= echarts.init(el.value)
+  chart.setOption(partial, { notMerge: false, lazyUpdate: true, silent: true })
+}
+
+function onChartEvent(event: string, handler: (...args: unknown[]) => void) {
+  chart?.on(event, handler as never)
+}
+
+function offChartEvent(event: string, handler: (...args: unknown[]) => void) {
+  chart?.off(event, handler as never)
+}
+
+defineExpose({ patchOption, onChartEvent, offChartEvent })
 
 function onResize() {
   chart?.resize()
@@ -48,9 +66,9 @@ function onResize() {
 function revive() {
   if (!el.value) return
   if (!chart) {
-    render()
+    render(true)
   } else {
-    chart.setOption(props.option, { notMerge: true })
+    chart.setOption(props.option, { notMerge: true, lazyUpdate: false })
     chart.resize()
   }
   requestAnimationFrame(() => {
@@ -59,7 +77,7 @@ function revive() {
 }
 
 onMounted(() => {
-  render()
+  render(true)
   window.addEventListener('resize', onResize)
 })
 
@@ -76,7 +94,7 @@ onUnmounted(() => {
 watch(
   () => [props.option, props.height] as const,
   () => {
-    render()
+    render(true)
     requestAnimationFrame(() => chart?.resize())
   },
   { deep: true },

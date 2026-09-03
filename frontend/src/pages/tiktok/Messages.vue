@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Pagination from '../../components/Pagination.vue'
 import { api, ApiRequestError, type PortalMessageItem } from '../../api/client'
 import { useAuth } from '../../stores/auth'
@@ -27,6 +28,10 @@ const MSG_WARN_HOURS = 24
 const { isSuperAdmin } = useAuth()
 const { loadShops } = useShop()
 const { refreshUnread } = useMessages()
+const route = useRoute()
+const router = useRouter()
+
+const focusMessageId = ref('')
 
 const items = ref<PortalMessageItem[]>([])
 const page = ref(1)
@@ -102,7 +107,8 @@ async function loadList(silent = false) {
   error.value = null
   try {
     const data = await api.messages({
-      status: statusFilter.value || undefined,
+      id: focusMessageId.value || undefined,
+      status: focusMessageId.value ? '' : statusFilter.value || undefined,
       msg_type: typeFilter.value || undefined,
       category: categoryFilter.value || undefined,
       local_sku: localSku.value || undefined,
@@ -660,7 +666,19 @@ watch([page, pageSize], () => {
   void loadList()
 })
 
+function clearFocusMessage() {
+  focusMessageId.value = ''
+  router.replace({ path: route.path })
+  void loadList()
+}
+
+function applyRouteQuery() {
+  const raw = String(route.query.id || route.query.message_id || '').trim()
+  focusMessageId.value = raw
+}
+
 onMounted(async () => {
+  applyRouteQuery()
   await Promise.all([loadShops().catch(() => undefined), loadList()])
   listTimer = setInterval(() => {
     void loadList(true)
@@ -668,6 +686,14 @@ onMounted(async () => {
   }, 15_000)
   document.addEventListener('visibilitychange', onVis)
 })
+
+watch(
+  () => route.query.id,
+  () => {
+    applyRouteQuery()
+    void loadList()
+  },
+)
 
 function onVis() {
   if (document.visibilityState === 'visible') {
@@ -685,7 +711,7 @@ onUnmounted(() => {
 
 <template>
   <div class="messages">
-    <header class="hero fade-up">
+    <header class="hero hero-dark accent-purple fade-up">
       <div class="hero-copy">
         <p class="eyebrow">TikTok · Inbox</p>
         <h1>消息中心</h1>
@@ -709,6 +735,11 @@ onUnmounted(() => {
       </div>
       <div class="hero-glow" aria-hidden="true" />
     </header>
+
+    <div v-if="focusMessageId" class="hero-focus-banner fade-up">
+      当前仅显示待办消息 #{{ focusMessageId }}
+      <button type="button" @click="clearFocusMessage">查看全部</button>
+    </div>
 
     <div v-if="error" class="banner-error fade-up" role="alert">{{ error }}</div>
     <div v-if="okMsg" class="banner-ok fade-up" role="status">{{ okMsg }}</div>

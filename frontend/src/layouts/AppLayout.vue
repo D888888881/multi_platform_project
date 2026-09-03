@@ -80,10 +80,19 @@ onUnmounted(() => {
 
 .content {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   padding: 20px 24px 32px;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+}
+
+.content :deep(> *) {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 </style>

@@ -11,6 +11,8 @@ if str(_ORDER_DIR) not in sys.path:
 
 from tk_profit_calc import (  # noqa: E402
     build_cancelled_profit_row,
+    build_no_outbound_profit_row,
+    build_unmapped_profit_row,
     calc_profit_row,
     load_purchase_and_headway_price,
     load_sku_weight,
@@ -20,6 +22,8 @@ from tk_profit_calc import (  # noqa: E402
 __all__ = [
     "calc_profit_row",
     "build_cancelled_profit_row",
+    "build_unmapped_profit_row",
+    "build_no_outbound_profit_row",
     "load_purchase_and_headway_price",
     "load_sku_weight",
     "load_storage_fee_coefficient",

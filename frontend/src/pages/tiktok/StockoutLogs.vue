@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import Pagination from '../../components/Pagination.vue'
 import { api, type StockoutEpisodeRow } from '../../api/client'
 import { useAuth } from '../../stores/auth'
 import { formatBeijingTime } from '../../time'
 
 const { isSuperAdmin } = useAuth()
+const route = useRoute()
+const router = useRouter()
+
+const focusEpisodeId = ref('')
 
 const items = ref<StockoutEpisodeRow[]>([])
 const total = ref(0)
@@ -31,6 +36,7 @@ async function load() {
       opened_by: isSuperAdmin.value ? userFilter.value || undefined : undefined,
       status: statusFilter.value || undefined,
       q: q.value || undefined,
+      id: focusEpisodeId.value || undefined,
     })
     items.value = data.items
     total.value = data.total
@@ -68,14 +74,36 @@ watch([page, pageSize], () => {
   void load()
 })
 
+function clearFocusEpisode() {
+  focusEpisodeId.value = ''
+  statusFilter.value = ''
+  router.replace({ path: route.path })
+  void load()
+}
+
+function applyRouteQuery() {
+  focusEpisodeId.value = String(route.query.id || '').trim()
+  const st = String(route.query.status || '').trim()
+  if (st) statusFilter.value = st
+}
+
 onMounted(() => {
+  applyRouteQuery()
   void load()
 })
+
+watch(
+  () => [route.query.id, route.query.status],
+  () => {
+    applyRouteQuery()
+    void load()
+  },
+)
 </script>
 
 <template>
   <div class="stockout-logs">
-    <header class="hero fade-up">
+    <header class="hero hero-dark accent-red fade-up">
       <div class="hero-copy">
         <p class="eyebrow">TikTok · 断货中</p>
         <h1>断货记录</h1>
@@ -89,6 +117,11 @@ onMounted(() => {
         {{ loading ? '刷新中…' : '刷新' }}
       </button>
     </header>
+
+    <p v-if="focusEpisodeId" class="hero-focus-banner fade-up">
+      当前仅显示断货记录 #{{ focusEpisodeId }}
+      <button type="button" @click="clearFocusEpisode">查看全部</button>
+    </p>
 
     <p v-if="error" class="err banner fade-up">{{ error }}</p>
 

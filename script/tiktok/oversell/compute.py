@@ -84,7 +84,13 @@ def recompute_all_metrics(
 
     first_map = first_sale_dates()
     stock_map = stock_avail_map()
-    all_member_skus = set(daily_raw.keys()) | set(stock_map.keys())
+    from .phantom_sku import is_phantom_local_sku
+
+    all_member_skus = {
+        s
+        for s in (set(daily_raw.keys()) | set(stock_map.keys()))
+        if s and not is_phantom_local_sku(s)
+    }
     all_canons = {community_canonical(s) for s in all_member_skus}
     all_canons |= set(daily_comm.keys())
     # MySQL PK 大小写不敏感：同 SKU 不同大小写只保留一个 canon（优先库存侧写法）
@@ -133,6 +139,16 @@ def recompute_all_metrics(
 
     results: list[dict] = []
     metrics_objs = []
+    try:
+        from oversell_app.models import PurchaseHeadwayCost
+
+        product_tag_map = {
+            str(r.local_sku): (r.product_tag or "")
+            for r in PurchaseHeadwayCost.objects.all().only("local_sku", "product_tag")
+        }
+    except Exception:
+        product_tag_map = {}
+
     for canon in sorted(canons):
         members = community_members(canon)
         # 合并日销（已在 daily_comm）
@@ -147,6 +163,12 @@ def recompute_all_metrics(
         # first_sale：取成员最早
         firsts = [first_map[m] for m in members if m in first_map and first_map[m]]
         first_sale = min(firsts) if firsts else first_map.get(canon)
+        product_tag = ""
+        for member in members:
+            pt = (product_tag_map.get(member) or "").strip()
+            if pt:
+                product_tag = pt
+                break
 
         m = compute_sku_metrics(
             canon,
@@ -157,6 +179,7 @@ def recompute_all_metrics(
             first_sale_date=first_sale,
             today=today,
             apply_safety_buffer=True,
+            product_tag=product_tag or None,
         )
         # 写到每个成员，便于列表/链接页按任意别名查询
         for member in members:

@@ -1,6 +1,10 @@
-# Start Celery worker + beat (Windows)
+# Start Celery workers + beat (Windows 开发)
 # Run from project root:
 #   .\scripts\start_celery.ps1
+#
+# 四队列隔离（两进程，均为 solo）:
+#   worker-loop  → oversell.loop   （仅 run_once）
+#   worker-portal→ profit + heavy + light
 #
 # Requires: Redis at 127.0.0.1:6379
 #           pip install -r requirements-portal.txt
@@ -41,7 +45,13 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "[celery] WARN bootstrap_profit_beat failed (exit=$LASTEXITCODE)"
 }
 
-Write-Host "[celery] purge Redis backlog (old profit.run_daily_trend flood)..."
+Write-Host "[celery] align Beat PeriodicTask queue routes..."
+& $Py manage.py bootstrap_celery_beat_queues
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[celery] WARN bootstrap_celery_beat_queues failed (exit=$LASTEXITCODE)"
+}
+
+Write-Host "[celery] purge Redis backlog (optional cleanup)..."
 try {
     & $Py -c @"
 from multi_platform_project.celery import app
@@ -56,36 +66,66 @@ r = Redis(
     port=u.port or 6379,
     db=int((u.path or '/0').strip('/') or 0),
 )
-# control.purge 只清默认 list；残留 unacked 也会被 worker 重放
 ua = r.delete('unacked', 'unacked_index')
-print('purged_messages', purged, 'cleared_unacked', ua, 'queue_len', r.llen('celery'))
+print('purged_messages', purged, 'cleared_unacked', ua)
 "@
 } catch {
     Write-Host "[celery] WARN purge skipped: $_"
 }
 
 Write-Host "[celery] project=$Root"
-Write-Host "[celery] beat tasks: oversell-loop (8min) + profit-daily-trend (墨西哥城每天 01:10)"
-Write-Host "[celery] starting worker(--pool=solo) + beat(DatabaseScheduler)"
+Write-Host "[celery] worker-loop:  -Q oversell.loop --pool=solo"
+Write-Host "[celery] worker-portal: -Q oversell.profit,oversell.heavy,oversell.light --pool=solo"
+Write-Host "[celery] beat: DatabaseScheduler"
 
 if ($UseVenv) {
-    $workerArgs = @("-m", "celery", "-A", "multi_platform_project", "worker", "-l", "info", "--pool=solo")
-    $beatArgs = @("-m", "celery", "-A", "multi_platform_project", "beat", "-l", "info", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler")
+    $loopArgs = @(
+        "-m", "celery", "-A", "multi_platform_project", "worker",
+        "-l", "info", "--pool=solo",
+        "-Q", "oversell.loop",
+        "-n", "worker-loop@%h"
+    )
+    $portalArgs = @(
+        "-m", "celery", "-A", "multi_platform_project", "worker",
+        "-l", "info", "--pool=solo",
+        "-Q", "oversell.profit,oversell.heavy,oversell.light",
+        "-n", "worker-portal@%h"
+    )
+    $beatArgs = @(
+        "-m", "celery", "-A", "multi_platform_project", "beat",
+        "-l", "info", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler"
+    )
 } else {
-    $workerArgs = @("-3.12", "-m", "celery", "-A", "multi_platform_project", "worker", "-l", "info", "--pool=solo")
-    $beatArgs = @("-3.12", "-m", "celery", "-A", "multi_platform_project", "beat", "-l", "info", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler")
+    $loopArgs = @(
+        "-3.12", "-m", "celery", "-A", "multi_platform_project", "worker",
+        "-l", "info", "--pool=solo",
+        "-Q", "oversell.loop",
+        "-n", "worker-loop@%h"
+    )
+    $portalArgs = @(
+        "-3.12", "-m", "celery", "-A", "multi_platform_project", "worker",
+        "-l", "info", "--pool=solo",
+        "-Q", "oversell.profit,oversell.heavy,oversell.light",
+        "-n", "worker-portal@%h"
+    )
+    $beatArgs = @(
+        "-3.12", "-m", "celery", "-A", "multi_platform_project", "beat",
+        "-l", "info", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler"
+    )
 }
 
-$worker = Start-Process -PassThru -NoNewWindow -FilePath $Py -ArgumentList $workerArgs
+$workerLoop = Start-Process -PassThru -NoNewWindow -FilePath $Py -ArgumentList $loopArgs
+Start-Sleep -Seconds 1
+$workerPortal = Start-Process -PassThru -NoNewWindow -FilePath $Py -ArgumentList $portalArgs
 Start-Sleep -Seconds 1
 $beat = Start-Process -PassThru -NoNewWindow -FilePath $Py -ArgumentList $beatArgs
 
-Write-Host "[celery] worker pid=$($worker.Id) beat pid=$($beat.Id)"
-Write-Host "[celery] Press Ctrl+C to stop both processes"
+Write-Host "[celery] worker-loop pid=$($workerLoop.Id) worker-portal pid=$($workerPortal.Id) beat pid=$($beat.Id)"
+Write-Host "[celery] Press Ctrl+C to stop all processes"
 try {
-    Wait-Process -Id @($worker.Id, $beat.Id)
+    Wait-Process -Id @($workerLoop.Id, $workerPortal.Id, $beat.Id)
 } finally {
-    foreach ($p in @($worker, $beat)) {
+    foreach ($p in @($workerLoop, $workerPortal, $beat)) {
         if ($p -and -not $p.HasExited) {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
         }

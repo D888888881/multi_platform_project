@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { RouterLink } from 'vue-router'
 import Pagination from '../../components/Pagination.vue'
 import MexicoClock from '../../components/MexicoClock.vue'
@@ -11,6 +12,8 @@ import {
   type OversellRuleField,
   type OversellStatus,
   type OversellSummary,
+  type PendingReplenishDetail,
+  type PendingReplenishItem,
   type SkuMetric,
   type StockSyncJob,
 } from '../../api/client'
@@ -24,6 +27,8 @@ const metrics = ref<SkuMetric[]>([])
 const actions = ref<ActionItem[]>([])
 const status = ref<OversellStatus | null>(null)
 const salesTag = ref('')
+const productTag = ref('')
+const productTagOptions = ref<string[]>([])
 const clearanceOnly = ref(false)
 const stockoutOnly = ref(false)
 const q = ref('')
@@ -42,8 +47,20 @@ const jobBusy = ref(false)
 const jobMsg = ref<string | null>(null)
 const stockSyncBusy = ref(false)
 const stockSyncMsg = ref<string | null>(null)
-/** 刷新蓝舸时是否同时对「增量 SKU」推 TikTok 补货（默认否） */
-const stockSyncWithReplenish = ref(false)
+const pendingModalOpen = ref(false)
+const pendingItems = ref<PendingReplenishItem[]>([])
+const pendingTotal = ref(0)
+const pendingTotalAll = ref(0)
+const pendingEligibleAll = ref(0)
+const pendingEligibleTotal = ref(0)
+const pendingFilterDraft = ref('')
+const pendingFilterQ = ref('')
+const pendingLoading = ref(false)
+const pendingExecuteBusy = ref(false)
+const pendingDismissBusy = ref(false)
+const pendingDetailOpen = ref(false)
+const pendingDetail = ref<PendingReplenishDetail | null>(null)
+const pendingDetailLoading = ref(false)
 const stockJob = ref<StockSyncJob | null>(null)
 const stockCancelBusy = ref(false)
 let statusTimer: ReturnType<typeof setInterval> | null = null
@@ -62,15 +79,32 @@ const stockProgressPct = computed(() => {
 })
 const stockPhaseLabel = computed(() => {
   const p = stockJob.value?.phase || ''
+  const src = stockJob.value?.stock_source || 'langex'
+  const srcTag =
+    src === 'lingxing'
+      ? '领星'
+      : src === 'xinhong'
+        ? '芯宏'
+        : src === 'replenish'
+          ? '待补货'
+          : '蓝舸'
   const map: Record<string, string> = {
     queued: '排队中',
     fetch: '拉取蓝舸',
     write: '写入本地',
+    fetch_lingxing: '拉取领星（四账号）',
+    write_lingxing: '写入本地',
+    fetch_xinhong: '拉取芯宏（3号仓）',
+    write_xinhong: '写入本地',
     replenish: '补货推送',
     metrics: '重算指标',
     done: '完成',
   }
-  return map[p] || p || '—'
+  const phase = map[p] || p || '—'
+  if (p === 'fetch' || p === 'write' || p === 'replenish') {
+    return `${srcTag} · ${phase}`
+  }
+  return phase
 })
 
 const ruleOpen = ref(false)
@@ -178,17 +212,37 @@ function startStockJobPoll() {
   }, 2000)
 }
 
+function stockSourceLabel(src: string | null | undefined) {
+  const key = String(src || '').trim().toLowerCase()
+  if (key === 'lingxing') return '领星'
+  if (key === 'xinhong') return '芯宏'
+  if (key === 'replenish') return '待补货'
+  if (key === 'langex') return '蓝舸'
+  return key || '库存'
+}
+
+function shouldClearSyncTodoHint(job: StockSyncJob) {
+  if (route.query.sync_failed !== '1') return false
+  const qJob = String(route.query.job_id || '').trim()
+  const qSrc = String(route.query.source || '').trim().toLowerCase()
+  const jobSrc = String(job.stock_source || '').trim().toLowerCase()
+  if (qJob && String(job.id) === qJob) return true
+  if (qSrc && jobSrc === qSrc) return true
+  return !qJob && !qSrc
+}
+
 async function onStockJobTerminal(job: StockSyncJob) {
   stopStockJobPoll()
   applyStockJob(job)
   stockSyncBusy.value = false
   if (job.status === 'succeeded') {
-    stockSyncMsg.value = job.message || '蓝舸库存同步完成'
+    stockSyncMsg.value = job.message || `${stockSourceLabel(job.stock_source)}库存同步完成`
+    if (shouldClearSyncTodoHint(job)) clearTodoHint()
     await loadAll()
   } else if (job.status === 'cancelled') {
     stockSyncMsg.value = job.message || '同步已取消'
   } else if (job.status === 'failed') {
-    error.value = job.error || job.message || '蓝舸库存同步失败'
+    error.value = job.error || job.message || `${stockSourceLabel(job.stock_source)}库存同步失败`
   }
 }
 
@@ -247,25 +301,17 @@ async function onCancelStockJob() {
 
 async function onSyncLangexStock() {
   if (stockSyncBusy.value || stockJobActive.value) return
-  const withReplenish = stockSyncWithReplenish.value
   const okConfirm = window.confirm(
-    withReplenish
-      ? '将从蓝舸拉取全量库存并写入本地；对「相对补货水位」的到货量（含中间卖出还原）按店并发补到 TikTok。自动同步不会吃掉待补信号。仍受 DRY_RUN 约束。是否继续？'
-      : '将从蓝舸拉取全量库存并写入本地看板（默认不推补货；待补水位保留，之后勾选补货仍可推）。任务在后台执行。是否继续？',
+    '将从蓝舸拉取全量库存并写入本地；若发现相对上次基线的真增量，会加入「待补货清单」（不自动推 TikTok）。是否继续？',
   )
   if (!okConfirm) return
   stockSyncBusy.value = true
   stockSyncMsg.value = null
   error.value = null
   try {
-    const r = await api.oversellStockSync({
-      recompute: true,
-      replenish: withReplenish,
-    })
+    const r = await api.oversellStockSync({ recompute: true })
     applyStockJob(r.job)
-    stockSyncMsg.value = withReplenish
-      ? `已提交同步+增量补货 #${r.job_id}`
-      : `已提交蓝舸库存同步 #${r.job_id}（未勾选补货）`
+    stockSyncMsg.value = `已提交蓝舸库存同步 #${r.job_id}`
     startStockJobPoll()
   } catch (e) {
     if (e instanceof ApiRequestError && e.status === 409) {
@@ -279,6 +325,65 @@ async function onSyncLangexStock() {
     }
     stockSyncBusy.value = false
     error.value = e instanceof Error ? e.message : '蓝舸库存同步失败'
+  }
+}
+
+async function onSyncLingxingStock() {
+  if (stockSyncBusy.value || stockJobActive.value) return
+  const okConfirm = window.confirm(
+    '将从领星 OMS 拉取刘林 / 刘林二号仓 / 孙总 / 美妆2号仓四账号库存并写入本地（与蓝舸分量合并为 avail）。任务在后台执行。是否继续？',
+  )
+  if (!okConfirm) return
+  stockSyncBusy.value = true
+  stockSyncMsg.value = null
+  error.value = null
+  try {
+    const r = await api.oversellStockSyncLingxing({ recompute: true })
+    applyStockJob(r.job)
+    stockSyncMsg.value = `已提交领星库存同步 #${r.job_id}（四账号）`
+    startStockJobPoll()
+  } catch (e) {
+    if (e instanceof ApiRequestError && e.status === 409) {
+      const data = e.data as { job?: StockSyncJob | null } | undefined
+      if (data?.job) {
+        applyStockJob(data.job)
+        startStockJobPoll()
+        error.value = e.message || '已有同步任务进行中'
+        return
+      }
+    }
+    stockSyncBusy.value = false
+    error.value = e instanceof Error ? e.message : '领星库存同步失败'
+  }
+}
+
+async function onSyncXinhongStock() {
+  if (stockSyncBusy.value || stockJobActive.value) return
+  const okConfirm = window.confirm(
+    '将从芯宏 WMS 拉取美妆3号仓库存并写入本地（avail = 蓝舸 + 领星 + 芯宏）。任务在后台执行。是否继续？',
+  )
+  if (!okConfirm) return
+  stockSyncBusy.value = true
+  stockSyncMsg.value = null
+  error.value = null
+  clearTodoHint()
+  try {
+    const r = await api.oversellStockSyncXinhong({ recompute: true })
+    applyStockJob(r.job)
+    stockSyncMsg.value = `已提交芯宏库存同步 #${r.job_id}（3号仓）`
+    startStockJobPoll()
+  } catch (e) {
+    if (e instanceof ApiRequestError && e.status === 409) {
+      const data = e.data as { job?: StockSyncJob | null } | undefined
+      if (data?.job) {
+        applyStockJob(data.job)
+        startStockJobPoll()
+        error.value = e.message || '已有同步任务进行中'
+        return
+      }
+    }
+    stockSyncBusy.value = false
+    error.value = e instanceof Error ? e.message : '芯宏库存同步失败'
   }
 }
 
@@ -504,6 +609,7 @@ async function loadMetrics() {
   try {
     const m = await api.metrics({
       sales_tag: salesTag.value || undefined,
+      product_tag: productTag.value || undefined,
       is_clearance: clearanceOnly.value ? true : undefined,
       is_stockout: stockoutOnly.value ? true : undefined,
       q: q.value || undefined,
@@ -512,6 +618,9 @@ async function loadMetrics() {
       sort: sortKey.value,
     })
     metrics.value = m.items
+    if (m.product_tag_options?.length) {
+      productTagOptions.value = m.product_tag_options
+    }
     total.value = m.total
     page.value = m.page
     pageSize.value = m.page_size
@@ -541,7 +650,7 @@ async function reloadTable() {
   }
 }
 
-watch([salesTag, clearanceOnly, stockoutOnly, q, sortKey], () => {
+watch([salesTag, productTag, clearanceOnly, stockoutOnly, q, sortKey], () => {
   if (page.value !== 1) {
     page.value = 1
     return
@@ -571,13 +680,214 @@ function metricSortLabel(key: 'avail' | 'v' | 'days_left', label: string) {
   return label
 }
 
+const route = useRoute()
+const router = useRouter()
+const todoHint = ref('')
+
+function applyTodoRouteHint() {
+  if (route.query.pending_replenish === '1') {
+    todoHint.value = '待办：以下 SKU 蓝舸库存已上涨，请打开「待补货清单」确认后手动执行补货。'
+    void openPendingModal()
+    return
+  }
+  if (route.query.sync_failed !== '1') {
+    todoHint.value = ''
+    return
+  }
+  const jobId = String(route.query.job_id || '').trim()
+  const srcKey = String(route.query.source || '').trim().toLowerCase()
+  const srcLabel =
+    srcKey === 'xinhong' ? '芯宏' : srcKey === 'lingxing' ? '领星' : srcKey === 'langex' ? '蓝舸' : ''
+  const who = srcLabel ? `${srcLabel}` : ''
+  todoHint.value = jobId
+    ? srcLabel
+      ? `待办：${who}库存同步任务 #${jobId} 失败，请在下方点击「刷新${who}库存」重试。`
+      : `待办：库存同步任务 #${jobId} 失败，请在下方库存同步区重试。`
+    : srcLabel
+      ? `待办：${who}库存同步失败，请在下方点击「刷新${who}库存」重试。`
+      : '待办：库存同步失败，请在下方库存同步区重试。'
+}
+
+function clearTodoHint() {
+  todoHint.value = ''
+  const q = { ...route.query }
+  delete q.sync_failed
+  delete q.job_id
+  delete q.source
+  delete q.pending_replenish
+  router.replace({ path: route.path, query: q })
+}
+
+async function loadPendingReplenish() {
+  pendingLoading.value = true
+  try {
+    const r = await api.oversellPendingReplenishList({
+      limit: 500,
+      q: pendingFilterQ.value || undefined,
+    })
+    pendingItems.value = r.items
+    pendingTotal.value = r.total
+    pendingTotalAll.value = r.total_all ?? r.total
+    pendingEligibleAll.value = r.eligible_all ?? 0
+    pendingEligibleTotal.value = r.eligible_total ?? 0
+    if (summary.value) {
+      summary.value = { ...summary.value, pending_replenish_count: pendingTotalAll.value }
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载待补货清单失败'
+  } finally {
+    pendingLoading.value = false
+  }
+}
+
+function searchPendingFilter() {
+  pendingFilterQ.value = pendingFilterDraft.value.trim()
+  void loadPendingReplenish()
+}
+
+function clearPendingFilter() {
+  pendingFilterDraft.value = ''
+  pendingFilterQ.value = ''
+  void loadPendingReplenish()
+}
+
+async function refreshPendingAfterDismiss(cleared: number) {
+  if (cleared > 0) {
+    stockSyncMsg.value = `已标记 ${cleared} 个 SKU 为人工已补货`
+  }
+  await loadPendingReplenish()
+  await loadMeta()
+  if (pendingTotalAll.value <= 0) {
+    clearTodoHint()
+  }
+}
+
+async function onDismissAllPending() {
+  if (!pendingTotalAll.value || pendingDismissBusy.value) return
+  const okConfirm = window.confirm(
+    `确认将当前全部 ${pendingTotalAll.value} 个待补 SKU 标记为「已补货」？\n系统将清除待补标记并抬升水位，不会调用 TikTok API。`,
+  )
+  if (!okConfirm) return
+  pendingDismissBusy.value = true
+  error.value = null
+  try {
+    const r = await api.oversellPendingReplenishDismiss({ all: true })
+    await refreshPendingAfterDismiss(r.cleared)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '标记已补货失败'
+  } finally {
+    pendingDismissBusy.value = false
+  }
+}
+
+async function onDismissOnePending(row: PendingReplenishItem | { local_sku: string }) {
+  if (pendingDismissBusy.value) return
+  const sku = row.local_sku
+  const okConfirm = window.confirm(
+    `确认将「${sku}」标记为已补货？\n将从待补清单移除，不会调用 TikTok API。`,
+  )
+  if (!okConfirm) return
+  pendingDismissBusy.value = true
+  error.value = null
+  try {
+    const r = await api.oversellPendingReplenishDismiss({ local_skus: [sku] })
+    if (pendingDetail.value?.local_sku === sku) {
+      closePendingDetail()
+    }
+    await refreshPendingAfterDismiss(r.cleared)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '标记已补货失败'
+  } finally {
+    pendingDismissBusy.value = false
+  }
+}
+
+async function openPendingDetail(row: PendingReplenishItem) {
+  pendingDetailOpen.value = true
+  pendingDetailLoading.value = true
+  pendingDetail.value = null
+  try {
+    pendingDetail.value = await api.oversellPendingReplenishDetail(row.local_sku)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载链接明细失败'
+    pendingDetailOpen.value = false
+  } finally {
+    pendingDetailLoading.value = false
+  }
+}
+
+function closePendingDetail() {
+  pendingDetailOpen.value = false
+  pendingDetail.value = null
+}
+
+async function openPendingModal() {
+  pendingModalOpen.value = true
+  pendingFilterDraft.value = pendingFilterQ.value
+  await loadPendingReplenish()
+}
+
+function closePendingModal() {
+  pendingModalOpen.value = false
+  closePendingDetail()
+}
+
+async function onExecutePendingReplenish() {
+  if (pendingExecuteBusy.value || stockJobActive.value || stockSyncBusy.value) return
+  if (!pendingEligibleAll.value) {
+    error.value = pendingTotalAll.value
+      ? '当前待补 SKU 均不满足「原蓝舸库存为 0」条件，无法执行补货'
+      : '当前没有待补货 SKU'
+    return
+  }
+  const skipNote =
+    pendingTotalAll.value > pendingEligibleAll.value
+      ? `\n其中 ${pendingTotalAll.value - pendingEligibleAll.value} 个原蓝舸≠0，将不参与补货。`
+      : ''
+  const okConfirm = window.confirm(
+    `确认对 ${pendingEligibleAll.value} 个可补货 SKU 推送 TikTok 虚拟库存？${skipNote}\n执行前将拉取蓝舸实时库存并重算增量；实时无货或已回落的 SKU 会自动跳过。仍受 DRY_RUN 约束。`,
+  )
+  if (!okConfirm) return
+  pendingExecuteBusy.value = true
+  stockSyncMsg.value = null
+  error.value = null
+  try {
+    const r = await api.oversellPendingReplenishExecute()
+    applyStockJob(r.job)
+    stockSyncBusy.value = true
+    stockSyncMsg.value = `已提交待补货推送 #${r.job_id}`
+    pendingModalOpen.value = false
+    clearTodoHint()
+    startStockJobPoll()
+  } catch (e) {
+    if (e instanceof ApiRequestError && e.status === 409) {
+      const data = e.data as { job?: StockSyncJob | null } | undefined
+      if (data?.job) {
+        applyStockJob(data.job)
+        startStockJobPoll()
+        error.value = e.message || '已有任务进行中'
+        return
+      }
+    }
+    error.value = e instanceof Error ? e.message : '待补货推送失败'
+  } finally {
+    pendingExecuteBusy.value = false
+  }
+}
+
 onMounted(() => {
+  applyTodoRouteHint()
   void loadAll()
   void refreshStockJob()
   statusTimer = setInterval(() => {
     void refreshJobStatus()
   }, 15_000)
 })
+
+watch(
+  () => [route.query.sync_failed, route.query.job_id, route.query.source, route.query.pending_replenish],
+  () => applyTodoRouteHint(),
+)
 
 onUnmounted(() => {
   if (statusTimer) clearInterval(statusTimer)
@@ -587,7 +897,7 @@ onUnmounted(() => {
 
 <template>
   <div class="oversell">
-    <header class="hero fade-up">
+    <header class="hero hero-dark accent-amber fade-up">
       <div class="hero-copy">
         <p class="eyebrow">TikTok · Inventory Guard</p>
         <h1>防超卖看板</h1>
@@ -611,10 +921,15 @@ onUnmounted(() => {
       <div class="hero-glow" aria-hidden="true" />
     </header>
 
+    <div v-if="todoHint" class="banner-todo-hint fade-up" role="status">
+      {{ todoHint }}
+      <button type="button" @click="clearTodoHint">知道了</button>
+    </div>
+
     <div v-if="error" class="banner-error fade-up" role="alert">
       {{ error }}
       <span
-        v-if="!error.includes('超时')"
+        v-if="!error.includes('超时') && !error.includes('待办')"
         class="muted"
       >
         — 请确认 Django 已在 :8000 运行，且 Vite 代理指向 /api
@@ -644,14 +959,17 @@ onUnmounted(() => {
               超卖配置
             </button>
             <template v-if="isSuperAdmin">
-              <label class="stock-replenish-opt" title="相对补货水位推送；自动同步只更新本地数量、不抬水位">
-                <input
-                  v-model="stockSyncWithReplenish"
-                  type="checkbox"
-                  :disabled="stockSyncBusy || stockJobActive"
-                />
-                <span>同时推送补货</span>
-              </label>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost-solid pending-replenish-btn"
+                :disabled="stockSyncBusy || stockJobActive"
+                @click="openPendingModal"
+              >
+                待补货清单
+                <span v-if="(summary?.pending_replenish_count ?? 0) > 0" class="pending-badge">
+                  {{ summary?.pending_replenish_count }}
+                </span>
+              </button>
               <button
                 type="button"
                 class="btn btn-sm btn-ghost-solid"
@@ -659,6 +977,22 @@ onUnmounted(() => {
                 @click="onSyncLangexStock"
               >
                 {{ stockJobActive || stockSyncBusy ? '同步中…' : '刷新蓝舸库存' }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost-solid"
+                :disabled="stockSyncBusy || stockJobActive || jobBusy"
+                @click="onSyncLingxingStock"
+              >
+                {{ stockJobActive || stockSyncBusy ? '同步中…' : '刷新领星库存' }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost-solid"
+                :disabled="stockSyncBusy || stockJobActive || jobBusy"
+                @click="onSyncXinhongStock"
+              >
+                {{ stockJobActive || stockSyncBusy ? '同步中…' : '刷新芯宏库存' }}
               </button>
               <button
                 v-if="stockJobActive"
@@ -759,7 +1093,7 @@ onUnmounted(() => {
         <p v-if="job?.last_error" class="job-error">{{ job.last_error }}</p>
         <p class="job-cmd muted">
           多店订单入库并发按店铺数动态估算（约一半，受本机 CPU 上限约束）；手动清尾与软告警不刷消息，仅紧急 / 强告警 / 升级等待确认。
-          「SKU 总数」为指标表行数；点「刷新蓝舸库存」异步全量对账（默认同步数量；勾选「同时推送补货」才对增量 SKU 推 TikTok）。需 Celery Worker。
+          「SKU 总数」为指标表行数；「刷新蓝舸库存」发现真增量会进入「待补货清单」，确认后再单独执行补货。需 Celery Worker。
         </p>
       </section>
 
@@ -772,7 +1106,7 @@ onUnmounted(() => {
         <article class="kpi accent-amber">
           <span class="kpi-label">低库存 ≤{{ summary.low_stock_threshold }}</span>
           <strong class="kpi-value">{{ summary.low_stock_count.toLocaleString() }}</strong>
-          <span class="kpi-foot">需关注补货 / 关链</span>
+          <span class="kpi-foot">待补货 {{ summary?.pending_replenish_count ?? 0 }} · 需关链等</span>
         </article>
         <article class="kpi accent-clear">
           <span class="kpi-label">清尾中</span>
@@ -844,14 +1178,23 @@ onUnmounted(() => {
           </div>
           <div class="filters">
             <label class="field compact">
-              <span>标签</span>
+              <span>销量标签</span>
               <select
                 v-model="salesTag"
                 aria-label="销量标签"
                 @change="clearanceOnly = false; stockoutOnly = false"
               >
                 <option v-for="t in tagFilters" :key="t || 'all'" :value="t">
-                  {{ t || '全部标签' }}
+                  {{ t || '全部' }}
+                </option>
+              </select>
+            </label>
+            <label class="field compact">
+              <span>产品标签</span>
+              <select v-model="productTag" aria-label="产品标签">
+                <option value="">全部</option>
+                <option v-for="t in productTagOptions" :key="t" :value="t">
+                  {{ t }}
                 </option>
               </select>
             </label>
@@ -902,6 +1245,7 @@ onUnmounted(() => {
                   </button>
                 </th>
                 <th>销量标签</th>
+                <th>产品标签</th>
                 <th>清尾</th>
                 <th>断货</th>
                 <th>生命周期</th>
@@ -909,7 +1253,7 @@ onUnmounted(() => {
             </thead>
             <tbody>
               <tr v-if="metrics.length === 0">
-                <td colspan="8" class="empty muted">暂无数据</td>
+                <td colspan="9" class="empty muted">暂无数据</td>
               </tr>
               <tr v-for="m in metrics" :key="m.canonical_sku || m.local_sku">
                 <td class="mono sku">
@@ -951,6 +1295,14 @@ onUnmounted(() => {
                 </td>
                 <td>
                   <span :class="tagClass(m.sales_tag)">{{ m.sales_tag || '—' }}</span>
+                </td>
+                <td>
+                  <span
+                    class="product-tag"
+                    :class="{ muted: !m.product_tag || m.product_tag === '未匹配' }"
+                  >
+                    {{ m.product_tag || '未匹配' }}
+                  </span>
                 </td>
                 <td>
                   <button
@@ -1041,6 +1393,215 @@ onUnmounted(() => {
         </section>
       </div>
     </template>
+
+    <div
+      v-if="pendingModalOpen"
+      class="rule-mask"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pending-replenish-title"
+      @click.self="closePendingModal"
+    >
+      <div class="rule-modal pending-modal">
+        <header class="rule-head">
+          <div>
+            <h2 id="pending-replenish-title">待补货清单</h2>
+            <p class="muted rule-sub">
+              蓝舸库存相对上次同步上涨后打标。仅<strong>原蓝舸库存为 0</strong>的 SKU 可执行补货；原库存≠0 的仍展示但标注「不参与补货」。
+            </p>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost-solid" @click="closePendingModal">
+            关闭
+          </button>
+        </header>
+
+        <p v-if="pendingLoading" class="muted pending-body-pad">加载中…</p>
+        <p v-else-if="!pendingTotalAll" class="muted pending-body-pad">
+          当前没有待补货 SKU。请先「刷新蓝舸库存」同步真库存。
+        </p>
+        <div v-else class="pending-table-wrap">
+          <div class="pending-toolbar">
+            <form class="pending-search" @submit.prevent="searchPendingFilter">
+              <input
+                v-model="pendingFilterDraft"
+                type="search"
+                placeholder="筛选 SKU"
+                aria-label="筛选待补 SKU"
+              />
+              <button type="submit" class="btn btn-sm btn-primary">筛选</button>
+              <button
+                v-if="pendingFilterQ"
+                type="button"
+                class="btn btn-sm btn-ghost-solid"
+                @click="clearPendingFilter"
+              >
+                清除
+              </button>
+            </form>
+            <p class="muted pending-summary">
+              待补 {{ pendingTotalAll }} 个 SKU
+              <template v-if="pendingEligibleAll !== pendingTotalAll">
+                · 可补货 {{ pendingEligibleAll }} 个
+              </template>
+              <template v-if="pendingFilterQ">
+                · 筛选「{{ pendingFilterQ }}」匹配 {{ pendingTotal }} 个
+              </template>
+            </p>
+          </div>
+          <table class="pending-table">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>原蓝舸</th>
+                <th>标记时</th>
+                <th>当前蓝舸</th>
+                <th>待补 +Δ</th>
+                <th>补货</th>
+                <th>标记时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!pendingItems.length">
+                <td colspan="8" class="muted">无匹配 SKU</td>
+              </tr>
+              <tr
+                v-for="row in pendingItems"
+                :key="row.local_sku"
+                :class="{ 'pending-ineligible': row.replenish_eligible === false }"
+              >
+                <td class="mono">{{ row.local_sku }}</td>
+                <td>{{ row.from_langex }}</td>
+                <td>{{ row.to_langex }}</td>
+                <td>{{ row.current_langex }}</td>
+                <td><strong>+{{ row.delta }}</strong></td>
+                <td>
+                  <span
+                    v-if="row.replenish_eligible !== false"
+                    class="pending-tag eligible"
+                  >可补货</span>
+                  <span
+                    v-else
+                    class="pending-tag ineligible"
+                    :title="row.replenish_note || '不参与补货'"
+                  >不参与补货</span>
+                </td>
+                <td class="muted small">
+                  {{ row.marked_at ? formatBeijingTime(row.marked_at) : '—' }}
+                </td>
+                <td class="pending-actions">
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-ghost-solid"
+                    @click="openPendingDetail(row)"
+                  >
+                    详情
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-ghost-solid"
+                    :disabled="pendingDismissBusy"
+                    @click="onDismissOnePending(row)"
+                  >
+                    删除
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <footer class="rule-foot">
+          <button type="button" class="btn btn-sm btn-ghost-solid" @click="loadPendingReplenish">
+            刷新清单
+          </button>
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost-solid"
+            :disabled="!pendingTotalAll || pendingDismissBusy || pendingExecuteBusy"
+            @click="onDismissAllPending"
+          >
+            {{ pendingDismissBusy ? '处理中…' : `一键已补货（${pendingTotalAll}）` }}
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="!pendingEligibleAll || pendingExecuteBusy || stockJobActive || stockSyncBusy"
+            @click="onExecutePendingReplenish"
+          >
+            {{ pendingExecuteBusy ? '提交中…' : `执行补货（${pendingEligibleAll} SKU）` }}
+          </button>
+        </footer>
+      </div>
+    </div>
+
+    <div
+      v-if="pendingDetailOpen"
+      class="rule-mask pending-detail-mask"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pending-detail-title"
+      @click.self="closePendingDetail"
+    >
+      <div class="rule-modal pending-detail-modal">
+        <header class="rule-head">
+          <div>
+            <h2 id="pending-detail-title">补货链接明细</h2>
+            <p v-if="pendingDetail" class="muted rule-sub">
+              {{ pendingDetail.local_sku }} · 每条链接虚拟库存 +{{ pendingDetail.delta }}
+              · 共 {{ pendingDetail.link_count }} 条
+              <template v-if="pendingDetail.replenish_eligible === false">
+                · {{ pendingDetail.replenish_note || '不参与补货' }}
+              </template>
+            </p>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost-solid" @click="closePendingDetail">
+            关闭
+          </button>
+        </header>
+        <p v-if="pendingDetailLoading" class="muted pending-body-pad">加载中…</p>
+        <div v-else-if="pendingDetail" class="pending-table-wrap">
+          <table class="pending-table">
+            <thead>
+              <tr>
+                <th>店铺</th>
+                <th>本地 SKU</th>
+                <th>卖家 SKU</th>
+                <th>商品 ID</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!pendingDetail.links.length">
+                <td colspan="4" class="muted">无可推送链接</td>
+              </tr>
+              <tr v-for="(lk, i) in pendingDetail.links" :key="`${lk.shop_id}-${lk.product_id}-${i}`">
+                <td class="mono small">{{ lk.shop_id }}</td>
+                <td class="mono small">{{ lk.local_sku }}</td>
+                <td class="mono small">{{ lk.seller_sku || '—' }}</td>
+                <td class="mono small">{{ lk.product_id || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p
+            v-if="pendingDetail.incomplete_count || pendingDetail.rejected_cross_community_count"
+            class="muted pending-detail-foot"
+          >
+            另：缺 ID 跳过 {{ pendingDetail.incomplete_count }} 条，共同体剔除
+            {{ pendingDetail.rejected_cross_community_count }} 条
+          </p>
+        </div>
+        <footer v-if="pendingDetail" class="rule-foot">
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost-solid"
+            :disabled="pendingDismissBusy"
+            @click="onDismissOnePending(pendingDetail)"
+          >
+            标记已补货（删除）
+          </button>
+        </footer>
+      </div>
+    </div>
 
     <div
       v-if="ruleOpen"

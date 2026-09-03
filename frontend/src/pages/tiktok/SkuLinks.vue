@@ -1,12 +1,18 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import Pagination from '../../components/Pagination.vue'
 import {
   api,
+  type PendingAddInvDetail,
+  type PendingAddInvScanJob,
+  type PendingAddInvSkuItem,
+  type PendingAddInvSummary,
   type SkuLinkGroup,
   type SkuLinkItem,
   type SkuLinkUnmapped,
+  type ZeroSimulateResult,
+  type ZeroSimulateSkuItem,
 } from '../../api/client'
 import { useAuth } from '../../stores/auth'
 
@@ -39,6 +45,602 @@ const editBusy = ref<string | null>(null)
 const editQty = ref<Record<string, number>>({})
 const bulkQtyDraft = ref<Record<string, number>>({})
 const bulkSetBusy = ref<string | null>(null)
+const invProgress = ref<Record<string, string>>({})
+const showBackTop = ref(false)
+
+/** 单次请求链接数，避免 POST 过大；后端已无 200 条上限 */
+const REFRESH_CHUNK = 350
+
+const zeroSimOpen = ref(false)
+const zeroSimInput = ref('')
+const zeroSimLoading = ref(false)
+const zeroSimResult = ref<ZeroSimulateResult | null>(null)
+const zeroSimExpanded = ref<Record<string, boolean>>({})
+
+const pendingAddInvOpen = ref(false)
+const pendingAddInvItems = ref<PendingAddInvSkuItem[]>([])
+const pendingAddInvSummary = ref<PendingAddInvSummary | null>(null)
+const pendingAddInvLastJob = ref<PendingAddInvScanJob | null>(null)
+const pendingAddInvScanBusy = ref(false)
+const pendingAddInvProgress = ref<{
+  pct: number
+  text: string
+  done?: number
+  total?: number
+} | null>(null)
+const pendingAddInvDetailSku = ref<string | null>(null)
+const pendingAddInvDetail = ref<PendingAddInvDetail | null>(null)
+const pendingAddInvDetailLoading = ref(false)
+const pendingAddInvBulkBusy = ref<string | null>(null)
+const pendingAddInvBatchApplyBusy = ref(false)
+const pendingAddInvBatchProgress = ref<{
+  done: number
+  total: number
+  sku: string
+  ok: number
+  fail: number
+} | null>(null)
+const pendingAddInvSelected = ref<Record<string, boolean>>({})
+const pendingAddInvQtyDraft = ref<Record<string, number>>({})
+const pendingAddInvLoadError = ref<string | null>(null)
+const pendingAddInvPhase = ref<string | null>(null)
+const pendingAddInvActiveJobId = ref<number | null>(null)
+const pendingAddInvCancelling = ref(false)
+const pendingAddInvCancelRequested = ref(false)
+const pendingAddInvSkuFilter = ref('')
+
+function pendingAddInvCancelBtnLabel() {
+  if (pendingAddInvCancelling.value) return '取消中…'
+  if (pendingAddInvCancelRequested.value) return '强制结束'
+  if (pendingAddInvPhase.value === 'scan') return '取消分析'
+  return '取消刷新'
+}
+
+function pendingAddInvPhaseLabel(phase: string | null | undefined) {
+  const map: Record<string, string> = {
+    queued: '排队中',
+    refresh: '刷新线上库存',
+    scan: '分析待加库存链接',
+    done: '完成',
+  }
+  return map[String(phase || '')] || String(phase || '')
+}
+
+function scrollToTop() {
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+function scrollToSkuCard(localSku: string) {
+  document.getElementById(`sku-card-${encodeURIComponent(localSku)}`)?.scrollIntoView({
+    behavior: 'smooth',
+    block: 'start',
+  })
+}
+
+function collapseSku(g: SkuLinkGroup, ev?: Event) {
+  ev?.stopPropagation()
+  expanded.value = { ...expanded.value, [g.local_sku]: false }
+  scrollToSkuCard(g.local_sku)
+}
+
+function onPageScroll() {
+  showBackTop.value = window.scrollY > 360
+}
+
+function refreshBtnLabel(localSku: string) {
+  const prog = invProgress.value[localSku]
+  if (prog) return `刷新中 ${prog}`
+  if (invLoading.value[localSku]) return '刷新中…'
+  return '刷新库存'
+}
+
+function zeroSimStatusLabel(status: string) {
+  const map: Record<string, string> = {
+    would_zero: '将调零',
+    skipped_already_zero: '已是0跳过',
+    incomplete: '缺ID跳过',
+    rejected_cross_community: '共同体剔除',
+  }
+  return map[status] || status
+}
+
+function zeroSimStatusClass(status: string) {
+  if (status === 'would_zero') return 'sim-would'
+  if (status === 'skipped_already_zero') return 'sim-skip'
+  if (status === 'incomplete') return 'sim-warn'
+  if (status === 'rejected_cross_community') return 'sim-warn'
+  return ''
+}
+
+function openZeroSimModal() {
+  zeroSimOpen.value = true
+  zeroSimResult.value = null
+  zeroSimExpanded.value = {}
+}
+
+function closeZeroSimModal() {
+  zeroSimOpen.value = false
+}
+
+function clearPendingAddInvListForRescan() {
+  pendingAddInvItems.value = []
+  pendingAddInvSummary.value = null
+  pendingAddInvSelected.value = {}
+  pendingAddInvQtyDraft.value = {}
+  pendingAddInvDetailSku.value = null
+  pendingAddInvDetail.value = null
+}
+
+function syncPendingAddInvListFromApi(data: {
+  items?: PendingAddInvSkuItem[]
+  summary?: PendingAddInvSummary | null
+  last_job?: PendingAddInvScanJob | null
+}) {
+  const items = data.items || []
+  pendingAddInvItems.value = items
+  pendingAddInvSummary.value = data.summary ?? null
+  pendingAddInvLastJob.value = data.last_job ?? null
+
+  const nextSelected: Record<string, boolean> = {}
+  const nextDraft: Record<string, number> = {}
+  for (const item of items) {
+    nextSelected[item.local_sku] = true
+    nextDraft[item.local_sku] =
+      item.suggested_qty_per_link > 0 ? item.suggested_qty_per_link : 100
+  }
+  pendingAddInvSelected.value = nextSelected
+  pendingAddInvQtyDraft.value = nextDraft
+
+  if (
+    pendingAddInvDetailSku.value &&
+    !items.some((x) => x.local_sku === pendingAddInvDetailSku.value)
+  ) {
+    pendingAddInvDetailSku.value = null
+    pendingAddInvDetail.value = null
+  }
+}
+
+function removePendingAddInvSkuFromList(localSku: string) {
+  const removed = pendingAddInvItems.value.find((x) => x.local_sku === localSku)
+  if (!removed) return
+  pendingAddInvItems.value = pendingAddInvItems.value.filter(
+    (x) => x.local_sku !== localSku,
+  )
+  const nextSelected = { ...pendingAddInvSelected.value }
+  delete nextSelected[localSku]
+  pendingAddInvSelected.value = nextSelected
+  const nextDraft = { ...pendingAddInvQtyDraft.value }
+  delete nextDraft[localSku]
+  pendingAddInvQtyDraft.value = nextDraft
+  if (pendingAddInvSummary.value) {
+    const s = { ...pendingAddInvSummary.value }
+    s.visible_zero_link_skus = pendingAddInvItems.value.length
+    s.visible_zero_links = pendingAddInvItems.value.reduce(
+      (n, x) => n + (x.zero_link_count || 0),
+      0,
+    )
+    pendingAddInvSummary.value = s
+  }
+  if (pendingAddInvDetailSku.value === localSku) {
+    pendingAddInvDetailSku.value = null
+    pendingAddInvDetail.value = null
+  }
+}
+
+async function loadPendingAddInvList() {
+  const data = await api.oversellPendingAddInvList()
+  syncPendingAddInvListFromApi(data)
+}
+
+async function openPendingAddInvModal() {
+  pendingAddInvOpen.value = true
+  pendingAddInvDetailSku.value = null
+  pendingAddInvDetail.value = null
+  pendingAddInvLoadError.value = null
+  try {
+    await loadPendingAddInvList()
+    const { job } = await api.oversellPendingAddInvJobActive()
+    if (job && (job.status === 'queued' || job.status === 'running')) {
+      pendingAddInvScanBusy.value = true
+      pendingAddInvActiveJobId.value = job.id
+      pendingAddInvCancelRequested.value = !!job.cancel_requested
+      pendingAddInvPhase.value = job.phase || 'refresh'
+      pendingAddInvProgress.value = {
+        pct: Number(job.progress_pct || 0),
+        text: job.message || '任务进行中…',
+      }
+      try {
+        await pollPendingAddInvJob(job.id)
+      } finally {
+        pendingAddInvScanBusy.value = false
+        if (!pendingAddInvScanBusy.value) {
+          pendingAddInvPhase.value = null
+        }
+      }
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '加载待加库存清单失败'
+    pendingAddInvLoadError.value =
+      msg.includes('404') || msg.includes('HTTP 404')
+        ? '接口未找到（HTTP 404）：请重启 Django 后端并执行 migrate oversell_app 0048'
+        : msg
+  }
+}
+
+function closePendingAddInvModal() {
+  pendingAddInvOpen.value = false
+  pendingAddInvDetailSku.value = null
+  pendingAddInvDetail.value = null
+  pendingAddInvLoadError.value = null
+  pendingAddInvProgress.value = null
+  pendingAddInvPhase.value = null
+  pendingAddInvActiveJobId.value = null
+  pendingAddInvCancelRequested.value = false
+  pendingAddInvBatchApplyBusy.value = false
+  pendingAddInvBatchProgress.value = null
+  pendingAddInvSkuFilter.value = ''
+}
+
+async function pollPendingAddInvJob(jobId: number) {
+  const terminal = new Set(['succeeded', 'failed', 'cancelled'])
+  const maxRounds = 2700
+  for (let i = 0; i < maxRounds; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 2000))
+    try {
+      const { job } = await api.oversellPendingAddInvJob(jobId)
+      pendingAddInvActiveJobId.value = job.id
+      pendingAddInvCancelRequested.value = !!job.cancel_requested
+      pendingAddInvPhase.value = job.phase || null
+      pendingAddInvProgress.value = {
+        pct: Number(job.progress_pct || 0),
+        text: job.message || job.status,
+        done: job.done_units,
+        total: job.total_units,
+      }
+      if (terminal.has(job.status)) {
+        pendingAddInvLastJob.value = job
+        if (job.status === 'succeeded') {
+          await loadPendingAddInvList()
+          actionMsg.value = job.message || '待加库存清单已完成'
+          pendingAddInvLoadError.value = null
+        } else if (job.status === 'failed') {
+          pendingAddInvLoadError.value = job.error || job.message || '任务失败'
+        } else if (job.status === 'cancelled') {
+          actionMsg.value = job.message || '已取消刷新/分析'
+        }
+        pendingAddInvProgress.value = null
+        pendingAddInvPhase.value = null
+        pendingAddInvActiveJobId.value = null
+        pendingAddInvCancelRequested.value = false
+        return job.status === 'succeeded'
+      }
+    } catch {
+      // retry
+    }
+  }
+  pendingAddInvLoadError.value = '任务仍在后台执行，请稍后重新打开本弹窗查看进度'
+  return false
+}
+
+async function onScanPendingAddInv() {
+  if (!isSuperAdmin.value) return
+  clearPendingAddInvListForRescan()
+  pendingAddInvScanBusy.value = true
+  pendingAddInvPhase.value = 'refresh'
+  pendingAddInvProgress.value = { pct: 0, text: '提交任务…' }
+  pendingAddInvLoadError.value = null
+  try {
+    const r = await api.oversellPendingAddInvScan()
+    if (!r.enqueued) {
+      if (r.job?.id) {
+        pendingAddInvActiveJobId.value = r.job.id
+        await pollPendingAddInvJob(r.job.id)
+      } else {
+        pendingAddInvProgress.value = {
+          pct: Number(r.job?.progress_pct || 0),
+          text:
+            r.reason === 'already_running'
+              ? '已有任务在执行，请稍候…'
+              : '未能提交任务',
+        }
+      }
+      return
+    }
+    const jobId = r.job?.id
+    if (jobId) {
+      pendingAddInvActiveJobId.value = jobId
+      await pollPendingAddInvJob(jobId)
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '提交任务失败'
+    pendingAddInvLoadError.value =
+      msg.includes('404') || msg.includes('HTTP 404')
+        ? '接口未找到（HTTP 404）：请重启 Django 后端并执行 migrate'
+        : msg
+  } finally {
+    pendingAddInvScanBusy.value = false
+  }
+}
+
+async function onCancelPendingAddInv() {
+  if (!isSuperAdmin.value || !pendingAddInvActiveJobId.value) return
+  pendingAddInvCancelling.value = true
+  pendingAddInvLoadError.value = null
+  try {
+    const { job, forced } = await api.oversellPendingAddInvJobCancel(
+      pendingAddInvActiveJobId.value,
+    )
+    pendingAddInvCancelRequested.value = !!job.cancel_requested
+    pendingAddInvPhase.value = job.phase || pendingAddInvPhase.value
+    pendingAddInvProgress.value = {
+      pct: Number(job.progress_pct || pendingAddInvProgress.value?.pct || 0),
+      text: job.message || '取消中…',
+    }
+    if (forced || job.status === 'cancelled') {
+      pendingAddInvScanBusy.value = false
+      pendingAddInvProgress.value = null
+      pendingAddInvPhase.value = null
+      pendingAddInvActiveJobId.value = null
+      pendingAddInvCancelRequested.value = false
+      actionMsg.value = job.message || '已取消'
+    }
+  } catch (e) {
+    pendingAddInvLoadError.value = e instanceof Error ? e.message : '取消失败'
+  } finally {
+    pendingAddInvCancelling.value = false
+  }
+}
+
+async function openPendingAddInvDetail(item: PendingAddInvSkuItem) {
+  pendingAddInvDetailSku.value = item.local_sku
+  pendingAddInvDetail.value = null
+  pendingAddInvDetailLoading.value = true
+  try {
+    pendingAddInvDetail.value = await api.oversellPendingAddInvDetail(item.local_sku)
+    if (pendingAddInvQtyDraft.value[item.local_sku] == null) {
+      pendingAddInvQtyDraft.value[item.local_sku] =
+        item.suggested_qty_per_link > 0 ? item.suggested_qty_per_link : 100
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载链接详情失败'
+  } finally {
+    pendingAddInvDetailLoading.value = false
+  }
+}
+
+function closePendingAddInvDetail() {
+  pendingAddInvDetailSku.value = null
+  pendingAddInvDetail.value = null
+}
+
+async function dismissPendingAddInvSku(item: PendingAddInvSkuItem) {
+  const ok = window.confirm(`从清单中移除 SKU「${item.local_sku}」？\n（可重新扫描后恢复，除非再次手动移除）`)
+  if (!ok) return
+  try {
+    await api.oversellPendingAddInvDismiss(item.local_sku)
+    pendingAddInvItems.value = pendingAddInvItems.value.filter(
+      (x) => x.local_sku !== item.local_sku,
+    )
+    if (pendingAddInvDetailSku.value === item.local_sku) closePendingAddInvDetail()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '移除失败'
+  }
+}
+
+function pendingAddInvQtyFor(item: PendingAddInvSkuItem) {
+  const draft = pendingAddInvQtyDraft.value[item.local_sku]
+  if (draft != null && Number.isFinite(Number(draft))) return Math.max(0, Math.round(Number(draft)))
+  return Math.max(1, item.suggested_qty_per_link || item.langex_avail || 1)
+}
+
+const pendingAddInvFilterTokens = computed(() => {
+  const raw = pendingAddInvSkuFilter.value.trim()
+  if (!raw) return [] as string[]
+  return raw
+    .split(/[,;\s\n]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+})
+
+const pendingAddInvFilteredItems = computed(() => {
+  const tokens = pendingAddInvFilterTokens.value
+  if (!tokens.length) return pendingAddInvItems.value
+  return pendingAddInvItems.value.filter((item) => {
+    const sku = String(item.local_sku || '').toLowerCase()
+    return tokens.some((t) => sku.includes(t))
+  })
+})
+
+const pendingAddInvSelectedCount = computed(() =>
+  pendingAddInvFilteredItems.value.filter((x) => pendingAddInvSelected.value[x.local_sku]).length,
+)
+
+const pendingAddInvAllSelected = computed({
+  get() {
+    if (!pendingAddInvFilteredItems.value.length) return false
+    return pendingAddInvFilteredItems.value.every(
+      (x) => pendingAddInvSelected.value[x.local_sku],
+    )
+  },
+  set(v: boolean) {
+    togglePendingAddInvSelectAll(v)
+  },
+})
+
+function clearPendingAddInvSkuFilter() {
+  pendingAddInvSkuFilter.value = ''
+}
+
+function togglePendingAddInvSelectAll(checked?: boolean) {
+  const on = checked ?? !pendingAddInvAllSelected.value
+  const next = { ...pendingAddInvSelected.value }
+  for (const item of pendingAddInvFilteredItems.value) {
+    next[item.local_sku] = on
+  }
+  pendingAddInvSelected.value = next
+}
+
+function togglePendingAddInvRow(sku: string) {
+  pendingAddInvSelected.value = {
+    ...pendingAddInvSelected.value,
+    [sku]: !pendingAddInvSelected.value[sku],
+  }
+}
+
+async function applyPendingAddInvBulkSet(
+  item: PendingAddInvSkuItem,
+  opts?: { reloadAfter?: boolean },
+) {
+  const qty = pendingAddInvQtyFor(item)
+  pendingAddInvBulkBusy.value = item.local_sku
+  try {
+    const res = await api.oversellSkuLinksBulkSetInventory({
+      local_sku: item.local_sku,
+      quantity: qty,
+    })
+    actionMsg.value =
+      res.note ||
+      `已更新 ${item.local_sku}：${res.success_count}/${res.link_update_count} 条 → ${qty}`
+    if (opts?.reloadAfter !== false) {
+      removePendingAddInvSkuFromList(item.local_sku)
+    }
+    return { ok: true as const, res }
+  } catch (e) {
+    return {
+      ok: false as const,
+      error: e instanceof Error ? e.message : '加库存失败',
+    }
+  } finally {
+    if (pendingAddInvBulkBusy.value === item.local_sku) {
+      pendingAddInvBulkBusy.value = null
+    }
+  }
+}
+
+async function onPendingAddInvBatchApply(useAll = false) {
+  if (!isSuperAdmin.value || pendingAddInvBatchApplyBusy.value) return
+  const targets = useAll
+    ? [...pendingAddInvItems.value]
+    : pendingAddInvItems.value.filter((x) => pendingAddInvSelected.value[x.local_sku])
+  if (!targets.length) {
+    error.value = useAll ? '清单为空' : '请先勾选要执行的 SKU'
+    return
+  }
+  const totalLinks = targets.reduce((n, x) => n + (x.zero_link_count || 0), 0)
+  const ok = window.confirm(
+    `确认批量加库存？\n` +
+      `SKU 数：${targets.length}\n` +
+      `零库存链接约：${totalLinks} 条\n` +
+      `各 SKU 按右侧数量（默认建议值）写入 TikTok 虚拟库存。\n` +
+      `（真实调用 API，请确保 Worker 在线）`,
+  )
+  if (!ok) return
+
+  pendingAddInvBatchApplyBusy.value = true
+  pendingAddInvBatchProgress.value = { done: 0, total: targets.length, sku: '', ok: 0, fail: 0 }
+  pendingAddInvLoadError.value = null
+  let okCount = 0
+  let failCount = 0
+  const errors: string[] = []
+
+  for (let i = 0; i < targets.length; i++) {
+    const item = targets[i]
+    pendingAddInvBatchProgress.value = {
+      done: i,
+      total: targets.length,
+      sku: item.local_sku,
+      ok: okCount,
+      fail: failCount,
+    }
+    const result = await applyPendingAddInvBulkSet(item, { reloadAfter: false })
+    if (result.ok) {
+      okCount += 1
+      removePendingAddInvSkuFromList(item.local_sku)
+    } else {
+      failCount += 1
+      errors.push(`${item.local_sku}: ${result.error}`)
+    }
+    pendingAddInvBatchProgress.value = {
+      done: i + 1,
+      total: targets.length,
+      sku: item.local_sku,
+      ok: okCount,
+      fail: failCount,
+    }
+  }
+
+  pendingAddInvBatchApplyBusy.value = false
+  pendingAddInvBatchProgress.value = null
+  actionMsg.value = `批量加库存完成：成功 ${okCount}，失败 ${failCount} / ${targets.length} 个 SKU`
+  if (errors.length) {
+    pendingAddInvLoadError.value = errors.slice(0, 5).join('\n') + (errors.length > 5 ? '\n…' : '')
+  }
+}
+
+async function onPendingAddInvDetailApply() {
+  const sku = pendingAddInvDetailSku.value
+  if (!sku) return
+  const item = pendingAddInvItems.value.find((x) => x.local_sku === sku)
+  if (item) await onPendingAddInvBulkSet(item)
+}
+
+async function onPendingAddInvBulkSet(item: PendingAddInvSkuItem) {
+  if (!isSuperAdmin.value) return
+  const qty = pendingAddInvQtyFor(item)
+  if (!Number.isFinite(qty) || qty < 0) {
+    error.value = '请输入 ≥0 的整数库存'
+    return
+  }
+  const ok = window.confirm(
+    `确认将「${item.local_sku}」下可操作链接虚拟库存设为 ${qty}？\n（真实调用 TikTok API）`,
+  )
+  if (!ok) return
+  const result = await applyPendingAddInvBulkSet(item)
+  if (!result.ok) {
+    error.value = result.error
+  }
+}
+
+function toggleZeroSimSku(sku: string) {
+  zeroSimExpanded.value = { ...zeroSimExpanded.value, [sku]: !zeroSimExpanded.value[sku] }
+}
+
+async function runZeroSimulate() {
+  const text = zeroSimInput.value.trim()
+  if (!text) {
+    error.value = '请输入至少一个 local SKU'
+    return
+  }
+  zeroSimLoading.value = true
+  error.value = null
+  zeroSimResult.value = null
+  try {
+    const data = await api.oversellSkuLinksZeroSimulate({ text })
+    zeroSimResult.value = data
+    const exp: Record<string, boolean> = {}
+    for (const item of data.items || []) {
+      if (
+        item.would_zero_count > 0 ||
+        item.blocked ||
+        item.skipped_already_zero_count > 0
+      ) {
+        exp[item.local_sku] = true
+      }
+    }
+    zeroSimExpanded.value = exp
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '调零演练失败'
+  } finally {
+    zeroSimLoading.value = false
+  }
+}
+
+function zeroSimFlatLinks(item: ZeroSimulateSkuItem) {
+  const rows = [...(item.links || [])]
+  for (const r of item.incomplete || []) rows.push(r)
+  for (const r of item.rejected_cross_community || []) rows.push(r)
+  return rows
+}
 
 function linkKey(g: SkuLinkGroup, lk: SkuLinkItem) {
   return `${g.local_sku}|${lk.shop_id}|${lk.product_id}|${lk.sku_id}`
@@ -221,7 +823,44 @@ async function loadLinksForSku(g: SkuLinkGroup) {
   }
 }
 
-async function refreshInventoryForSku(g: SkuLinkGroup) {
+function applyInventoryResultsToGroup(
+  g: SkuLinkGroup,
+  items: Array<{
+    shop_id: string
+    product_id: string
+    sku_id: string
+    inventory?: number | null
+    error?: string | null
+    product_status?: string | null
+    ok?: boolean
+  }>,
+) {
+  const map = new Map(
+    items.map((it) => [`${it.shop_id}|${it.product_id}|${it.sku_id}`, it]),
+  )
+  const nowIso = new Date().toISOString()
+  g.links = g.links.map((lk) => {
+    const hit = map.get(`${lk.shop_id}|${lk.product_id}|${lk.sku_id}`)
+    if (!hit) return lk
+    const next = {
+      ...lk,
+      inventory: hit.inventory ?? null,
+      inventory_error: hit.error || null,
+      product_status: hit.product_status || null,
+      inventory_fetched_at: nowIso,
+    }
+    const k = linkKey(g, next)
+    if (hit.inventory != null) editQty.value[k] = Number(hit.inventory)
+    return next
+  })
+  g.inventory_cached = true
+  g.inventory_fetched_at = nowIso
+}
+
+async function refreshInventoryForSku(
+  g: SkuLinkGroup,
+  opts?: { silentMsg?: boolean },
+) {
   if (!g.links_loaded) {
     await loadLinksForSku(g)
   }
@@ -232,42 +871,32 @@ async function refreshInventoryForSku(g: SkuLinkGroup) {
   }
   invLoading.value = { ...invLoading.value, [g.local_sku]: true }
   error.value = null
+  const payloads = links.map((lk) => ({
+    shop_id: lk.shop_id,
+    product_id: lk.product_id,
+    sku_id: lk.sku_id,
+  }))
+  let totalFetched = 0
   try {
-    const res = await api.oversellSkuLinksFetchInventory(
-      links.map((lk) => ({
-        shop_id: lk.shop_id,
-        product_id: lk.product_id,
-        sku_id: lk.sku_id,
-      })),
-    )
-    const map = new Map(
-      res.items.map((it) => [
-        `${it.shop_id}|${it.product_id}|${it.sku_id}`,
-        it,
-      ]),
-    )
-    const nowIso = new Date().toISOString()
-    g.links = g.links.map((lk) => {
-      const hit = map.get(`${lk.shop_id}|${lk.product_id}|${lk.sku_id}`)
-      if (!hit) return lk
-      const next = {
-        ...lk,
-        inventory: hit.inventory,
-        inventory_error: hit.error || null,
-        product_status: hit.product_status || null,
-        inventory_fetched_at: nowIso,
-      }
-      const k = linkKey(g, next)
-      if (hit.inventory != null) editQty.value[k] = Number(hit.inventory)
-      return next
-    })
-    g.inventory_cached = true
-    g.inventory_fetched_at = nowIso
-    actionMsg.value = `已刷新 ${g.local_sku} 线上库存（${res.count} 条）`
+    for (let i = 0; i < payloads.length; i += REFRESH_CHUNK) {
+      const chunk = payloads.slice(i, i + REFRESH_CHUNK)
+      const done = Math.min(i + chunk.length, payloads.length)
+      invProgress.value = { ...invProgress.value, [g.local_sku]: `${done}/${payloads.length}` }
+      const res = await api.oversellSkuLinksFetchInventory(chunk)
+      applyInventoryResultsToGroup(g, res.items)
+      totalFetched += res.count
+    }
+    if (!opts?.silentMsg) {
+      actionMsg.value = `已刷新 ${g.local_sku} 线上库存（${totalFetched}/${payloads.length} 条）`
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : '刷新线上库存失败'
+    throw e
   } finally {
     invLoading.value = { ...invLoading.value, [g.local_sku]: false }
+    const next = { ...invProgress.value }
+    delete next[g.local_sku]
+    invProgress.value = next
   }
 }
 
@@ -314,8 +943,12 @@ async function onBulkSetInventory(g: SkuLinkGroup, ev?: Event) {
       res.note ||
       `已更新 ${g.local_sku}：${res.success_count}/${res.link_update_count} 条 → ${Math.round(qty)}`
     expanded.value = { ...expanded.value, [g.local_sku]: true }
-    await loadLinksForSku(g)
-    await refreshInventoryForSku(g)
+    try {
+      await refreshInventoryForSku(g, { silentMsg: true })
+      actionMsg.value = `${actionMsg.value} · 已同步最新线上库存`
+    } catch {
+      actionMsg.value = `${actionMsg.value} · 加库存完成，但自动刷新库存失败，请手动点「刷新库存」`
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : '一键加库存失败'
   } finally {
@@ -556,24 +1189,44 @@ watch([page, pageSize, availZeroOnly, sortBy], (curr, prev) => {
 onMounted(() => {
   void loadList()
   void resumeActiveZeroJob()
+  window.addEventListener('scroll', onPageScroll, { passive: true })
+})
+onUnmounted(() => {
+  window.removeEventListener('scroll', onPageScroll)
 })
 </script>
 
 <template>
   <div class="sku-links">
-    <header class="hero fade-up">
+    <header class="hero hero-dark accent-blue fade-up">
       <div class="hero-copy">
         <p class="eyebrow">TikTok · SKU Links</p>
         <h1>SKU 链接详情</h1>
         <p class="hero-desc">
           按蓝舸本地 SKU 查看全店<strong>在售</strong>关联链接（来源：订单 / 映射 / 商品同步；仅 ACTIVATE）。
-          调库存同样只处理在售链接。线上库存会缓存；展开只看已保存数据，需要时点「刷新库存」。
+          调库存同样只处理在售链接。线上库存会缓存；「刷新库存」会拉取<strong>全部</strong>可解析链接（分批请求）。
         </p>
       </div>
       <div class="hero-actions">
         <RouterLink class="btn btn-sm btn-ghost-solid" to="/app/tiktok/oversell">
           返回防超卖
         </RouterLink>
+        <button
+          v-if="isSuperAdmin"
+          type="button"
+          class="btn btn-sm btn-ghost-solid"
+          @click="openPendingAddInvModal"
+        >
+          待加库存清单
+        </button>
+        <button
+          v-if="isSuperAdmin"
+          type="button"
+          class="btn btn-sm btn-ghost-solid"
+          @click="openZeroSimModal"
+        >
+          调零演练
+        </button>
         <button
           v-if="isSuperAdmin"
           type="button"
@@ -686,7 +1339,13 @@ onMounted(() => {
 
     <section v-if="!loading" class="sku-list fade-up">
       <article v-if="!productId && !items.length" class="panel empty muted">暂无 SKU</article>
-      <article v-for="g in items" :key="g.local_sku" class="sku-card panel">
+      <article
+        v-for="g in items"
+        :id="`sku-card-${encodeURIComponent(g.local_sku)}`"
+        :key="g.local_sku"
+        class="sku-card panel"
+        :class="{ 'is-expanded': expanded[g.local_sku] }"
+      >
         <div class="sku-head-row">
           <button
             type="button"
@@ -755,7 +1414,16 @@ onMounted(() => {
               :disabled="!!invLoading[g.local_sku] || !!linksLoading[g.local_sku]"
               @click="refreshInventoryForSku(g)"
             >
-              {{ invLoading[g.local_sku] ? '刷新中…' : '刷新库存' }}
+              {{ refreshBtnLabel(g.local_sku) }}
+            </button>
+            <button
+              v-if="expanded[g.local_sku]"
+              type="button"
+              class="btn btn-sm btn-ghost-solid"
+              title="收起链接列表并滚回本 SKU 顶部"
+              @click="collapseSku(g, $event)"
+            >
+              收起
             </button>
             <div v-if="isSuperAdmin" class="bulk-set-row">
               <input
@@ -803,7 +1471,9 @@ onMounted(() => {
 
         <div v-if="expanded[g.local_sku]" class="sku-body">
           <p v-if="linksLoading[g.local_sku]" class="muted small">正在加载链接…</p>
-          <p v-else-if="invLoading[g.local_sku]" class="muted small">正在刷新线上库存…</p>
+          <p v-else-if="invLoading[g.local_sku]" class="muted small">
+            正在刷新线上库存{{ invProgress[g.local_sku] ? `（${invProgress[g.local_sku]}）` : '…' }}
+          </p>
           <p v-else-if="g.inventory_fetched_at" class="muted small">
             库存缓存时间：{{ fmtFetchedAt(g.inventory_fetched_at) }}（点「刷新库存」更新）
           </p>
@@ -895,6 +1565,505 @@ onMounted(() => {
       v-model:page-size="pageSize"
       :total="total"
     />
+
+    <div
+      v-if="zeroSimOpen"
+      class="zero-sim-mask"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="zero-sim-title"
+      @click.self="closeZeroSimModal"
+    >
+      <div class="zero-sim-modal">
+        <header class="zero-sim-head">
+          <div>
+            <h2 id="zero-sim-title">库存调零演练</h2>
+            <p class="muted">
+              完全模拟真实调零选链规则（共同体校验、跨共同体剔除、缺 ID 跳过、缓存已是 0 跳过），<strong>不会修改任何链接库存</strong>。
+            </p>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost-solid" @click="closeZeroSimModal">
+            关闭
+          </button>
+        </header>
+
+        <div class="zero-sim-body">
+          <label class="zero-sim-label">
+            <span>本地 SKU（每行一个，或用逗号分隔）</span>
+            <textarea
+              v-model="zeroSimInput"
+              rows="5"
+              placeholder="BBA006&#10;X057&#10;TK-NMB"
+              spellcheck="false"
+            />
+          </label>
+          <div class="zero-sim-actions">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="zeroSimLoading || !zeroSimInput.trim()"
+              @click="runZeroSimulate"
+            >
+              {{ zeroSimLoading ? '分析中…' : '生成演练清单' }}
+            </button>
+          </div>
+
+          <div v-if="zeroSimResult" class="zero-sim-result">
+            <div class="zero-sim-summary">
+              <span>SKU {{ zeroSimResult.sku_count }}</span>
+              <span>将调零链接 {{ zeroSimResult.would_zero_link_count }}</span>
+              <span>去重后 {{ zeroSimResult.unique_would_zero_link_count }}</span>
+              <span v-if="zeroSimResult.blocked_sku_count">
+                被阻断 SKU {{ zeroSimResult.blocked_sku_count }}
+              </span>
+              <span v-if="zeroSimResult.skipped_already_zero_count">
+                已是0跳过 {{ zeroSimResult.skipped_already_zero_count }}
+              </span>
+              <span v-if="zeroSimResult.incomplete_count">
+                缺ID {{ zeroSimResult.incomplete_count }}
+              </span>
+              <span v-if="zeroSimResult.rejected_cross_community_count">
+                共同体剔除 {{ zeroSimResult.rejected_cross_community_count }}
+              </span>
+            </div>
+
+            <div v-if="!zeroSimResult.items.length" class="muted">无匹配 SKU</div>
+            <div v-for="item in zeroSimResult.items" :key="item.local_sku" class="zero-sim-sku-block">
+              <button
+                type="button"
+                class="zero-sim-sku-head"
+                @click="toggleZeroSimSku(item.local_sku)"
+              >
+                <span class="mono">{{ item.local_sku }}</span>
+                <span class="muted">
+                  共同体 avail={{ item.community_avail }}
+                  · 将调零 {{ item.would_zero_count }}
+                </span>
+                <span v-if="item.blocked" class="sim-blocked">真实调零会被拒绝</span>
+                <span class="chev">{{ zeroSimExpanded[item.local_sku] ? '▾' : '▸' }}</span>
+              </button>
+              <p v-if="item.blocked && item.block_reason" class="sim-block-reason muted">
+                {{ item.block_reason }}
+              </p>
+              <div v-if="zeroSimExpanded[item.local_sku]" class="zero-sim-table-wrap">
+                <table v-if="zeroSimFlatLinks(item).length" class="zero-sim-table">
+                  <thead>
+                    <tr>
+                      <th>状态</th>
+                      <th>店铺</th>
+                      <th>卖家 SKU</th>
+                      <th>商品 ID</th>
+                      <th>SKU ID</th>
+                      <th>当前库存</th>
+                      <th>目标</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(lk, i) in zeroSimFlatLinks(item)" :key="`${item.local_sku}-${i}`">
+                      <td>
+                        <span class="sim-tag" :class="zeroSimStatusClass(lk.status)">
+                          {{ zeroSimStatusLabel(lk.status) }}
+                        </span>
+                      </td>
+                      <td class="mono small">{{ lk.shop_id || '—' }}</td>
+                      <td class="mono small">{{ lk.seller_sku || '—' }}</td>
+                      <td class="mono small">{{ lk.product_id || '—' }}</td>
+                      <td class="mono small">{{ lk.sku_id || '—' }}</td>
+                      <td>
+                        {{
+                          lk.inventory != null
+                            ? lk.inventory
+                            : lk.status === 'would_zero'
+                              ? '未缓存'
+                              : '—'
+                        }}
+                      </td>
+                      <td>{{ lk.target_qty ?? (lk.status === 'would_zero' ? 0 : '—') }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <p v-else class="muted">无可展示链接</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="pendingAddInvOpen"
+      class="zero-sim-mask"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="pending-add-inv-title"
+      @click.self="closePendingAddInvModal"
+    >
+      <div class="zero-sim-modal pending-add-inv-modal">
+        <header class="zero-sim-head">
+          <div>
+            <h2 id="pending-add-inv-title">待加库存链接清单</h2>
+            <p class="muted">
+              仅处理<strong>蓝舸库存 &gt;5</strong> 的 SKU：点击「加载」会<strong>全量刷新</strong> TikTok 线上库存并重新生成清单（替换当前列表；蓝舸 ≤5 的 SKU 不纳入清单）。
+            </p>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost-solid" @click="closePendingAddInvModal">
+            关闭
+          </button>
+        </header>
+
+        <div class="zero-sim-body">
+          <div v-if="pendingAddInvLoadError" class="banner-error" role="alert">
+            {{ pendingAddInvLoadError }}
+          </div>
+
+          <div class="zero-sim-actions pending-add-inv-toolbar">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="pendingAddInvScanBusy"
+              @click="onScanPendingAddInv"
+            >
+              {{
+                pendingAddInvScanBusy
+                  ? pendingAddInvProgress
+                    ? `${pendingAddInvPhaseLabel(pendingAddInvPhase)} ${Math.round(pendingAddInvProgress.pct)}%`
+                    : '执行中…'
+                  : '加载待加库存链接清单'
+              }}
+            </button>
+            <button
+              v-if="isSuperAdmin && pendingAddInvScanBusy && pendingAddInvActiveJobId"
+              type="button"
+              class="btn btn-sm btn-ghost-solid danger-text"
+              :disabled="pendingAddInvCancelling"
+              @click="onCancelPendingAddInv"
+            >
+              {{ pendingAddInvCancelBtnLabel() }}
+            </button>
+          </div>
+
+          <div v-if="pendingAddInvProgress" class="pending-add-inv-progress">
+            <div class="pending-add-inv-progress-meta">
+              <span>{{ pendingAddInvPhaseLabel(pendingAddInvPhase) }}</span>
+              <span>
+                <template v-if="pendingAddInvProgress.total">
+                  {{ pendingAddInvProgress.done ?? 0 }}/{{ pendingAddInvProgress.total }}
+                  ·
+                </template>
+                {{ Math.round(pendingAddInvProgress.pct) }}%
+              </span>
+            </div>
+            <div class="pending-add-inv-progress-track" aria-hidden="true">
+              <div
+                class="pending-add-inv-progress-bar"
+                :style="{ width: `${Math.min(100, Math.max(0, pendingAddInvProgress.pct))}%` }"
+              />
+            </div>
+            <p class="muted small">{{ pendingAddInvProgress.text }}</p>
+          </div>
+
+          <div v-if="pendingAddInvSummary" class="zero-sim-summary">
+            <span v-if="pendingAddInvSummary.scanned_at">
+              扫描于 {{ pendingAddInvSummary.scanned_at.replace('T', ' ').slice(0, 19) }}
+            </span>
+            <span>可见 SKU {{ pendingAddInvSummary.visible_zero_link_skus ?? pendingAddInvItems.length }}</span>
+            <span>零库存链接 {{ pendingAddInvSummary.visible_zero_links ?? 0 }}</span>
+            <span v-if="pendingAddInvSummary.excluded_low_stock_skus != null">
+              排除蓝舸≤{{ pendingAddInvSummary.skip_langex_max ?? 5 }}
+              {{ pendingAddInvSummary.excluded_low_stock_skus }} 个 SKU
+            </span>
+            <span v-if="pendingAddInvSummary.refresh?.skipped_low_stock_skus != null">
+              低库存跳过刷新 {{ pendingAddInvSummary.refresh.skipped_low_stock_skus }} 个 SKU
+            </span>
+            <span v-if="pendingAddInvSummary.refresh?.products_refreshed != null">
+              已刷新 {{ pendingAddInvSummary.refresh.products_refreshed }} 个商品
+            </span>
+            <span v-else-if="pendingAddInvSummary.refresh?.links_refreshed != null">
+              已刷新 {{ pendingAddInvSummary.refresh.links_refreshed }} 条链接
+            </span>
+          </div>
+          <p v-else-if="!pendingAddInvScanBusy && !pendingAddInvLoadError" class="muted">
+            尚未加载。点击上方按钮：先刷新有库存 SKU 的线上库存，再生成清单（后台异步，带进度条）。
+          </p>
+
+          <template v-if="!pendingAddInvDetailSku">
+            <div v-if="!pendingAddInvItems.length && !pendingAddInvScanBusy" class="muted">
+              暂无待加库存 SKU（或均已忽略）。
+            </div>
+
+            <div
+              v-if="pendingAddInvItems.length"
+              class="pending-add-inv-filter-bar"
+            >
+              <label class="pending-add-inv-filter-label" for="pending-add-inv-sku-filter">
+                本地 SKU 筛选
+              </label>
+              <input
+                id="pending-add-inv-sku-filter"
+                v-model="pendingAddInvSkuFilter"
+                type="search"
+                class="pending-add-inv-filter-input"
+                placeholder="输入 SKU 关键字，多个可用逗号或空格分隔"
+                autocomplete="off"
+              />
+              <button
+                v-if="pendingAddInvSkuFilter.trim()"
+                type="button"
+                class="btn btn-sm btn-ghost-solid"
+                @click="clearPendingAddInvSkuFilter"
+              >
+                清除
+              </button>
+              <span class="muted small pending-add-inv-filter-meta">
+                显示 {{ pendingAddInvFilteredItems.length }} / {{ pendingAddInvItems.length }}
+              </span>
+            </div>
+
+            <div
+              v-if="pendingAddInvItems.length && !pendingAddInvFilteredItems.length"
+              class="muted pending-add-inv-filter-empty"
+            >
+              无匹配的本地 SKU，请调整筛选条件。
+            </div>
+
+            <div
+              v-if="isSuperAdmin && pendingAddInvFilteredItems.length"
+              class="pending-add-inv-batch-bar"
+            >
+              <label class="pending-add-inv-check">
+                <input v-model="pendingAddInvAllSelected" type="checkbox" />
+                全选当前筛选
+              </label>
+              <span class="muted small">
+                已选 {{ pendingAddInvSelectedCount }} / {{ pendingAddInvFilteredItems.length }}
+              </span>
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                :disabled="
+                  pendingAddInvBatchApplyBusy ||
+                  pendingAddInvScanBusy ||
+                  !pendingAddInvSelectedCount
+                "
+                @click="onPendingAddInvBatchApply(false)"
+              >
+                {{
+                  pendingAddInvBatchApplyBusy
+                    ? '批量执行中…'
+                    : `批量加库存（${pendingAddInvSelectedCount}）`
+                }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-ghost-solid"
+                :disabled="
+                  pendingAddInvBatchApplyBusy || pendingAddInvScanBusy || !pendingAddInvItems.length
+                "
+                @click="onPendingAddInvBatchApply(true)"
+              >
+                全部加库存（清单全体）
+              </button>
+            </div>
+
+            <div v-if="pendingAddInvBatchProgress" class="pending-add-inv-progress">
+              <div class="pending-add-inv-progress-meta">
+                <span>批量加库存</span>
+                <span>
+                  {{ pendingAddInvBatchProgress.done }}/{{ pendingAddInvBatchProgress.total }}
+                  · 成功 {{ pendingAddInvBatchProgress.ok }} / 失败
+                  {{ pendingAddInvBatchProgress.fail }}
+                </span>
+              </div>
+              <div class="pending-add-inv-progress-track" aria-hidden="true">
+                <div
+                  class="pending-add-inv-progress-bar pending-add-inv-progress-bar--apply"
+                  :style="{
+                    width: `${Math.min(
+                      100,
+                      (pendingAddInvBatchProgress.done /
+                        Math.max(1, pendingAddInvBatchProgress.total)) *
+                        100,
+                    )}%`,
+                  }"
+                />
+              </div>
+              <p v-if="pendingAddInvBatchProgress.sku" class="muted small mono">
+                正在处理 {{ pendingAddInvBatchProgress.sku }}
+              </p>
+            </div>
+
+            <div v-if="pendingAddInvFilteredItems.length" class="pending-add-inv-table-wrap">
+              <table class="pending-add-inv-table">
+                <thead>
+                  <tr>
+                    <th v-if="isSuperAdmin" class="col-check" />
+                    <th>本地 SKU</th>
+                    <th class="col-num">蓝舸库存</th>
+                    <th class="col-num">零库存链接</th>
+                    <th v-if="isSuperAdmin" class="col-qty">加库存数量</th>
+                    <th class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in pendingAddInvFilteredItems" :key="item.local_sku">
+                    <td v-if="isSuperAdmin" class="col-check">
+                      <input
+                        type="checkbox"
+                        :checked="!!pendingAddInvSelected[item.local_sku]"
+                        @change="togglePendingAddInvRow(item.local_sku)"
+                      />
+                    </td>
+                    <td class="mono">{{ item.local_sku }}</td>
+                    <td class="num">{{ item.langex_avail }}</td>
+                    <td class="num">{{ item.zero_link_count }}</td>
+                    <td v-if="isSuperAdmin" class="col-qty">
+                      <input
+                        v-model.number="pendingAddInvQtyDraft[item.local_sku]"
+                        type="number"
+                        min="0"
+                        step="1"
+                        class="qty-input bulk-qty-input"
+                        aria-label="加库存数量"
+                      />
+                    </td>
+                    <td class="col-actions">
+                      <div class="pending-add-inv-action-row">
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-ghost-solid"
+                          @click="openPendingAddInvDetail(item)"
+                        >
+                          查看链接
+                        </button>
+                        <template v-if="isSuperAdmin">
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-primary"
+                            :disabled="
+                              pendingAddInvBulkBusy === item.local_sku ||
+                              pendingAddInvBatchApplyBusy
+                            "
+                            @click="onPendingAddInvBulkSet(item)"
+                          >
+                            {{
+                              pendingAddInvBulkBusy === item.local_sku ? '执行中…' : '加库存'
+                            }}
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-ghost-solid danger-text"
+                            title="从清单移除"
+                            @click="dismissPendingAddInvSku(item)"
+                          >
+                            移除
+                          </button>
+                        </template>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="pending-add-inv-detail-head">
+              <button type="button" class="btn btn-sm btn-ghost-solid" @click="closePendingAddInvDetail">
+                ← 返回清单
+              </button>
+              <span class="mono">{{ pendingAddInvDetailSku }}</span>
+              <span v-if="pendingAddInvDetail" class="muted">
+                蓝舸 {{ pendingAddInvDetail.langex_avail }} · 链接
+                {{ pendingAddInvDetail.link_count }}（可操作 {{ pendingAddInvDetail.operable_count }}）
+              </span>
+              <div
+                v-if="isSuperAdmin && pendingAddInvDetailSku"
+                class="pending-add-inv-action-row pending-add-inv-detail-actions"
+              >
+                <input
+                  v-model.number="pendingAddInvQtyDraft[pendingAddInvDetailSku]"
+                  type="number"
+                  min="0"
+                  step="1"
+                  class="qty-input bulk-qty-input"
+                  aria-label="加库存数量"
+                />
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  :disabled="
+                    pendingAddInvBulkBusy === pendingAddInvDetailSku ||
+                    pendingAddInvBatchApplyBusy
+                  "
+                  @click="onPendingAddInvDetailApply"
+                >
+                  {{
+                    pendingAddInvBulkBusy === pendingAddInvDetailSku ? '执行中…' : '本 SKU 加库存'
+                  }}
+                </button>
+              </div>
+            </div>
+            <p v-if="pendingAddInvDetailLoading" class="muted">加载链接详情…</p>
+            <div v-else-if="pendingAddInvDetail" class="zero-sim-table-wrap">
+              <table class="zero-sim-table">
+                <thead>
+                  <tr>
+                    <th>店铺</th>
+                    <th>卖家 SKU</th>
+                    <th>本地 SKU</th>
+                    <th>商品链接</th>
+                    <th>线上库存</th>
+                    <th>建议加库存</th>
+                    <th>备注</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(lk, i) in pendingAddInvDetail.links" :key="`${lk.sku_id}-${i}`">
+                    <td>{{ lk.shop_name || lk.shop_id || '—' }}</td>
+                    <td class="mono small">{{ lk.seller_sku || '—' }}</td>
+                    <td class="mono small">{{ lk.local_sku || '—' }}</td>
+                    <td class="small">
+                      <RouterLink
+                        v-if="lk.product_url"
+                        :to="lk.product_url"
+                        target="_blank"
+                      >
+                        {{ lk.product_id || '打开' }}
+                      </RouterLink>
+                      <a
+                        v-if="lk.tiktok_edit_url"
+                        :href="lk.tiktok_edit_url"
+                        target="_blank"
+                        rel="noopener"
+                        class="muted"
+                      >卖家后台</a>
+                    </td>
+                    <td class="num">{{ lk.online_inventory }}</td>
+                    <td class="num">{{ lk.suggested_add_qty }}</td>
+                    <td class="small muted">
+                      <span v-if="!lk.operable">共同体剔除</span>
+                      <span v-else-if="lk.combo_blocked">组合缺货</span>
+                      <span v-else-if="lk.is_combo_seller">组合</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <button
+      v-show="showBackTop"
+      type="button"
+      class="back-top-btn"
+      title="回到页面顶部"
+      aria-label="回到页面顶部"
+      @click="scrollToTop"
+    >
+      ↑ 顶部
+    </button>
   </div>
 </template>
 

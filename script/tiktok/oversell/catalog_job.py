@@ -140,6 +140,8 @@ def start_schedules(
     _setup_django()
     from django_celery_beat.models import PeriodicTask, PeriodicTasks
 
+    from multi_platform_project.celery_queues import QUEUE_HEAVY
+
     params = resolve_schedule_params()
     if full_hour is not None:
         params["full_hour"] = int(full_hour)
@@ -163,6 +165,7 @@ def start_schedules(
         name=FULL_PERIODIC_NAME,
         defaults={
             "task": FULL_CELERY_NAME,
+            "queue": QUEUE_HEAVY,
             "crontab": full_sched,
             "interval": None,
             "enabled": full_on,
@@ -174,6 +177,7 @@ def start_schedules(
         name=INCR_PERIODIC_NAME,
         defaults={
             "task": INCR_CELERY_NAME,
+            "queue": QUEUE_HEAVY,
             "crontab": incr_sched,
             "interval": None,
             "enabled": incr_on,

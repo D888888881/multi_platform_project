@@ -151,6 +151,29 @@ def parse_date(value: str | date | None) -> date | None:
         return None
 
 
+def inventory_managed_product_tag(product_tag: str | None) -> bool:
+    """纳入库存预警/滞销管理的自定义标签：主推、新品、清货、未填标签。"""
+    custom = (product_tag or "").strip()
+    if not custom:
+        return True
+    return custom in {"主推", "新品", "清货"}
+
+
+def adjust_sales_tag_for_product_tag(sales_tag: str, product_tag: str | None) -> str:
+    """系统销量标签需尊重产品信息里的自定义标签。"""
+    tag = normalize_sales_tag(sales_tag)
+    custom = (product_tag or "").strip()
+    if not custom:
+        return tag
+    if custom == "停售":
+        return "停售"
+    if custom == "清货":
+        return "滞销"
+    if custom == "新品" and tag == "畅销":
+        return "正常"
+    return tag
+
+
 def compute_sku_metrics(
     local_sku: str,
     *,
@@ -161,6 +184,7 @@ def compute_sku_metrics(
     first_sale_date: str | date | None = None,
     today: date | None = None,
     apply_safety_buffer: bool = True,
+    product_tag: str | None = None,
 ) -> SkuMetrics:
     today = today or date.today()
     v = weighted_velocity(sold_3d, sold_7d, sold_14d)
@@ -170,6 +194,8 @@ def compute_sku_metrics(
     )
     d = days_left(decision_avail, v)
     first = parse_date(first_sale_date)
+    base_tag = normalize_sales_tag(sales_tag_from_bands(v, d))
+    final_tag = adjust_sales_tag_for_product_tag(base_tag, product_tag)
     return SkuMetrics(
         local_sku=local_sku,
         avail=decision_avail,  # 标签/动作用含缓冲后的可卖库存
@@ -178,7 +204,7 @@ def compute_sku_metrics(
         sold_14d=float(sold_14d),
         v=round(v, 4),
         days_left=None if d is None else round(d, 2),
-        sales_tag=normalize_sales_tag(sales_tag_from_bands(v, d)),
+        sales_tag=final_tag,
         life_tag=life_tag(first, today),
         first_sale_date=first.isoformat() if first else None,
         v_band=v_band(v),

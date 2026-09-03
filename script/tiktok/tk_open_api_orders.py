@@ -19,11 +19,28 @@ OPEN_API_STATUS_MAP = {
     "CANCELLED": "已取消",
 }
 
+# 已是中文的 TK 状态原样返回
+_KNOWN_CN_STATUS = frozenset(OPEN_API_STATUS_MAP.values())
+
 
 def map_open_api_status(status: str | None) -> str:
+    """Open API / OrderLine 英文状态 → 中文展示。"""
     if not status:
         return ""
-    return OPEN_API_STATUS_MAP.get(status.upper(), status)
+    s = str(status).strip()
+    if not s:
+        return ""
+    if s in _KNOWN_CN_STATUS:
+        return s
+    mapped = OPEN_API_STATUS_MAP.get(s.upper())
+    if mapped:
+        return mapped
+    # 兼容带前缀/后缀的原始值
+    upper = s.upper()
+    for key, label in OPEN_API_STATUS_MAP.items():
+        if key in upper:
+            return label
+    return s
 
 
 def _safe_float(value) -> float:

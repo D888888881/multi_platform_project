@@ -5,11 +5,17 @@ import Login from '../pages/Login.vue'
 import Register from '../pages/Register.vue'
 import Profile from '../pages/Profile.vue'
 import Dashboard from '../pages/platform/Dashboard.vue'
+import TikTokOverview from '../pages/tiktok/TikTokOverview.vue'
 import Oversell from '../pages/tiktok/Oversell.vue'
 import SkuLinks from '../pages/tiktok/SkuLinks.vue'
 import Profit from '../pages/tiktok/Profit.vue'
 import ProfitConfig from '../pages/tiktok/ProfitConfig.vue'
+import OperatorPerformanceConfig from '../pages/tiktok/OperatorPerformanceConfig.vue'
 import MappingRules from '../pages/tiktok/MappingRules.vue'
+import SellerSkuMaps from '../pages/tiktok/SellerSkuMaps.vue'
+import SupplyDashboard from '../pages/tiktok/SupplyDashboard.vue'
+import Outbound from '../pages/tiktok/Outbound.vue'
+import Sku360 from '../pages/tiktok/Sku360.vue'
 import Messages from '../pages/tiktok/Messages.vue'
 import StockoutLogs from '../pages/tiktok/StockoutLogs.vue'
 import AdjustmentLogs from '../pages/tiktok/AdjustmentLogs.vue'
@@ -64,9 +70,8 @@ export const router = createRouter({
         {
           path: 'home',
           name: 'tiktok-home',
-          component: Dashboard,
-          props: { platformId: 'tiktok' },
-          meta: { title: '首页', platform: 'tiktok' },
+          component: TikTokOverview,
+          meta: { title: '总览大盘', platform: 'tiktok', superAdmin: true },
         },
         {
           path: 'shops',
@@ -127,6 +132,16 @@ export const router = createRouter({
           },
         },
         {
+          path: 'config/operator-performance',
+          name: 'tiktok-operator-performance-config',
+          component: OperatorPerformanceConfig,
+          meta: {
+            title: '运营业绩配置',
+            platform: 'tiktok',
+            financeOrSuper: true,
+          },
+        },
+        {
           path: 'config/mapping',
           name: 'tiktok-mapping-rules',
           component: MappingRules,
@@ -136,15 +151,35 @@ export const router = createRouter({
           },
         },
         {
-          path: 'orders',
-          redirect: '/app/tiktok/profit',
+          path: 'config/outbound',
+          name: 'tiktok-outbound',
+          component: Outbound,
+          meta: { title: '出库匹配', platform: 'tiktok' },
         },
         {
           path: 'outbound',
-          name: 'tiktok-outbound',
-          component: ModuleSoon,
-          props: { title: '出库匹配', platform: 'TikTok' },
-          meta: { title: '出库匹配', platform: 'tiktok' },
+          redirect: { name: 'tiktok-outbound' },
+        },
+        {
+          path: 'config/seller-sku-maps',
+          name: 'tiktok-seller-sku-maps',
+          component: SellerSkuMaps,
+          meta: {
+            title: '卖家 SKU 映射',
+            platform: 'tiktok',
+          },
+        },
+        {
+          path: 'supply',
+          name: 'tiktok-supply',
+          component: SupplyDashboard,
+          meta: { title: '供应链仪表盘', platform: 'tiktok' },
+        },
+        {
+          path: 'sku-360',
+          name: 'tiktok-sku-360',
+          component: Sku360,
+          meta: { title: 'SKU 360', platform: 'tiktok' },
         },
       ],
     },
@@ -222,7 +257,7 @@ router.beforeEach(async (to) => {
       return { path: '/login', query: { redirect: to.fullPath } }
     }
     if (to.meta.superAdmin && !isSuperAdmin.value) {
-      return '/app/tiktok/home'
+      return '/app/tiktok/leaderboard'
     }
     if (
       to.meta.financeOrSuper &&
@@ -231,12 +266,11 @@ router.beforeEach(async (to) => {
     ) {
       return '/app/tiktok/profit'
     }
-    // 财务不可进消息 / 出库等运营页（店铺管理可进，用于佣金与账号费配置）
+    // 财务不可进消息等运营页（店铺管理可进，用于佣金与账号费配置）
     if (isFinance.value && !isSuperAdmin.value) {
       const blocked = [
         '/app/tiktok/messages',
         '/app/tiktok/stockout-logs',
-        '/app/tiktok/outbound',
       ]
       if (blocked.some((p) => to.path.startsWith(p))) {
         return '/app/tiktok/leaderboard'

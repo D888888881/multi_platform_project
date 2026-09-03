@@ -26,8 +26,13 @@ ORDER_LOOKBACK_DAYS = 14  # 首次全量回看天数
 ORDER_INCREMENTAL_OVERLAP_HOURS = 6  # 增量时再回看 N 小时防漏
 OUTBOUND_LOOKBACK_DAYS = 14  # 首次全量回看天数
 OUTBOUND_INCREMENTAL_OVERLAP_DAYS = 1  # 增量时再回看 1 天，防漏单
+LANGEX_OUTBOUND_LAST_DATE = "langex_outbound_last_date"
+LINGXING_OUTBOUND_LAST_DATE = "lingxing_outbound_last_date"
+XINHONG_OUTBOUND_LAST_DATE = "xinhong_outbound_last_date"
 # 蓝舸库存：默认仅首次（或 --full-stock）全量同步；之后靠新订单本地扣减
 STOCK_BASELINE_CURSOR = "langex_stock_baseline_at"
+LINGXING_STOCK_BASELINE_CURSOR = "lingxing_stock_baseline_at"
+XINHONG_STOCK_BASELINE_CURSOR = "xinhong_stock_baseline_at"
 # 距上次蓝舸全量同步超过该小时数则自动对账（防补货/调拨漂移）
 STOCK_RECONCILE_HOURS = 24
 # 可卖决策用的安全缓冲：effective_avail = max(0, avail - max(件数, V*天数))
@@ -36,8 +41,7 @@ STOCK_SAFETY_BUFFER_DAYS = 1.0
 DRY_RUN = True  # True：只生成动作，不调 TikTok 虚拟库存
 # 自动调库存：True 时 command 类消息创建后自动执行（是否真改线上仍受 DRY_RUN 约束）
 AUTO_ADJUST_INVENTORY = False
-# 蓝舸补货：已改为仅门户「刷新蓝舸库存」勾选「同时推送补货」手动触发；
-# 轮询同步固定 skip_replenish。保留常量=False 仅兼容旧调用/旧 DB 残留键。
+# 蓝舸补货：库存同步只打待补标记；门户「待补货清单 → 执行补货」手动推 TikTok
 AUTO_REPLENISH_INVENTORY = False
 # 补货最小推送量（还原到货量后）；小于此值视为噪声不推
 REPLENISH_MIN_DELTA = 1
@@ -54,6 +58,23 @@ REPLENISH_SHOP_MIN_WORKERS = 2
 REPLENISH_SHOP_CPU_FACTOR = 2
 REPLENISH_SHOP_HARD_CAP = 32
 
+# SKU 链接页：单店内并行改库存（每商品一次 get_product + update）
+INVENTORY_PRODUCT_WORKERS_PER_SHOP = 4
+# 刷新线上库存：按店铺并发拉 get_product 的上限
+INVENTORY_FETCH_MAX_WORKERS = 16
+# 单次 get_product 波次：按商品去重后每批拉多少个 product（避免按链接分批重复请求）
+INVENTORY_FETCH_PRODUCT_BATCH = 400
+# 单次刷新库存 API 最多处理的链接数（防误传超大 body）
+INVENTORY_FETCH_MAX_LINKS = 10000
+# 待加库存清单：近 N 小时内已刷新过库存的链接跳过 API（按链接粒度，非整 SKU）
+PENDING_ADD_INV_CACHE_FRESH_HOURS = 48
+# 待加库存：刷新阶段并发 get_product 上限（heavy 任务可高于门户单次刷新）
+PENDING_ADD_INV_FETCH_MAX_WORKERS = 32
+# 待加库存：蓝舸库存 ≤ 该值的 SKU 不刷新 TikTok 线上库存，且不出现在待加库存清单
+PENDING_ADD_INV_SKIP_REFRESH_LANGEX_MAX = 5
+# 待加库存清单：解析链接时每批 SKU 数（遗留；目录一次扫描后不再使用分批 collect）
+PENDING_ADD_INV_COLLECT_CHUNK = 50
+
 # 飞书：应用机器人发个人消息（按系统用户名匹配飞书员工姓名）
 FEISHU_APP_ID = ""
 FEISHU_APP_SECRET = ""
@@ -61,6 +82,10 @@ FEISHU_APP_SECRET = ""
 FEISHU_NOTIFY_USERNAMES = ""
 # 通讯录缓存最长有效期（小时）；巡检时过期才全量拉取部门人员
 FEISHU_DIR_SYNC_HOURS = 12
+# SKU 链接页：飞书通知链接明细超过该条数时改发 Excel 附件
+FEISHU_SKU_LINKS_NOTIFY_EXCEL_MIN_LINKS = 20
+# 文本模式最多展示链接行数（超出部分提示见 Excel）
+FEISHU_SKU_LINKS_NOTIFY_TEXT_LINK_LIMIT = 30
 
 # TikTok 商品目录全量拉品（Celery Beat；时区固定 Asia/Shanghai）
 PRODUCT_CATALOG_FULL_ENABLED = True

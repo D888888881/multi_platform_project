@@ -26,11 +26,22 @@ HEADWAY_HEADERS = ("头程单价￥", "头程单价", "头程", "headway_price",
 PLATFORM_HEADERS = ("平台", "platform")
 
 _maps_cache: tuple[dict[str, float], dict[str, float]] | None = None
+_catalog_sku_set: set[str] | None = None
+_catalog_sku_ci: dict[str, str] | None = None
+_catalog_tag_map: dict[str, str] | None = None
+_product_manage_sku_set: set[str] | None = None
+_product_manage_sku_ci: dict[str, str] | None = None
 
 
 def invalidate_cost_cache() -> None:
-    global _maps_cache
+    global _maps_cache, _catalog_sku_set, _catalog_sku_ci, _catalog_tag_map
+    global _product_manage_sku_set, _product_manage_sku_ci
     _maps_cache = None
+    _catalog_sku_set = None
+    _catalog_sku_ci = None
+    _catalog_tag_map = None
+    _product_manage_sku_set = None
+    _product_manage_sku_ci = None
     try:
         import tk_profit_calc as calc
 
@@ -279,6 +290,308 @@ def load_price_maps(*, use_cache: bool = True) -> tuple[dict[str, float], dict[s
     if use_cache:
         _maps_cache = (dict(purchase), dict(headway))
     return dict(purchase), dict(headway)
+
+
+def load_catalog_local_sku_set(*, use_cache: bool = True) -> set[str]:
+    """毛利配置「产品信息」Tab 全部 local_sku（货盘白名单）。"""
+    global _catalog_sku_set, _catalog_sku_ci
+    if use_cache and _catalog_sku_set is not None:
+        return set(_catalog_sku_set)
+
+    skus: set[str] = set()
+    ci: dict[str, str] = {}
+    try:
+        from django.apps import apps
+
+        if apps.ready:
+            from oversell_app.models import PurchaseHeadwayCost
+
+            ensure_seeded_from_excel()
+            for raw in PurchaseHeadwayCost.objects.values_list("local_sku", flat=True):
+                sku = _norm_sku(raw)
+                if not sku:
+                    continue
+                skus.add(sku)
+                low = sku.lower()
+                if low not in ci:
+                    ci[low] = sku
+    except Exception:
+        pass
+
+    if not skus:
+        try:
+            for row in read_rows_from_excel():
+                sku = _norm_sku(row.get("local_sku"))
+                if sku:
+                    skus.add(sku)
+                    ci.setdefault(sku.lower(), sku)
+        except Exception:
+            pass
+
+    if use_cache:
+        _catalog_sku_set = set(skus)
+        _catalog_sku_ci = dict(ci)
+    return set(skus)
+
+
+def catalog_local_sku_key(local_sku: str) -> str | None:
+    """若在产品信息白名单内，返回库内规范写法。"""
+    s = _norm_sku(local_sku)
+    if not s:
+        return None
+    skus = load_catalog_local_sku_set()
+    if s in skus:
+        return s
+    ci = _catalog_sku_ci or {}
+    return ci.get(s.lower())
+
+
+def is_catalog_local_sku(local_sku: str) -> bool:
+    """
+    是否为毛利配置「产品信息」中的本地 SKU。
+    多产品映射表成员：其 canonical 在白名单内也算。
+    """
+    key = catalog_local_sku_key(local_sku)
+    if key:
+        return True
+    s = _norm_sku(local_sku)
+    if not s:
+        return False
+    try:
+        from oversell.sku_alias import community_canonical
+
+        canon = _norm_sku(community_canonical(s))
+        if canon and catalog_local_sku_key(canon):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def invalidate_product_manage_cache() -> None:
+    global _product_manage_sku_set, _product_manage_sku_ci
+    _product_manage_sku_set = None
+    _product_manage_sku_ci = None
+
+
+def load_product_manage_sku_set(*, use_cache: bool = True) -> set[str]:
+    """毛利配置「产品管理」Tab 全部 local_sku（多仓主数据）。"""
+    global _product_manage_sku_set, _product_manage_sku_ci
+    if use_cache and _product_manage_sku_set is not None:
+        return set(_product_manage_sku_set)
+
+    skus: set[str] = set()
+    ci: dict[str, str] = {}
+    try:
+        from django.apps import apps
+
+        if apps.ready:
+            from oversell_app.models import LangexProduct
+
+            for raw in LangexProduct.objects.values_list("local_sku", flat=True):
+                sku = _norm_sku(raw)
+                if not sku:
+                    continue
+                skus.add(sku)
+                low = sku.lower()
+                if low not in ci:
+                    ci[low] = sku
+    except Exception:
+        pass
+
+    if use_cache:
+        _product_manage_sku_set = set(skus)
+        _product_manage_sku_ci = dict(ci)
+    return set(skus)
+
+
+def product_manage_local_sku_key(local_sku: str) -> str | None:
+    """若在产品管理白名单内，返回库内规范写法。"""
+    s = _norm_sku(local_sku)
+    if not s:
+        return None
+    skus = load_product_manage_sku_set()
+    if s in skus:
+        return s
+    ci = _product_manage_sku_ci or {}
+    return ci.get(s.lower())
+
+
+def is_product_manage_local_sku(local_sku: str) -> bool:
+    """是否为毛利配置「产品管理」中的本地 SKU。"""
+    if product_manage_local_sku_key(local_sku):
+        return True
+    s = _norm_sku(local_sku)
+    if not s:
+        return False
+    try:
+        from oversell.sku_alias import community_canonical
+
+        canon = _norm_sku(community_canonical(s))
+        if canon and product_manage_local_sku_key(canon):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def known_local_sku_key(local_sku: str) -> str | None:
+    """产品信息或产品管理任一侧白名单内的规范 SKU。"""
+    return catalog_local_sku_key(local_sku) or product_manage_local_sku_key(local_sku)
+
+
+def is_known_local_sku(local_sku: str) -> bool:
+    """
+    是否为有效本地 SKU：产品信息或产品管理任一有即认可。
+    多产品共同体成员：canonical 在任一侧白名单内亦认可。
+    """
+    if is_catalog_local_sku(local_sku):
+        return True
+    if is_product_manage_local_sku(local_sku):
+        return True
+    s = _norm_sku(local_sku)
+    if not s:
+        return False
+    try:
+        from oversell.sku_alias import community_canonical
+
+        canon = _norm_sku(community_canonical(s))
+        if canon and known_local_sku_key(canon):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _norm_product_tag(raw: str | None) -> str:
+    t = str(raw or "").strip()
+    return t if t else "未匹配"
+
+
+def load_catalog_product_tag_map(*, use_cache: bool = True) -> dict[str, str]:
+    """local_sku → 产品标签（毛利配置 / 产品信息）。"""
+    global _catalog_tag_map
+    if use_cache and _catalog_tag_map is not None:
+        return dict(_catalog_tag_map)
+
+    tags: dict[str, str] = {}
+    try:
+        from django.apps import apps
+
+        if apps.ready:
+            from oversell_app.models import PurchaseHeadwayCost
+
+            ensure_seeded_from_excel()
+            for raw_sku, raw_tag in PurchaseHeadwayCost.objects.values_list(
+                "local_sku", "product_tag"
+            ):
+                sku = _norm_sku(raw_sku)
+                if not sku:
+                    continue
+                tags[sku] = _norm_product_tag(raw_tag)
+    except Exception:
+        pass
+
+    if use_cache:
+        _catalog_tag_map = dict(tags)
+    return dict(tags)
+
+
+def catalog_product_tag_options() -> list[str]:
+    """产品信息中出现过的不重复产品标签（含「未匹配」）。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for tag in load_catalog_product_tag_map().values():
+        if tag in seen:
+            continue
+        seen.add(tag)
+        out.append(tag)
+    preferred = ["主推", "新品", "清货", "未匹配"]
+    ordered = [t for t in preferred if t in seen]
+    for t in sorted(seen):
+        if t not in ordered:
+            ordered.append(t)
+    return ordered
+
+
+def product_tag_for_local_sku(
+    local_sku: str,
+    *,
+    members: list[str] | None = None,
+    tag_map: dict[str, str] | None = None,
+) -> str:
+    """按产品信息表解析 SKU 产品标签。"""
+    tags = tag_map if tag_map is not None else load_catalog_product_tag_map()
+    candidates: list[str] = []
+    for raw in [local_sku, *(members or [])]:
+        s = _norm_sku(raw)
+        if not s:
+            continue
+        if s not in candidates:
+            candidates.append(s)
+        key = catalog_local_sku_key(s)
+        if key and key not in candidates:
+            candidates.append(key)
+    try:
+        from oversell.sku_alias import community_canonical
+
+        canon = _norm_sku(community_canonical(local_sku))
+        if canon and canon not in candidates:
+            candidates.append(canon)
+            ck = catalog_local_sku_key(canon)
+            if ck and ck not in candidates:
+                candidates.append(ck)
+    except Exception:
+        pass
+    for cand in candidates:
+        hit = tags.get(cand)
+        if hit and hit != "未匹配":
+            return hit
+    key = catalog_local_sku_key(local_sku) or _norm_sku(local_sku)
+    return tags.get(key, "未匹配")
+
+
+def catalog_product_info(local_sku: str) -> dict[str, str]:
+    """产品信息摘要（名称、标签等；产品管理侧补品名/来源）。"""
+    key = known_local_sku_key(local_sku) or _norm_sku(local_sku)
+    if not key:
+        return {}
+    out: dict[str, str] = {
+        "local_sku": key,
+        "product_tag": product_tag_for_local_sku(key),
+    }
+    try:
+        from oversell_app.models import LangexProduct, PurchaseHeadwayCost
+
+        row = (
+            PurchaseHeadwayCost.objects.filter(local_sku=key)
+            .values("local_sku", "product_name", "product_tag", "spu", "project_group")
+            .first()
+        )
+        if row:
+            out.update(
+                {
+                    "local_sku": str(row.get("local_sku") or key),
+                    "product_name": str(row.get("product_name") or ""),
+                    "product_tag": _norm_product_tag(row.get("product_tag")),
+                    "spu": str(row.get("spu") or ""),
+                    "project_group": str(row.get("project_group") or ""),
+                }
+            )
+        prod = (
+            LangexProduct.objects.filter(local_sku=key)
+            .values("product_name", "source")
+            .first()
+        )
+        if prod:
+            if not out.get("product_name") and prod.get("product_name"):
+                out["product_name"] = str(prod.get("product_name") or "")
+            src = str(prod.get("source") or "").strip()
+            if src:
+                out["warehouse_source"] = src
+        return out
+    except Exception:
+        return out
 
 
 def serialize_item(obj, *, request=None) -> dict[str, Any]:

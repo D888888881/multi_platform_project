@@ -1,0 +1,2202 @@
+{
+  "sku_total": 219,
+  "sku_ok": 90,
+  "sku_fail": 129,
+  "sku_already_zero": 3,
+  "link_success": 1678,
+  "dry_run": false,
+  "require_empty_community": false,
+  "elapsed_sec": 5364.4,
+  "items": [
+    {
+      "local_sku": "BBA006",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -16,
+      "link_update_count": 2,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 155
+    },
+    {
+      "local_sku": "X057",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 4,
+      "success_count": 4,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 26
+    },
+    {
+      "local_sku": "EUR006-2RZ",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -4,
+      "link_update_count": 4,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 36
+    },
+    {
+      "local_sku": "cngd73049",
+      "ok": true,
+      "error": null,
+      "community_avail": 696,
+      "link_update_count": 26,
+      "success_count": 26,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 3
+    },
+    {
+      "local_sku": "7OX10189-1-D",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": -24,
+      "link_update_count": 19,
+      "success_count": 8,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 292
+    },
+    {
+      "local_sku": "TK-KQPW",
+      "ok": true,
+      "error": null,
+      "community_avail": -52,
+      "link_update_count": 1,
+      "success_count": 1,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 20
+    },
+    {
+      "local_sku": "14EA0150-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -4,
+      "link_update_count": 12,
+      "success_count": 10,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 50
+    },
+    {
+      "local_sku": "TK-BTX-39",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 21,
+      "success_count": 18,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 29
+    },
+    {
+      "local_sku": "AAX006",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": -5,
+      "link_update_count": 20,
+      "success_count": 5,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 308
+    },
+    {
+      "local_sku": "ABA006",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -22,
+      "link_update_count": 7,
+      "success_count": 5,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 132
+    },
+    {
+      "local_sku": "AFS-XS1094-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -4,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 39
+    },
+    {
+      "local_sku": "tapq74400",
+      "ok": true,
+      "error": null,
+      "community_avail": 1080,
+      "link_update_count": 26,
+      "success_count": 26,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 3
+    },
+    {
+      "local_sku": "AFS-XS1094-5",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 39
+    },
+    {
+      "local_sku": "TM-JJ-10018",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 224,
+      "success_count": 219,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 99
+    },
+    {
+      "local_sku": "TK-BKX-M",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 32,
+      "success_count": 26,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 52
+    },
+    {
+      "local_sku": "AFS-ZA1215-3",
+      "ok": true,
+      "error": null,
+      "community_avail": -3,
+      "link_update_count": 3,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 47
+    },
+    {
+      "local_sku": "AFS-XS1093-3",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 4,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 37
+    },
+    {
+      "local_sku": "AFS-HR1077-4",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -2,
+      "link_update_count": 25,
+      "success_count": 23,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 76
+    },
+    {
+      "local_sku": "TK-BKX-L",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -3,
+      "link_update_count": 7,
+      "success_count": 6,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 78
+    },
+    {
+      "local_sku": "AFS-T245",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -3,
+      "link_update_count": 21,
+      "success_count": 19,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 41
+    },
+    {
+      "local_sku": "AFS-XT1020-3",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -10,
+      "link_update_count": 43,
+      "success_count": 35,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 81
+    },
+    {
+      "local_sku": "AFS-CF1029-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -1,
+      "link_update_count": 22,
+      "success_count": 19,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 66
+    },
+    {
+      "local_sku": "TM-JJ-10012",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -1,
+      "link_update_count": 24,
+      "success_count": 23,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 53
+    },
+    {
+      "local_sku": "2AX10228-1",
+      "ok": true,
+      "error": null,
+      "community_avail": 434,
+      "link_update_count": 23,
+      "success_count": 22,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 56
+    },
+    {
+      "local_sku": "TK-BTX-40",
+      "ok": true,
+      "error": null,
+      "community_avail": -9,
+      "link_update_count": 2,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 47
+    },
+    {
+      "local_sku": "ACX012",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": 244,
+      "link_update_count": 203,
+      "success_count": 134,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 202
+    },
+    {
+      "local_sku": "7OX10189-3-C",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 98,
+      "success_count": 49,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 190
+    },
+    {
+      "local_sku": "2AX10225-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -3,
+      "link_update_count": 12,
+      "success_count": 10,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 60
+    },
+    {
+      "local_sku": "ACX013",
+      "ok": true,
+      "error": null,
+      "community_avail": 128,
+      "link_update_count": 87,
+      "success_count": 45,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 318
+    },
+    {
+      "local_sku": "AFS-XS1094-3",
+      "ok": true,
+      "error": null,
+      "community_avail": -2,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 37
+    },
+    {
+      "local_sku": "TK-ABX007",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 124,
+      "link_update_count": 117,
+      "success_count": 60,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 266
+    },
+    {
+      "local_sku": "AFS-ZA1215-4",
+      "ok": true,
+      "error": null,
+      "community_avail": -3,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 48
+    },
+    {
+      "local_sku": "TK-HFJY-JN",
+      "ok": true,
+      "error": null,
+      "community_avail": -2,
+      "link_update_count": 0,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 40
+    },
+    {
+      "local_sku": "AFS-XS1093-5",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 37
+    },
+    {
+      "local_sku": "7ED0071-B",
+      "ok": true,
+      "error": null,
+      "community_avail": -4,
+      "link_update_count": 31,
+      "success_count": 30,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 28
+    },
+    {
+      "local_sku": "AFS-XS1093-2",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 38
+    },
+    {
+      "local_sku": "AFS-MX108-1",
+      "ok": true,
+      "error": null,
+      "community_avail": -10,
+      "link_update_count": 1,
+      "success_count": 1,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 17
+    },
+    {
+      "local_sku": "R097-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 12,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 120
+    },
+    {
+      "local_sku": "DL001-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -6,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 41
+    },
+    {
+      "local_sku": "7OX10189-1-C",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -15,
+      "link_update_count": 14,
+      "success_count": 6,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 247
+    },
+    {
+      "local_sku": "AFS-RO144L-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -1,
+      "link_update_count": 51,
+      "success_count": 38,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 73
+    },
+    {
+      "local_sku": "AFS-XS1128-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 22,
+      "success_count": 15,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 51
+    },
+    {
+      "local_sku": "AFS-XS1094-2",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -1,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 39
+    },
+    {
+      "local_sku": "TX103-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 47,
+      "success_count": 35,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 97
+    },
+    {
+      "local_sku": "R097-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -6,
+      "link_update_count": 12,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 119
+    },
+    {
+      "local_sku": "R005-2",
+      "ok": true,
+      "error": null,
+      "community_avail": -6,
+      "link_update_count": 18,
+      "success_count": 13,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 52
+    },
+    {
+      "local_sku": "AFS-XS1129-2",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 20,
+      "success_count": 13,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 54
+    },
+    {
+      "local_sku": "AFS-XS1093-4",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 38
+    },
+    {
+      "local_sku": "AFS-XS1093-6",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 38
+    },
+    {
+      "local_sku": "AFS-XS1094-4",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 38
+    },
+    {
+      "local_sku": "AFS-XS1093-1",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 34
+    },
+    {
+      "local_sku": "R005-3",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -3,
+      "link_update_count": 30,
+      "success_count": 29,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 24
+    },
+    {
+      "local_sku": "AFS-XS1090-6",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 13,
+      "success_count": 12,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 49
+    },
+    {
+      "local_sku": "AFS-RO143-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 10,
+      "success_count": 8,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 44
+    },
+    {
+      "local_sku": "AFS-XS1103-4",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 26,
+      "success_count": 25,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 27
+    },
+    {
+      "local_sku": "AFS-XS1094-6",
+      "ok": true,
+      "error": null,
+      "community_avail": -2,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 38
+    },
+    {
+      "local_sku": "AFS-MX108-2",
+      "ok": true,
+      "error": null,
+      "community_avail": 853,
+      "link_update_count": 35,
+      "success_count": 28,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 14
+    },
+    {
+      "local_sku": "AFS-RO144L-2",
+      "ok": true,
+      "error": null,
+      "community_avail": -3,
+      "link_update_count": 43,
+      "success_count": 32,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 75
+    },
+    {
+      "local_sku": "AFS-XS1129-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": -2,
+      "link_update_count": 23,
+      "success_count": 16,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 50
+    },
+    {
+      "local_sku": "AFS-ZA1231-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 15,
+      "success_count": 14,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 33
+    },
+    {
+      "local_sku": "7OX10189-2-B",
+      "ok": true,
+      "error": null,
+      "community_avail": -3,
+      "link_update_count": 14,
+      "success_count": 6,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 278
+    },
+    {
+      "local_sku": "R089-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 15,
+      "link_update_count": 148,
+      "success_count": 87,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 137
+    },
+    {
+      "local_sku": "AFS-XS1128-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 28,
+      "success_count": 18,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 45
+    },
+    {
+      "local_sku": "EUR005-2RZ",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 6,
+      "success_count": 5,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 45
+    },
+    {
+      "local_sku": "TK-BTX-38",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -8,
+      "link_update_count": 43,
+      "success_count": 41,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 6
+    },
+    {
+      "local_sku": "AAX011",
+      "ok": true,
+      "error": null,
+      "community_avail": -3,
+      "link_update_count": 27,
+      "success_count": 12,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 260
+    },
+    {
+      "local_sku": "ABX012",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 94,
+      "success_count": 59,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 312
+    },
+    {
+      "local_sku": "AFS-ZA1215-2",
+      "ok": true,
+      "error": null,
+      "community_avail": -2,
+      "link_update_count": 29,
+      "success_count": 26,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 12
+    },
+    {
+      "local_sku": "AFS-SO169-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 142,
+      "success_count": 140,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 109
+    },
+    {
+      "local_sku": "AFS-XS1086-1",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 34,
+      "success_count": 32,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 25
+    },
+    {
+      "local_sku": "AFS-XS1122-5",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 8,
+      "success_count": 7,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 52
+    },
+    {
+      "local_sku": "AFS-XS1103-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 50
+    },
+    {
+      "local_sku": "AFS-ZA1231-3",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 19,
+      "success_count": 18,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 29
+    },
+    {
+      "local_sku": "R097-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": -2,
+      "link_update_count": 12,
+      "success_count": 4,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 119
+    },
+    {
+      "local_sku": "TK-R005-1",
+      "ok": true,
+      "error": null,
+      "community_avail": -6,
+      "link_update_count": 11,
+      "success_count": 5,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 92
+    },
+    {
+      "local_sku": "AFS-HR1133-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -1,
+      "link_update_count": 9,
+      "success_count": 7,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 60
+    },
+    {
+      "local_sku": "AFS-HT1136-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 9,
+      "success_count": 7,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 37
+    },
+    {
+      "local_sku": "AFS-RO144R-2",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 6,
+      "success_count": 4,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 18
+    },
+    {
+      "local_sku": "7OX10189-1-B",
+      "ok": true,
+      "error": null,
+      "community_avail": -7,
+      "link_update_count": 14,
+      "success_count": 6,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 253
+    },
+    {
+      "local_sku": "ABX007",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 124,
+      "link_update_count": 9,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 374
+    },
+    {
+      "local_sku": "TX103-2",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -1,
+      "link_update_count": 97,
+      "success_count": 84,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 41
+    },
+    {
+      "local_sku": "CLGREY132160",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 12,
+      "link_update_count": 40,
+      "success_count": 20,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 76
+    },
+    {
+      "local_sku": "ABX006",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": -11,
+      "link_update_count": 33,
+      "success_count": 11,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 449
+    },
+    {
+      "local_sku": "AFS-XT1020-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 48,
+      "success_count": 37,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 77
+    },
+    {
+      "local_sku": "tk-jd-001",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": -4,
+      "link_update_count": 9,
+      "success_count": 6,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 79
+    },
+    {
+      "local_sku": "CLPINK100130",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": -11,
+      "link_update_count": 18,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 464
+    },
+    {
+      "local_sku": "AFS-ZA1237-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 19,
+      "success_count": 18,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 25
+    },
+    {
+      "local_sku": "AFS-ZA1216-2",
+      "ok": true,
+      "error": null,
+      "community_avail": -2,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 37
+    },
+    {
+      "local_sku": "AFS-ZA1234-4",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 5,
+      "success_count": 4,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 14
+    },
+    {
+      "local_sku": "TK-ABX012",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 10,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 396
+    },
+    {
+      "local_sku": "AFS-HR1077-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 49,
+      "success_count": 43,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 52
+    },
+    {
+      "local_sku": "AFS-XS1119-3",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 67,
+      "success_count": 60,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 27
+    },
+    {
+      "local_sku": "TM-JJ-10011",
+      "ok": true,
+      "error": null,
+      "community_avail": -3,
+      "link_update_count": 5,
+      "success_count": 5,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 72
+    },
+    {
+      "local_sku": "AFS-GO154-2",
+      "ok": true,
+      "error": null,
+      "community_avail": -2,
+      "link_update_count": 2,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 60
+    },
+    {
+      "local_sku": "AFS-XS1122-3",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -1,
+      "link_update_count": 4,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 56
+    },
+    {
+      "local_sku": "AFS-XS1103-2",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 50
+    },
+    {
+      "local_sku": "AFS-T190",
+      "ok": true,
+      "error": null,
+      "community_avail": -2,
+      "link_update_count": 28,
+      "success_count": 26,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 24
+    },
+    {
+      "local_sku": "AFS-ZA1234-3",
+      "ok": true,
+      "error": null,
+      "community_avail": -2,
+      "link_update_count": 8,
+      "success_count": 7,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 11
+    },
+    {
+      "local_sku": "X045",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 2,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 18
+    },
+    {
+      "local_sku": "AFS-HR1070-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 135,
+      "success_count": 53,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 191
+    },
+    {
+      "local_sku": "AFS-R0125-3",
+      "ok": true,
+      "error": null,
+      "community_avail": -3,
+      "link_update_count": 8,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 130
+    },
+    {
+      "local_sku": "TM-JJ-10014",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 9,
+      "success_count": 8,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 71
+    },
+    {
+      "local_sku": "TM-JJ-10013",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 50,
+      "success_count": 49,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 22
+    },
+    {
+      "local_sku": "TK-SSY001-XXL",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 10,
+      "success_count": 8,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 60
+    },
+    {
+      "local_sku": "BT00030-A",
+      "ok": true,
+      "error": null,
+      "community_avail": -2,
+      "link_update_count": 6,
+      "success_count": 5,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 55
+    },
+    {
+      "local_sku": "AFS-XS1122-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 26,
+      "success_count": 22,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 34
+    },
+    {
+      "local_sku": "EUR004-2RZ",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 8,
+      "success_count": 7,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 47
+    },
+    {
+      "local_sku": "AFS-XS1092-6",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 2,
+      "success_count": 1,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 51
+    },
+    {
+      "local_sku": "AFX030",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 5,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 51
+    },
+    {
+      "local_sku": "AFS-T189",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 31,
+      "success_count": 29,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 21
+    },
+    {
+      "local_sku": "AFS-ZA1215-5",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 2,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 49
+    },
+    {
+      "local_sku": "AFS-ZA1226-4",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 17,
+      "success_count": 16,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 31
+    },
+    {
+      "local_sku": "TK-YJK-BlackL",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 16,
+      "success_count": 8,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 50
+    },
+    {
+      "local_sku": "AFS-HR1075-7",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 111,
+      "success_count": 53,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 324
+    },
+    {
+      "local_sku": "AFS-HR1075-8",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 53,
+      "success_count": 40,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 251
+    },
+    {
+      "local_sku": "AFS-HR1068-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 61,
+      "success_count": 57,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 72
+    },
+    {
+      "local_sku": "AFS-MX122-2",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 74,
+      "success_count": 73,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 18
+    },
+    {
+      "local_sku": "AFS-XS1117-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 76,
+      "success_count": 68,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 30
+    },
+    {
+      "local_sku": "AFS-CF1029-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 8,
+      "success_count": 5,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 82
+    },
+    {
+      "local_sku": "AFS-SO164A-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 39,
+      "success_count": 37,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 30
+    },
+    {
+      "local_sku": "10045-1",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 0,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 59
+    },
+    {
+      "local_sku": "TK-H701",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 7,
+      "success_count": 4,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 53
+    },
+    {
+      "local_sku": "AFS-XS1123-4",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 11,
+      "success_count": 10,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 47
+    },
+    {
+      "local_sku": "EUR005-3RZ",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 14,
+      "success_count": 13,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 35
+    },
+    {
+      "local_sku": "AFS-ZA1238-2",
+      "ok": true,
+      "error": null,
+      "community_avail": 2,
+      "link_update_count": 23,
+      "success_count": 22,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 22
+    },
+    {
+      "local_sku": "AFS-ZA1253-1",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 12,
+      "success_count": 11,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 31
+    },
+    {
+      "local_sku": "EUR006-3RZ",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -2,
+      "link_update_count": 36,
+      "success_count": 35,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 3
+    },
+    {
+      "local_sku": "AFS-ZA1216-1",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 4,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 37
+    },
+    {
+      "local_sku": "AFS-ZA1201-5",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 14,
+      "success_count": 13,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 23
+    },
+    {
+      "local_sku": "AFS-T145",
+      "ok": true,
+      "error": null,
+      "community_avail": 276,
+      "link_update_count": 18,
+      "success_count": 18,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 6
+    },
+    {
+      "local_sku": "T-J-123",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 3,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 3
+    },
+    {
+      "local_sku": "AFS-HR1068-8",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 85,
+      "success_count": 42,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 137
+    },
+    {
+      "local_sku": "AFS-HR1069-5",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 114,
+      "success_count": 63,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 103
+    },
+    {
+      "local_sku": "R004-2",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 6,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 116
+    },
+    {
+      "local_sku": "R005-1",
+      "ok": true,
+      "error": null,
+      "community_avail": -2,
+      "link_update_count": 1,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 98
+    },
+    {
+      "local_sku": "AFS-XS1117-4",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 10,
+      "success_count": 6,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 97
+    },
+    {
+      "local_sku": "R090-4",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 61,
+      "success_count": 35,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 175
+    },
+    {
+      "local_sku": "AFS-XS1125-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 11,
+      "success_count": 8,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 75
+    },
+    {
+      "local_sku": "AFS-HT1135-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 7,
+      "success_count": 5,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 76
+    },
+    {
+      "local_sku": "AFS-XS1115-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 58,
+      "success_count": 52,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 21
+    },
+    {
+      "local_sku": "TK-SSY001-XXXL",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 11,
+      "success_count": 7,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 59
+    },
+    {
+      "local_sku": "AFS-CF1029-7",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 7,
+      "success_count": 4,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 58
+    },
+    {
+      "local_sku": "14EA0149-1",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 6,
+      "success_count": 5,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 56
+    },
+    {
+      "local_sku": "AFS-XS1095-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 28,
+      "success_count": 21,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 38
+    },
+    {
+      "local_sku": "AFS-XS1122-4",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 4,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 56
+    },
+    {
+      "local_sku": "AFS-XS1123-3",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 4,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 54
+    },
+    {
+      "local_sku": "AFS-RO143-2",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 1,
+      "success_count": 1,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 52
+    },
+    {
+      "local_sku": "AFS-ZA1230-3",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 5,
+      "success_count": 4,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 47
+    },
+    {
+      "local_sku": "AFS-ZA1230-4",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 15,
+      "success_count": 14,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 37
+    },
+    {
+      "local_sku": "AFS-ZA1200-5",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 16,
+      "success_count": 15,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 35
+    },
+    {
+      "local_sku": "AFS-ZA1242-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 21,
+      "success_count": 16,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 31
+    },
+    {
+      "local_sku": "AFS-ZA1231-5",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 3,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 45
+    },
+    {
+      "local_sku": "AFS-ZA1219-4",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 1,
+      "link_update_count": 25,
+      "success_count": 24,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 18
+    },
+    {
+      "local_sku": "AFS-ZA1227-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 38
+    },
+    {
+      "local_sku": "AFS-ZA1239-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 17,
+      "success_count": 15,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 25
+    },
+    {
+      "local_sku": "AFS-ZA1201-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 15,
+      "success_count": 14,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 22
+    },
+    {
+      "local_sku": "AFS-ZA1223-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 4,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 34
+    },
+    {
+      "local_sku": "CLPINK132214",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": -11,
+      "link_update_count": 18,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 464
+    },
+    {
+      "local_sku": "AFS-ZA1241-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 3,
+      "success_count": 1,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 9
+    },
+    {
+      "local_sku": "AFS-HR1076-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 203,
+      "success_count": 89,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 127
+    },
+    {
+      "local_sku": "AFS-HR1068-7",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 22,
+      "success_count": 7,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 292
+    },
+    {
+      "local_sku": "AFS-SO168A",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 21,
+      "success_count": 21,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 208
+    },
+    {
+      "local_sku": "AFS-R0135-1",
+      "ok": true,
+      "error": null,
+      "community_avail": -1,
+      "link_update_count": 8,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 107
+    },
+    {
+      "local_sku": "AFS-XS1100-1",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 7,
+      "success_count": 6,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 109
+    },
+    {
+      "local_sku": "AFS-XS1117-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 10,
+      "success_count": 6,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 96
+    },
+    {
+      "local_sku": "AFS-XS1117-6",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 10,
+      "success_count": 6,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 96
+    },
+    {
+      "local_sku": "AFS-XS1118-5",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 8,
+      "success_count": 5,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 84
+    },
+    {
+      "local_sku": "R001-4-3RZ",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 5,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 75
+    },
+    {
+      "local_sku": "AFS-SO167A-4",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 39,
+      "success_count": 33,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 29
+    },
+    {
+      "local_sku": "AFS-ZA1203-1",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 2,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 49
+    },
+    {
+      "local_sku": "AFS-XS1123-5",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 22,
+      "success_count": 19,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 36
+    },
+    {
+      "local_sku": "AFS-XS1123-6",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 4,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 54
+    },
+    {
+      "local_sku": "AFS-ZA1230-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 0,
+      "link_update_count": 4,
+      "success_count": 3,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 48
+    },
+    {
+      "local_sku": "AFS-ZA1230-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 3,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 49
+    },
+    {
+      "local_sku": "AFS-ZA1202-2",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 2,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 48
+    },
+    {
+      "local_sku": "AFS-XS1096-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 30,
+      "success_count": 24,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 25
+    },
+    {
+      "local_sku": "TK-YJK-BrownS",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 0,
+      "link_update_count": 17,
+      "success_count": 9,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 49
+    },
+    {
+      "local_sku": "AFS-ZA1203-4",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 2,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 41
+    },
+    {
+      "local_sku": "CLPINK132160",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -11,
+      "link_update_count": 18,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 464
+    },
+    {
+      "local_sku": "AFS-ZA1240-2",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 5,
+      "success_count": 4,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 30
+    },
+    {
+      "local_sku": "AFS-XO163",
+      "ok": true,
+      "error": null,
+      "community_avail": 1,
+      "link_update_count": 16,
+      "success_count": 16,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 6
+    },
+    {
+      "local_sku": "12AX10157",
+      "ok": true,
+      "error": null,
+      "community_avail": 540,
+      "link_update_count": 18,
+      "success_count": 17,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 1
+    },
+    {
+      "local_sku": "TW021-2",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 0,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 6
+    },
+    {
+      "local_sku": "ABX009",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 58,
+      "link_update_count": 170,
+      "success_count": 100,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 238
+    },
+    {
+      "local_sku": "ACX009",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": 57,
+      "link_update_count": 163,
+      "success_count": 102,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 227
+    },
+    {
+      "local_sku": "ABX013",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 83,
+      "link_update_count": 158,
+      "success_count": 93,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 242
+    },
+    {
+      "local_sku": "R089-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 288,
+      "link_update_count": 217,
+      "success_count": 128,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 72
+    },
+    {
+      "local_sku": "R089-4",
+      "ok": true,
+      "error": null,
+      "community_avail": 620,
+      "link_update_count": 213,
+      "success_count": 122,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 69
+    },
+    {
+      "local_sku": "R010-BN-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": 430,
+      "link_update_count": 170,
+      "success_count": 81,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 62
+    },
+    {
+      "local_sku": "R010-GN-1",
+      "ok": true,
+      "error": null,
+      "community_avail": 363,
+      "link_update_count": 193,
+      "success_count": 81,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 44
+    },
+    {
+      "local_sku": "T-Z-001",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 53,
+      "link_update_count": 180,
+      "success_count": 95,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 156
+    },
+    {
+      "local_sku": "R001-1-1RZ",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -1,
+      "link_update_count": 10,
+      "success_count": 2,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 179
+    },
+    {
+      "local_sku": "T-J-001",
+      "ok": true,
+      "error": null,
+      "community_avail": 101,
+      "link_update_count": 159,
+      "success_count": 83,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 143
+    },
+    {
+      "local_sku": "TK-ABX010",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 334,
+      "link_update_count": 351,
+      "success_count": 199,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 58
+    },
+    {
+      "local_sku": "TK-AAX012",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 483,
+      "link_update_count": 355,
+      "success_count": 204,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 56
+    },
+    {
+      "local_sku": "R010-BN-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 305,
+      "link_update_count": 107,
+      "success_count": 68,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 55
+    },
+    {
+      "local_sku": "R010-GN-2",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 448,
+      "link_update_count": 123,
+      "success_count": 80,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 33
+    },
+    {
+      "local_sku": "TK-R090-4",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": -1,
+      "link_update_count": 8,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 228
+    },
+    {
+      "local_sku": "TK-ADX009",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 745,
+      "link_update_count": 359,
+      "success_count": 198,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 58
+    },
+    {
+      "local_sku": "13ED0181-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 53,
+      "link_update_count": 3,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 333
+    },
+    {
+      "local_sku": "13ED0183-1",
+      "ok": true,
+      "error": null,
+      "community_avail": 94,
+      "link_update_count": 174,
+      "success_count": 90,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 137
+    },
+    {
+      "local_sku": "13ED0182-1",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 101,
+      "link_update_count": 1,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 301
+    },
+    {
+      "local_sku": "R010-BN-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 669,
+      "link_update_count": 85,
+      "success_count": 81,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 21
+    },
+    {
+      "local_sku": "R010-RD-3",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid",
+      "community_avail": 496,
+      "link_update_count": 89,
+      "success_count": 84,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 16
+    },
+    {
+      "local_sku": "T-Z-003",
+      "ok": true,
+      "error": null,
+      "community_avail": 520,
+      "link_update_count": 136,
+      "success_count": 131,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 44
+    },
+    {
+      "local_sku": "13ED0182-2",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 284,
+      "link_update_count": 107,
+      "success_count": 84,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 91
+    },
+    {
+      "local_sku": "T-J-002",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 284,
+      "link_update_count": 1,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 197
+    },
+    {
+      "local_sku": "13ED0181-3",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid",
+      "community_avail": 520,
+      "link_update_count": 3,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 177
+    },
+    {
+      "local_sku": "13ED0183-3",
+      "ok": true,
+      "error": null,
+      "community_avail": 1920,
+      "link_update_count": 138,
+      "success_count": 133,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 22
+    },
+    {
+      "local_sku": "AFS-XS1115-1",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 1,
+      "link_update_count": 58,
+      "success_count": 52,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 21
+    },
+    {
+      "local_sku": "AFS-SO164B-1",
+      "ok": true,
+      "error": null,
+      "community_avail": 234,
+      "link_update_count": 56,
+      "success_count": 54,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 16
+    },
+    {
+      "local_sku": "13ED0182-3",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 913,
+      "link_update_count": 136,
+      "success_count": 133,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 20
+    },
+    {
+      "local_sku": "AFS-SO164B-2",
+      "ok": true,
+      "error": null,
+      "community_avail": 228,
+      "link_update_count": 55,
+      "success_count": 51,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 15
+    },
+    {
+      "local_sku": "13ED0181-4",
+      "ok": false,
+      "error": "API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": 139,
+      "link_update_count": 62,
+      "success_count": 61,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 13
+    },
+    {
+      "local_sku": "13ED0183-4",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid",
+      "community_avail": 94,
+      "link_update_count": 52,
+      "success_count": 50,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 21
+    },
+    {
+      "local_sku": "CLPINK132244",
+      "ok": false,
+      "error": "刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.; 刷新 token 失败: seller status invalid; 刷新 token 失败: seller status invalid; API 失败 HTTP 200: Precondition Required. This operation requires an active seller account (the current seller account is inactive). Please activate the seller account and retry.",
+      "community_avail": -12,
+      "link_update_count": 18,
+      "success_count": 0,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 464
+    },
+    {
+      "local_sku": "13ED0181-Z",
+      "ok": true,
+      "error": null,
+      "community_avail": 108,
+      "link_update_count": 53,
+      "success_count": 53,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 9
+    },
+    {
+      "local_sku": "13ED0183-Z",
+      "ok": true,
+      "error": null,
+      "community_avail": 40,
+      "link_update_count": 27,
+      "success_count": 26,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 9
+    },
+    {
+      "local_sku": "AFS-XS1129-3",
+      "ok": true,
+      "error": null,
+      "community_avail": 0,
+      "link_update_count": 6,
+      "success_count": 6,
+      "skipped_incomplete": 0,
+      "skipped_already_zero": 68
+    }
+  ]
+}

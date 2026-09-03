@@ -106,6 +106,8 @@ def heal_schedule(*, lookback_days: int = DEFAULT_LOOKBACK_DAYS) -> dict[str, An
     from django.utils import timezone
     from django_celery_beat.models import PeriodicTask, PeriodicTasks
 
+    from multi_platform_project.celery_queues import QUEUE_PROFIT
+
     days = max(2, int(lookback_days or DEFAULT_LOOKBACK_DAYS))
     crontab = _get_or_create_daily_crontab()
 
@@ -115,6 +117,7 @@ def heal_schedule(*, lookback_days: int = DEFAULT_LOOKBACK_DAYS) -> dict[str, An
         name=PERIODIC_TASK_NAME,
         defaults={
             "task": CELERY_TASK_NAME,
+            "queue": QUEUE_PROFIT,
             "interval": None,
             "crontab": crontab,
             "solar": None,
@@ -154,6 +157,8 @@ def ensure_exchange_rate_beat(*, enable: bool = True) -> dict[str, Any]:
     _setup_django()
     from django_celery_beat.models import PeriodicTask, PeriodicTasks
 
+    from multi_platform_project.celery_queues import QUEUE_PROFIT
+
     crontab = _get_or_create_daily_crontab(
         hour=FX_CRONTAB_HOUR,
         minute=FX_CRONTAB_MINUTE,
@@ -163,6 +168,7 @@ def ensure_exchange_rate_beat(*, enable: bool = True) -> dict[str, Any]:
         name=FX_PERIODIC_TASK_NAME,
         defaults={
             "task": FX_CELERY_TASK_NAME,
+            "queue": QUEUE_PROFIT,
             "interval": None,
             "crontab": crontab,
             "solar": None,
@@ -200,6 +206,8 @@ def start_loop(
     from django.utils import timezone
     from django_celery_beat.models import PeriodicTask, PeriodicTasks
 
+    from multi_platform_project.celery_queues import QUEUE_PROFIT
+
     days = max(2, int(lookback_days or DEFAULT_LOOKBACK_DAYS))
     crontab = _get_or_create_daily_crontab()
 
@@ -209,6 +217,7 @@ def start_loop(
         name=PERIODIC_TASK_NAME,
         defaults={
             "task": CELERY_TASK_NAME,
+            "queue": QUEUE_PROFIT,
             "interval": None,
             "crontab": crontab,
             "solar": None,

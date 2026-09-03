@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import type { EChartsCoreOption } from 'echarts/core'
 import EChart from '../../components/EChart.vue'
 import Pagination from '../../components/Pagination.vue'
@@ -11,6 +12,7 @@ import {
   type HomeDailyTrendPoint,
   type HomeOperatorOption,
   type HomeProfitDetailRow,
+  type HomeRiskStats,
   type HomeShopStatRow,
 } from '../../api/client'
 import { clampMexicoDateRange, mexicoToday } from '../../time'
@@ -38,7 +40,20 @@ const shopQuery = ref('')
 const dailyTrend = ref<HomeDailyTrendPoint[]>([])
 const monthlyTrend = ref<HomeDailyTrendPoint[]>([])
 const monthTrendRange = ref<MonthTrendRange>('month')
-const totals = ref({ today_sales: 0, today_profit: 0, today_orders: 0 })
+const totals = ref({
+  today_sales: 0,
+  today_profit: 0,
+  today_orders: 0,
+  yesterday_sales: 0,
+  yesterday_profit: 0,
+  yesterday_orders: 0,
+  profit_coverage_pct: 0,
+  avg_order_sales: 0,
+  sales_change_pct: null as number | null,
+  profit_change_pct: null as number | null,
+  orders_change_pct: null as number | null,
+})
+const riskStats = ref<HomeRiskStats | null>(null)
 /** 首次入场动画播完后置 true，避免 KeepAlive 返回时 fade-up 从透明重播 */
 const pageSettled = ref(false)
 let settleTimer: ReturnType<typeof setTimeout> | null = null
@@ -113,14 +128,20 @@ async function load(silent = false) {
   if (!soft) loading.value = true
   error.value = null
   try {
-    const data = await api.homeShopStats()
+    const [statsRes, riskRes] = await Promise.allSettled([
+      api.homeShopStats(),
+      api.homeRiskStats(),
+    ])
+    if (statsRes.status === 'rejected') throw statsRes.reason
+    const data = statsRes.value
     date.value = data.date
     items.value = data.items
     operators.value = data.operators || []
-    totals.value = data.totals
+    totals.value = { ...totals.value, ...data.totals }
     dailyTrend.value = data.daily_trend || []
     monthlyTrend.value = data.monthly_trend || []
     mexicoTodayStr.value = data.date || mexicoToday()
+    riskStats.value = riskRes.status === 'fulfilled' ? riskRes.value : null
   } catch (e) {
     if (!soft) error.value = e instanceof Error ? e.message : '加载失败'
   } finally {
@@ -419,6 +440,12 @@ const profitRate = computed(() => {
 })
 
 const shopCount = computed(() => filteredItems.value.length)
+
+function fmtDelta(pct: number | null | undefined) {
+  if (pct == null || Number.isNaN(pct)) return '—'
+  const sign = pct > 0 ? '+' : ''
+  return `${sign}${pct}%`
+}
 
 function fmt(n: number, digits = 2) {
   return n.toLocaleString(undefined, {
@@ -852,33 +879,70 @@ onUnmounted(() => {
       <article class="kpi accent-blue">
         <span class="kpi-label">今日订单</span>
         <strong class="kpi-value">{{ totals.today_orders.toLocaleString() }}</strong>
-        <span class="kpi-foot">{{ shopCount }} 店可见</span>
+        <span class="kpi-foot">{{ shopCount }} 店 · 较昨日 {{ fmtDelta(totals.orders_change_pct) }}</span>
       </article>
       <article class="kpi accent-blue">
         <span class="kpi-label">今日销售额</span>
         <strong class="kpi-value num">{{ fmt(totals.today_sales) }}</strong>
-        <span class="kpi-foot">CNY · 净销售口径</span>
+        <span class="kpi-foot">CNY · 较昨日 {{ fmtDelta(totals.sales_change_pct) }}</span>
       </article>
       <article class="kpi accent-green">
         <span class="kpi-label">今日毛利</span>
         <strong
           class="kpi-value num"
-          :class="{
-            'is-pos': totals.today_profit > 0,
-            'is-neg': totals.today_profit < 0,
-          }"
+          :class="{ 'is-pos': totals.today_profit > 0, 'is-neg': totals.today_profit < 0 }"
         >
           {{ fmt(totals.today_profit) }}
         </strong>
-        <span class="kpi-foot">已核算真实毛利</span>
+        <span class="kpi-foot">较昨日 {{ fmtDelta(totals.profit_change_pct) }}</span>
       </article>
       <article class="kpi accent-amber">
-        <span class="kpi-label">今日毛利率</span>
+        <span class="kpi-label">毛利率 / 客单价</span>
         <strong class="kpi-value">
           {{ profitRate == null ? '—' : `${profitRate}%` }}
+          <span class="kpi-sub">· {{ fmt(totals.avg_order_sales || 0) }}</span>
         </strong>
-        <span class="kpi-foot">毛利 ÷ 销售额</span>
+        <span class="kpi-foot">核算覆盖 {{ totals.profit_coverage_pct ?? 0 }}%</span>
       </article>
+    </section>
+
+    <section v-if="riskStats" class="panel insight-panel fade-up fade-up-d2">
+      <div class="insight-head">
+        <div>
+          <h2 class="insight-title">供应链与待办</h2>
+          <p class="muted insight-desc">库存风险与需处理事项</p>
+        </div>
+        <RouterLink class="btn btn-sm" to="/app/tiktok/supply">供应链仪表盘</RouterLink>
+      </div>
+      <div class="insight-metrics">
+        <div class="insight-metric">
+          <span>真库存</span>
+          <strong>{{ riskStats.inventory.total_avail.toLocaleString() }}</strong>
+        </div>
+        <div class="insight-metric warn">
+          <span>低库存</span>
+          <strong>{{ riskStats.inventory.low_stock_sku }}</strong>
+        </div>
+        <div class="insight-metric warn">
+          <span>断货中</span>
+          <strong>{{ riskStats.inventory.stockout_open }}</strong>
+        </div>
+        <div class="insight-metric">
+          <span>映射待处理</span>
+          <strong>{{ riskStats.link_health.pending_map_lines }}</strong>
+        </div>
+      </div>
+      <div v-if="riskStats.todos.length" class="todo-chips">
+        <RouterLink
+          v-for="(t, i) in riskStats.todos.slice(0, 5)"
+          :key="`${t.kind}-${i}`"
+          :to="t.href"
+          class="todo-chip"
+          :class="t.level || 'info'"
+        >
+          {{ t.title }}
+        </RouterLink>
+      </div>
     </section>
 
     <p v-if="error" class="err banner fade-up">{{ error }}</p>
@@ -1279,6 +1343,141 @@ onUnmounted(() => {
 }
 
 .hero,
+.kpi.accent-red::before {
+  background: #dc2626;
+}
+
+.insight-panel {
+  margin-bottom: 14px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: #fff;
+  border: 1px solid var(--board-line);
+}
+.insight-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.insight-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.insight-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.insight-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+@media (max-width: 768px) {
+  .insight-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+  .insight-metrics { grid-template-columns: 1fr; }
+}
+.insight-metric {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f5f5f7;
+}
+.insight-metric span {
+  display: block;
+  font-size: 11px;
+  color: var(--board-soft);
+  margin-bottom: 4px;
+}
+.insight-metric strong {
+  font-size: 18px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.insight-metric.warn strong {
+  color: #ff3b30;
+}
+.todo-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.todo-chip {
+  display: inline-block;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  text-decoration: none;
+  color: #1d1d1f;
+  background: #f5f5f7;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.todo-chip.warn {
+  background: #fff8eb;
+  border-color: rgba(255, 159, 10, 0.35);
+  color: #9a6700;
+}
+.todo-chip.error {
+  background: #fff0f0;
+  border-color: rgba(255, 59, 48, 0.35);
+  color: #b42318;
+}
+.kpi-sub {
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--board-soft);
+}
+
+.todo-panel {
+  margin: 0 0 20px;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+}
+.section-subtitle {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.todo-item {
+  display: block;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: inherit;
+}
+.todo-item.warn {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+.todo-item.error {
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+.todo-item .muted {
+  display: block;
+  font-size: 12px;
+  margin-top: 4px;
+}
+
 .kpi-strip,
 .charts,
 .month-trend,

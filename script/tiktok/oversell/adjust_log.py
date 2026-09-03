@@ -182,6 +182,7 @@ def list_inventory_adjust_logs(
     local_sku: str = "",
     seller_sku: str = "",
     product_id: str = "",
+    action_kind: str = "",
     page: int = 1,
     page_size: int = 20,
 ) -> dict[str, Any]:
@@ -192,6 +193,7 @@ def list_inventory_adjust_logs(
     local_q = str(local_sku or "").strip()
     seller_q = str(seller_sku or "").strip()
     product_q = str(product_id or "").strip()
+    kind = str(action_kind or "").strip().lower()
 
     if shop_q:
         qs = qs.filter(shop_id=shop_q)
@@ -201,6 +203,10 @@ def list_inventory_adjust_logs(
         qs = qs.filter(seller_sku__icontains=seller_q)
     if product_q:
         qs = qs.filter(product_id__icontains=product_q)
+    if kind == "replenish":
+        qs = qs.filter(action_code="replenish")
+    elif kind == "zero":
+        qs = qs.filter(action_code__in=["zero_one", "zero_empty", "allocate"])
 
     total = qs.count()
     page = max(1, int(page or 1))

@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import account_views, views
+from . import account_views, tianyan_views, views
 
 urlpatterns = [
     path("health/", views.health, name="api_health"),
@@ -47,6 +47,11 @@ urlpatterns = [
         account_views.shops_update_finance,
         name="shops_update_finance",
     ),
+    path(
+        "tiktok/shops/set_enabled/",
+        account_views.shops_set_enabled,
+        name="shops_set_enabled",
+    ),
     path("tiktok/shops/bind_request/", account_views.shops_bind_request, name="shops_bind_request"),
     path(
         "tiktok/shops/bind_requests/<int:request_id>/review/",
@@ -58,11 +63,73 @@ urlpatterns = [
     path("tiktok/shops/operators/", account_views.shops_operators_list, name="shops_operators_list"),
     path("tiktok/home/stats/", account_views.home_shop_stats, name="home_shop_stats"),
     path(
+        "tiktok/home/performance_trend/",
+        account_views.home_performance_trend,
+        name="home_performance_trend",
+    ),
+    path(
+        "tiktok/home/operator_performance/",
+        account_views.home_operator_performance,
+        name="home_operator_performance",
+    ),
+    path(
+        "tiktok/config/operator_performance/",
+        account_views.operator_performance_config,
+        name="operator_performance_config",
+    ),
+    path("tiktok/home/risk_stats/", tianyan_views.home_risk_stats, name="home_risk_stats"),
+    path(
+        "tiktok/home/inventory_kpis/",
+        tianyan_views.home_inventory_kpis,
+        name="home_inventory_kpis",
+    ),
+    path(
+        "tiktok/home/product_dimensions/",
+        account_views.home_product_dimension_stats,
+        name="home_product_dimension_stats",
+    ),
+    path(
+        "tiktok/home/product_structure_charts/",
+        account_views.home_product_structure_charts,
+        name="home_product_structure_charts",
+    ),
+    path(
+        "tiktok/home/order_geo_distribution/",
+        account_views.home_order_geo_distribution,
+        name="home_order_geo_distribution",
+    ),
+    path(
+        "tiktok/home/order_profit_breakdown/",
+        account_views.home_order_profit_breakdown,
+        name="home_order_profit_breakdown",
+    ),
+    path(
+        "tiktok/home/stock_age_detail/",
+        account_views.home_stock_age_detail,
+        name="home_stock_age_detail",
+    ),
+    path(
         "tiktok/home/profit_detail/",
         account_views.home_profit_detail,
         name="home_profit_detail",
     ),
     path("tiktok/leaderboard/today/", account_views.leaderboard_today, name="leaderboard_today"),
+    path(
+        "tiktok/leaderboard/insights/",
+        tianyan_views.leaderboard_insights,
+        name="leaderboard_insights",
+    ),
+    path(
+        "tiktok/supply/dashboard/",
+        tianyan_views.supply_dashboard,
+        name="supply_dashboard",
+    ),
+    path(
+        "tiktok/outbound/summary/",
+        tianyan_views.outbound_summary,
+        name="outbound_summary",
+    ),
+    path("tiktok/sku-360/", tianyan_views.sku_360, name="sku_360"),
     path("tiktok/shops/", views.shops_list, name="tiktok_shops"),
     path("tiktok/oversell/summary/", views.oversell_summary, name="oversell_summary"),
     path("tiktok/oversell/metrics/", views.oversell_metrics, name="oversell_metrics"),
@@ -96,6 +163,16 @@ urlpatterns = [
         name="oversell_stock_sync",
     ),
     path(
+        "tiktok/oversell/stock/sync-lingxing/",
+        views.oversell_stock_sync_lingxing,
+        name="oversell_stock_sync_lingxing",
+    ),
+    path(
+        "tiktok/oversell/stock/sync-xinhong/",
+        views.oversell_stock_sync_xinhong,
+        name="oversell_stock_sync_xinhong",
+    ),
+    path(
         "tiktok/oversell/stock/jobs/active/",
         views.oversell_stock_job_active,
         name="oversell_stock_job_active",
@@ -109,6 +186,26 @@ urlpatterns = [
         "tiktok/oversell/stock/jobs/<int:job_id>/cancel/",
         views.oversell_stock_job_cancel,
         name="oversell_stock_job_cancel",
+    ),
+    path(
+        "tiktok/oversell/pending_replenish/",
+        views.oversell_pending_replenish_list,
+        name="oversell_pending_replenish_list",
+    ),
+    path(
+        "tiktok/oversell/pending_replenish/detail/",
+        views.oversell_pending_replenish_detail,
+        name="oversell_pending_replenish_detail",
+    ),
+    path(
+        "tiktok/oversell/pending_replenish/dismiss/",
+        views.oversell_pending_replenish_dismiss,
+        name="oversell_pending_replenish_dismiss",
+    ),
+    path(
+        "tiktok/oversell/pending_replenish/execute/",
+        views.oversell_pending_replenish_execute,
+        name="oversell_pending_replenish_execute",
     ),
     path("tiktok/oversell/rules/", views.oversell_rules, name="oversell_rules"),
     path(
@@ -141,6 +238,11 @@ urlpatterns = [
         "tiktok/oversell/sku-links/plan-preview/",
         views.oversell_sku_links_plan_preview,
         name="oversell_sku_links_plan_preview",
+    ),
+    path(
+        "tiktok/oversell/sku-links/zero-simulate/",
+        views.oversell_sku_links_zero_simulate,
+        name="oversell_sku_links_zero_simulate",
     ),
     path(
         "tiktok/oversell/sku-links/inventory/fetch/",
@@ -176,6 +278,46 @@ urlpatterns = [
         "tiktok/oversell/sku-links/zero-jobs/<int:job_id>/",
         views.oversell_bulk_zero_job_detail,
         name="oversell_bulk_zero_job_detail",
+    ),
+    path(
+        "tiktok/oversell/sku-links/pending-add-inv/",
+        views.oversell_pending_add_inv_list,
+        name="oversell_pending_add_inv_list",
+    ),
+    path(
+        "tiktok/oversell/sku-links/pending-add-inv/detail/",
+        views.oversell_pending_add_inv_detail,
+        name="oversell_pending_add_inv_detail",
+    ),
+    path(
+        "tiktok/oversell/sku-links/pending-add-inv/scan/",
+        views.oversell_pending_add_inv_scan,
+        name="oversell_pending_add_inv_scan",
+    ),
+    path(
+        "tiktok/oversell/sku-links/pending-add-inv/dismiss/",
+        views.oversell_pending_add_inv_dismiss,
+        name="oversell_pending_add_inv_dismiss",
+    ),
+    path(
+        "tiktok/oversell/sku-links/pending-add-inv/restore/",
+        views.oversell_pending_add_inv_restore,
+        name="oversell_pending_add_inv_restore",
+    ),
+    path(
+        "tiktok/oversell/sku-links/pending-add-inv/jobs/active/",
+        views.oversell_pending_add_inv_job_active,
+        name="oversell_pending_add_inv_job_active",
+    ),
+    path(
+        "tiktok/oversell/sku-links/pending-add-inv/jobs/<int:job_id>/",
+        views.oversell_pending_add_inv_job_detail,
+        name="oversell_pending_add_inv_job_detail",
+    ),
+    path(
+        "tiktok/oversell/sku-links/pending-add-inv/jobs/<int:job_id>/cancel/",
+        views.oversell_pending_add_inv_job_cancel,
+        name="oversell_pending_add_inv_job_cancel",
     ),
     path("tiktok/profit/summary/", views.profit_summary, name="profit_summary"),
     path("tiktok/profit/orders/", views.profit_orders, name="profit_orders"),
@@ -330,5 +472,20 @@ urlpatterns = [
         "tiktok/sku-alias/naming-parse/",
         views.sku_naming_parse,
         name="sku_naming_parse",
+    ),
+    path(
+        "tiktok/seller-sku-maps/",
+        views.seller_sku_maps_list,
+        name="seller_sku_maps_list",
+    ),
+    path(
+        "tiktok/seller-sku-maps/upsert/",
+        views.seller_sku_maps_upsert,
+        name="seller_sku_maps_upsert",
+    ),
+    path(
+        "tiktok/seller-sku-maps/fix-all-shops/",
+        views.seller_sku_maps_fix_all_shops,
+        name="seller_sku_maps_fix_all_shops",
     ),
 ]

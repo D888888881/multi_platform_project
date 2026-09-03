@@ -17,6 +17,7 @@ from transfer_time import format_ts
 
 from . import config as cfg
 from .db import get_cursor, init_db, set_cursor, bulk_upsert_order_lines
+from .mx_state import parse_recipient_geo
 
 ORDER_CURSOR_KEY = "tiktok_orders_last_end_ms"
 
@@ -85,6 +86,7 @@ def expand_order_lines(
     origin = _safe_float(payment.get("original_total_product_price"))
     discount = _safe_float(payment.get("seller_discount"))
     sid = shop_id or cfg.DEFAULT_SHOP_ID
+    recipient_state, recipient_city = parse_recipient_geo(order)
 
     line_items = order.get("line_items") or []
     if not line_items:
@@ -117,6 +119,8 @@ def expand_order_lines(
                 "product_name": str(line.get("product_name") or ""),
                 "status": status,
                 "paid_at": paid_at,
+                "recipient_state": recipient_state,
+                "recipient_city": recipient_city,
                 "create_date": create_date,
                 "origin_sale_price_mxn": origin,
                 "seller_discount_mxn": discount,

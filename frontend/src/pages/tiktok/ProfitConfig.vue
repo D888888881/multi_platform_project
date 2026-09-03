@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import PageHero from '../../components/PageHero.vue'
 import Pagination from '../../components/Pagination.vue'
 import {
   api,
@@ -14,6 +16,8 @@ import { formatBeijingTime } from '../../time'
 
 const { isSuperAdmin, isFinance } = useAuth()
 const allowed = computed(() => isSuperAdmin.value || isFinance.value)
+const route = useRoute()
+const router = useRouter()
 
 const tab = ref<'purchase' | 'product' | 'refund'>('purchase')
 
@@ -28,6 +32,7 @@ const spuDraft = ref('')
 const projectGroup = ref('')
 const productStatus = ref('')
 const productTag = ref('')
+const stockAttention = ref('')
 const filterOptions = ref<{
   project_groups: string[]
   product_statuses: string[]
@@ -62,6 +67,8 @@ const productPageSize = ref(20)
 const productTotal = ref(0)
 const productQ = ref('')
 const productQDraft = ref('')
+const productSource = ref('')
+const productSourceOptions = ref<string[]>([])
 const productLoading = ref(false)
 const productSyncing = ref(false)
 const productLastSync = ref<string | null>(null)
@@ -255,6 +262,36 @@ function showMsg(text: string) {
   error.value = null
 }
 
+const stockAttentionLabel = computed(() => {
+  switch (stockAttention.value) {
+    case 'attention':
+      return '需关注（可卖 ≤7 天）'
+    case 'urgent':
+      return '紧急（可卖 ≤3 天）'
+    case 'low':
+      return '低库存（4–7 天）'
+    default:
+      return ''
+  }
+})
+
+function applyRouteQuery() {
+  const qtab = String(route.query.tab || '')
+  if (qtab === 'product' || qtab === 'refund' || qtab === 'purchase') {
+    tab.value = qtab
+  }
+  stockAttention.value = String(route.query.stock_attention || '').trim()
+}
+
+function sku360To(localSku: string) {
+  return { name: 'tiktok-sku-360', query: { q: localSku } }
+}
+
+function fmtDaysLeft(v: number | null | undefined) {
+  if (v == null || Number.isNaN(v)) return '—'
+  return `${Number(v).toFixed(1)} 天`
+}
+
 async function load() {
   if (!allowed.value) return
   loading.value = true
@@ -266,6 +303,7 @@ async function load() {
       project_group: projectGroup.value || undefined,
       product_status: productStatus.value || undefined,
       product_tag: productTag.value || undefined,
+      stock_attention: stockAttention.value || undefined,
       page: page.value,
       page_size: pageSize.value,
     })
@@ -308,6 +346,17 @@ function resetFilters() {
   projectGroup.value = ''
   productStatus.value = ''
   productTag.value = ''
+  stockAttention.value = ''
+  page.value = 1
+  router.replace({ path: route.path, query: { tab: 'purchase' } })
+  void load()
+}
+
+function clearStockAttention() {
+  stockAttention.value = ''
+  const nextQuery: Record<string, string> = {}
+  if (tab.value !== 'purchase') nextQuery.tab = tab.value
+  router.replace({ path: route.path, query: nextQuery })
   page.value = 1
   void load()
 }
@@ -410,6 +459,7 @@ async function loadProducts() {
   try {
     const data = await api.profitProducts({
       q: productQ.value || undefined,
+      source: productSource.value || undefined,
       page: productPage.value,
       page_size: productPageSize.value,
     })
@@ -418,6 +468,9 @@ async function loadProducts() {
     productPage.value = data.page
     productPageSize.value = data.page_size
     productLastSync.value = data.last_synced_at
+    if (data.source_options?.length) {
+      productSourceOptions.value = data.source_options
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载产品失败'
   } finally {
@@ -436,8 +489,22 @@ async function syncProducts() {
   error.value = null
   try {
     const r = await api.profitProductSync()
+    const parts: string[] = []
+    const wh = r.warehouses || {}
+    for (const key of ['langex', 'xinhong', 'lingxing'] as const) {
+      const p = wh[key]
+      if (!p) continue
+      const label =
+        key === 'langex' ? '蓝舸' : key === 'xinhong' ? '芯宏' : '领星'
+      if (p.error) {
+        parts.push(`${label}失败：${p.error}`)
+      } else {
+        parts.push(`${label} ${p.fetched} 条`)
+      }
+    }
     showMsg(
-      `蓝舸同步完成：拉取 ${r.fetched} 条，新增 ${r.created}，更新 ${r.updated}，库内合计 ${r.total} 条`,
+      `同步完成：新增 ${r.created}，更新 ${r.updated}，库内合计 ${r.total} 条` +
+        (parts.length ? `（${parts.join(' · ')}）` : ''),
     )
     productPage.value = 1
     await loadProducts()
@@ -507,11 +574,11 @@ async function saveProductRow() {
   }
 }
 
-watch([page, pageSize, q, spu, projectGroup, productStatus, productTag], () => {
+watch([page, pageSize, q, spu, projectGroup, productStatus, productTag, stockAttention], () => {
   if (tab.value === 'purchase') void load()
 })
 
-watch([productPage, productPageSize, productQ], () => {
+watch([productPage, productPageSize, productQ, productSource], () => {
   if (tab.value === 'product') void loadProducts()
 })
 
@@ -522,20 +589,29 @@ watch(tab, (t) => {
 })
 
 onMounted(() => {
-  void load()
+  applyRouteQuery()
+  if (tab.value === 'purchase') void load()
+  else if (tab.value === 'product') void loadProducts()
+  else if (tab.value === 'refund') void loadRefundRates()
 })
+
+watch(
+  () => route.query,
+  () => {
+    applyRouteQuery()
+    if (tab.value === 'purchase') void load()
+  },
+)
 </script>
 
 <template>
   <div class="profit-config">
-    <header class="page-header fade-up">
-      <div>
-        <h1 class="section-title">毛利配置</h1>
-        <p class="section-desc">
-          管理毛利核算用的产品信息与成本：sku_info 产品主数据（含图片、SPU、项目组）、采购/头程单价、蓝舸 SKU 重量。仅财务与超级管理员可访问。
-        </p>
-      </div>
-    </header>
+    <PageHero
+      eyebrow="TikTok · Finance"
+      title="毛利配置"
+      description="管理毛利核算用的产品信息与成本：sku_info 产品主数据（含图片、SPU、项目组）、采购/头程单价、蓝舸 SKU 重量。仅财务与超级管理员可访问。"
+      accent="green"
+    />
 
     <div v-if="!allowed" class="banner-error fade-up" role="alert">
       当前账号无权访问此模块。
@@ -646,6 +722,10 @@ onMounted(() => {
               @change="onImportFile"
             />
           </div>
+          <p v-if="stockAttentionLabel" class="active-filter">
+            当前筛选：<strong>{{ stockAttentionLabel }}</strong>
+            <button type="button" class="link-btn" @click="clearStockAttention">清除</button>
+          </p>
         </section>
 
         <section class="panel fade-up">
@@ -660,11 +740,13 @@ onMounted(() => {
                 <tr>
                   <th>图片</th>
                   <th>SKU</th>
+                  <th>库存</th>
                   <th>中文名称</th>
                   <th>SPU</th>
                   <th>项目组</th>
                   <th>产品状态</th>
                   <th>产品标签</th>
+                  <th>重量(kg)</th>
                   <th>上架时间</th>
                   <th>采购￥</th>
                   <th>头程￥</th>
@@ -675,7 +757,7 @@ onMounted(() => {
               </thead>
               <tbody>
                 <tr v-if="items.length === 0">
-                  <td colspan="13" class="muted">
+                  <td colspan="15" class="muted">
                     暂无数据。可点「从 sku_info 追加」或「上传 Excel 追加」。
                   </td>
                 </tr>
@@ -690,12 +772,26 @@ onMounted(() => {
                     />
                     <span v-else class="muted">—</span>
                   </td>
-                  <td class="mono">{{ r.local_sku }}</td>
+                  <td class="mono">
+                    <RouterLink :to="sku360To(r.local_sku)" class="sku-link">{{ r.local_sku }}</RouterLink>
+                  </td>
+                  <td class="stock-cell">
+                    <template v-if="r.stock_avail != null">
+                      <strong>{{ r.stock_avail.toLocaleString() }}</strong>
+                      <span class="muted"> · {{ fmtDaysLeft(r.days_left) }}</span>
+                      <span v-if="r.stock_attention === 'urgent'" class="stock-tag urgent">紧急</span>
+                      <span v-else-if="r.stock_attention === 'low'" class="stock-tag low">低库存</span>
+                    </template>
+                    <span v-else class="muted">—</span>
+                  </td>
                   <td>{{ r.product_name || r.spu_name || '—' }}</td>
                   <td class="mono">{{ r.spu || '—' }}</td>
                   <td>{{ r.project_group || '—' }}</td>
                   <td>{{ r.product_status || '—' }}</td>
                   <td>{{ r.product_tag || '—' }}</td>
+                  <td class="num">
+                    {{ r.weight_kg > 0 ? r.weight_kg.toFixed(3) : '—' }}
+                  </td>
                   <td class="muted mono">
                     {{ r.listed_at ? formatBeijingTime(r.listed_at).slice(0, 10) : '—' }}
                   </td>
@@ -722,7 +818,7 @@ onMounted(() => {
         </section>
       </template>
 
-      <!-- 板块二：产品管理（蓝舸 SKU 主数据） -->
+      <!-- 板块二：产品管理（蓝舸 / 芯宏 / 领星 SKU 主数据） -->
       <template v-else-if="tab === 'product'">
         <section class="panel filters-panel fade-up">
           <div class="filters">
@@ -734,6 +830,15 @@ onMounted(() => {
               />
               <button type="submit" class="btn btn-primary btn-sm">搜索</button>
             </form>
+            <label class="field compact">
+              <span>来源</span>
+              <select v-model="productSource" aria-label="来源筛选">
+                <option value="">全部</option>
+                <option v-for="s in productSourceOptions" :key="s" :value="s">
+                  {{ s }}
+                </option>
+              </select>
+            </label>
             <button type="button" class="btn btn-sm btn-primary" @click="openProductCreate">
               新增
             </button>
@@ -743,11 +848,12 @@ onMounted(() => {
               :disabled="productSyncing"
               @click="syncProducts"
             >
-              {{ productSyncing ? '同步中…' : '从蓝舸同步' }}
+              {{ productSyncing ? '同步中…' : '同步全部仓库' }}
             </button>
           </div>
           <p class="muted hint">
-            重量/尺寸来自蓝舸 Open API（<span class="mono">/api/item/avail</span>），用于毛利仓操作费计算。
+            重量/尺寸来自各仓 API；来源列标注 SKU 所属仓库（多仓 SKU 会合并显示）。
+            脏 SKU 判定：产品信息与产品管理<strong>均无</strong>记录时才视为脏数据。
             上次同步：
             <span class="mono">{{
               productLastSync ? formatBeijingTime(productLastSync) : '尚未同步'
@@ -777,7 +883,7 @@ onMounted(() => {
               <tbody>
                 <tr v-if="productItems.length === 0">
                   <td colspan="7" class="muted">
-                    暂无数据。请点击「从蓝舸同步」拉取 SKU 主数据。
+                    暂无数据。请点击「同步全部仓库」拉取蓝舸 / 芯宏 / 领星 SKU 主数据。
                   </td>
                 </tr>
                 <tr v-for="r in productItems" :key="r.id">
@@ -791,7 +897,7 @@ onMounted(() => {
                         : '—'
                     }}
                   </td>
-                  <td class="muted">{{ r.source === 'manual' ? '手工' : '蓝舸' }}</td>
+                  <td class="muted">{{ r.source || '—' }}</td>
                   <td class="muted mono">
                     {{
                       r.synced_at
@@ -1195,6 +1301,46 @@ onMounted(() => {
   gap: 10px;
   align-items: center;
 }
+.active-filter {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fff8eb;
+  border: 1px solid rgba(255, 159, 10, 0.35);
+  font-size: 13px;
+  color: #7a5a00;
+}
+.active-filter strong { font-weight: 650; }
+.link-btn {
+  margin-left: 10px;
+  border: none;
+  background: none;
+  color: #0071e3;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+}
+.sku-link {
+  color: #0071e3;
+  text-decoration: none;
+  font-weight: 550;
+}
+.sku-link:hover { text-decoration: underline; }
+.stock-cell {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.stock-cell strong { font-variant-numeric: tabular-nums; }
+.stock-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+}
+.stock-tag.urgent { background: #ffeceb; color: #ff3b30; }
+.stock-tag.low { background: #fff4e5; color: #ff9f0a; }
 .search {
   display: flex;
   gap: 8px;

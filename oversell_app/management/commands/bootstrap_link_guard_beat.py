@@ -17,6 +17,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         from django_celery_beat.models import CrontabSchedule, PeriodicTask, PeriodicTasks
 
+        from multi_platform_project.celery_queues import QUEUE_LIGHT
+
         task_name = "oversell.link_guard.catalog_mismatch_scan"
         celery_task = "oversell.scan_listing_seller_mismatch"
 
@@ -49,6 +51,7 @@ class Command(BaseCommand):
             name=task_name,
             defaults={
                 "task": celery_task,
+                "queue": QUEUE_LIGHT,
                 "crontab": schedule,
                 "kwargs": json.dumps({"limit": 3000}),
                 "enabled": True,

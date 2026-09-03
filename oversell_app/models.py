@@ -76,6 +76,8 @@ class OrderLine(models.Model):
     product_name = models.CharField(max_length=512, blank=True, default="")
     status = models.CharField(max_length=64, blank=True, default="")
     paid_at = models.CharField(max_length=32, blank=True, default="")
+    recipient_state = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    recipient_city = models.CharField(max_length=128, blank=True, default="")
     create_date = models.CharField(max_length=16, blank=True, default="", db_index=True)
     # 毛利用：Open API payment 字段（订单金额按行均摊或订单级写入首行）
     origin_sale_price_mxn = models.FloatField(null=True, blank=True)
@@ -127,6 +129,8 @@ class MapTracking(models.Model):
     source = models.CharField(max_length=32, blank=True, default="")
     # 蓝舸出库 state（未提交/待处理/出库中/已出库/已作废）；非蓝舸来源可为空
     pack_state = models.CharField(max_length=32, blank=True, default="")
+    # 仓库实际出库件数（芯宏/蓝舸明细）；毛利 physical_qty 优先参考
+    outbound_qty = models.IntegerField(null=True, blank=True)
     updated_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
@@ -141,15 +145,36 @@ class StockSnapshot(models.Model):
     avail = models.IntegerField(default=0)
     # 最近一次蓝舸全量同步的 avail（展示/防超卖；每次同步都更新）
     langex_avail = models.IntegerField(null=True, blank=True)
+    # 最近一次领星 OMS 全量同步的 avail（可与蓝舸叠加）
+    lingxing_avail = models.IntegerField(null=True, blank=True)
+    # 最近一次芯宏 WMS 全量同步的 avail（可与蓝舸/领星叠加）
+    xinhong_avail = models.IntegerField(null=True, blank=True)
+    # 六货盘分量：langex / liulin / liulin2 / sun / mz2 / mz3（JSON）
+    warehouse_avail = models.JSONField(default=dict, blank=True)
     # 补货水位：仅在成功推送 TikTok 补货后抬升；自动同步不抬，避免吃掉到货信号
     replenish_watermark = models.IntegerField(null=True, blank=True)
     replenish_watermark_at = models.DateTimeField(null=True, blank=True)
+    # 待补货：库存同步发现蓝舸 langex 相对本地基线上涨时打标，人工确认后推送
+    pending_replenish_delta = models.IntegerField(null=True, blank=True)
+    pending_replenish_from = models.IntegerField(null=True, blank=True)
+    pending_replenish_to = models.IntegerField(null=True, blank=True)
+    pending_replenish_at = models.DateTimeField(null=True, blank=True)
     # 防超卖可卖预算：TopN 按真库存写入后生效；到货补货成功时累加；出单净扣减击穿则紧急全关
     oversell_budget = models.IntegerField(null=True, blank=True)
     oversell_budget_at = models.DateTimeField(null=True, blank=True)
     lock_qty = models.IntegerField(default=0)
     broken = models.IntegerField(default=0)
     source = models.CharField(max_length=32, blank=True, default="langex")
+    # 加权平均在库天数（蓝舸/领星合并）；空表示尚未同步到库龄
+    stock_age_days = models.FloatField(null=True, blank=True)
+    age_qty_0_30 = models.IntegerField(default=0)
+    age_qty_31_60 = models.IntegerField(default=0)
+    age_qty_61_90 = models.IntegerField(default=0)
+    age_qty_90_plus = models.IntegerField(default=0)
+    # 按批次库龄明细：[{"days": 238, "qty": 38}, ...]，供首页库龄结构按件数分档
+    age_batch_lines = models.JSONField(default=list, blank=True)
+    age_source = models.CharField(max_length=64, blank=True, default="")
+    age_synced_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
@@ -573,6 +598,16 @@ class StockSyncJob(models.Model):
     force = models.BooleanField(default=True)
     skip_replenish = models.BooleanField(default=True)
     recompute = models.BooleanField(default=True)
+    stock_source = models.CharField(
+        max_length=16,
+        choices=(
+            ("langex", "蓝舸"),
+            ("lingxing", "领星"),
+            ("xinhong", "芯宏"),
+            ("replenish", "待补货推送"),
+        ),
+        default="langex",
+    )
     trigger = models.CharField(max_length=32, blank=True, default="portal")
     message = models.CharField(max_length=512, blank=True, default="")
     error = models.CharField(max_length=1024, blank=True, default="")
@@ -737,6 +772,77 @@ class BulkZeroLinksJob(models.Model):
         )
 
 
+class PendingAddInvDismiss(models.Model):
+    """待加库存清单：人工移除的本地 SKU（跨扫描保留）。"""
+
+    local_sku = models.CharField(max_length=128, primary_key=True)
+    note = models.CharField(max_length=256, blank=True, default="")
+    created_by = models.CharField(max_length=64, blank=True, default="")
+    created_by_user_id = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "oversell_pending_add_inv_dismiss"
+
+    def __str__(self) -> str:
+        return self.local_sku
+
+
+class PendingAddInvScanJob(models.Model):
+    """SKU 链接页：蓝舸有库存 + 线上缓存库存为 0 的批量扫描任务。"""
+
+    ST_QUEUED = "queued"
+    ST_RUNNING = "running"
+    ST_SUCCEEDED = "succeeded"
+    ST_FAILED = "failed"
+    ST_CANCELLED = "cancelled"
+    STATUS_CHOICES = (
+        (ST_QUEUED, "排队中"),
+        (ST_RUNNING, "执行中"),
+        (ST_SUCCEEDED, "成功"),
+        (ST_FAILED, "失败"),
+        (ST_CANCELLED, "已取消"),
+    )
+    ACTIVE_STATUSES = (ST_QUEUED, ST_RUNNING)
+
+    PHASE_QUEUED = "queued"
+    PHASE_REFRESH = "refresh"
+    PHASE_SCAN = "scan"
+    PHASE_DONE = "done"
+
+    id = models.BigAutoField(primary_key=True)
+    status = models.CharField(
+        max_length=16, choices=STATUS_CHOICES, default=ST_QUEUED, db_index=True
+    )
+    phase = models.CharField(max_length=16, blank=True, default=PHASE_QUEUED)
+    progress_pct = models.FloatField(default=0.0)
+    total_units = models.PositiveIntegerField(default=0)
+    done_units = models.PositiveIntegerField(default=0)
+    trigger = models.CharField(max_length=32, blank=True, default="portal")
+    message = models.CharField(max_length=512, blank=True, default="")
+    error = models.CharField(max_length=1024, blank=True, default="")
+    result = models.JSONField(default=dict, blank=True)
+    cancel_requested = models.BooleanField(default=False)
+    celery_task_id = models.CharField(max_length=64, blank=True, default="")
+    created_by = models.CharField(max_length=64, blank=True, default="")
+    created_by_user_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    updated_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "oversell_pending_add_inv_scan_job"
+        indexes = [
+            models.Index(fields=["status", "-updated_at"]),
+            models.Index(fields=["-created_at"]),
+        ]
+        ordering = ["-id"]
+
+    def __str__(self) -> str:
+        return f"PendingAddInvScanJob#{self.id}[{self.status}] {self.progress_pct}%"
+
+
 class InventoryAdjustLog(models.Model):
     """TikTok 虚拟库存逐链接调整流水。"""
 
@@ -841,6 +947,31 @@ class ProfitFormulaConfig(models.Model):
         }
 
 
+class OperatorPerformanceTarget(models.Model):
+    """运营月度业绩目标（首页完成进度读取）。"""
+
+    user_id = models.IntegerField(db_index=True)
+    period_month = models.CharField(max_length=7, db_index=True)  # YYYY-MM
+    target_sales = models.FloatField(default=0)
+    target_profit = models.FloatField(default=0)
+    target_orders = models.IntegerField(default=0)
+    note = models.CharField(max_length=255, blank=True, default="")
+    updated_by = models.CharField(max_length=64, blank=True, default="")
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "oversell_operator_performance_target"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user_id", "period_month"],
+                name="uniq_operator_perf_target_month",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"OpTarget[{self.user_id}@{self.period_month}]"
+
+
 class OversellRuleConfig(models.Model):
     """防超卖 / 销量标签规则（单例 pk=1）。页面可改，巡检前 apply 到 config。"""
 
@@ -872,7 +1003,7 @@ class LangexProduct(models.Model):
     width_cm = models.FloatField(default=0)
     height_cm = models.FloatField(default=0)
     langex_item_id = models.CharField(max_length=64, blank=True, default="")
-    source = models.CharField(max_length=32, blank=True, default="langex_api")
+    source = models.CharField(max_length=256, blank=True, default="langex_api")
     updated_by = models.CharField(max_length=64, blank=True, default="")
     synced_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(default=timezone.now)

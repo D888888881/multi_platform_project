@@ -495,6 +495,100 @@ def _inventory_items_for_update(
     return [{"quantity": qty}]
 
 
+def _update_one_product_for_shop(
+    sh: str,
+    pid: str,
+    skus: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """单店单商品：get_product 校验状态 + inventory/update（线程内独立 client）。"""
+    from django.db import close_old_connections
+
+    from tiktok_open_api_client import TikTokOpenAPIClient, TikTokOpenAPIError
+
+    from .listing_status import is_onsale_product_status
+
+    close_old_connections()
+    sku_by_id: dict[str, dict[str, Any]] = {}
+    product_status = ""
+    try:
+        try:
+            client = TikTokOpenAPIClient.from_shop(sh)
+        except Exception:
+            client = TikTokOpenAPIClient()
+        client.ensure_ready()
+        try:
+            detail = client.get_product(pid)
+            data = detail.get("data") if isinstance(detail, dict) else None
+            if isinstance(data, dict):
+                product_status = str(data.get("status") or "").strip()
+                for s in data.get("skus") or []:
+                    if isinstance(s, dict) and s.get("id") is not None:
+                        sku_by_id[str(s.get("id"))] = s
+        except Exception:
+            sku_by_id = {}
+
+        if product_status and not is_onsale_product_status(product_status):
+            return {
+                "shop_id": sh,
+                "product_id": pid,
+                "skus": [s["id"] for s in skus],
+                "quantities": [s.get("quantity", 0) for s in skus],
+                "ok": False,
+                "skipped": True,
+                "error": f"非在售状态({product_status})，已跳过调库存",
+                "product_status": product_status,
+            }
+
+        payload_skus = [
+            {
+                "id": s["id"],
+                "inventory": _inventory_items_for_update(
+                    int(s.get("quantity") or 0),
+                    sku_obj=sku_by_id.get(str(s["id"])),
+                ),
+            }
+            for s in skus
+        ]
+        try:
+            resp = client.update_product_inventory(pid, payload_skus)
+            return {
+                "shop_id": sh,
+                "product_id": pid,
+                "skus": [s["id"] for s in payload_skus],
+                "quantities": [s.get("quantity", 0) for s in skus],
+                "response_code": resp.get("code"),
+                "ok": True,
+            }
+        except TikTokOpenAPIError as e:
+            err = str(e)
+            skip = _is_skippable_inventory_error(err)
+            return {
+                "shop_id": sh,
+                "product_id": pid,
+                "skus": [s["id"] for s in payload_skus],
+                "quantities": [s.get("quantity", 0) for s in skus],
+                "ok": False,
+                "skipped": skip,
+                "error": _humanize_inventory_error(err) if skip else err,
+                "error_raw": err,
+            }
+        except Exception as e:
+            err = str(e)
+            skip = _is_skippable_inventory_error(err)
+            return {
+                "shop_id": sh,
+                "product_id": pid,
+                "skus": [s["id"] for s in payload_skus],
+                "quantities": [s.get("quantity", 0) for s in skus],
+                "ok": False,
+                "skipped": skip,
+                "error": _humanize_inventory_error(err) if skip else err,
+                "error_raw": err,
+            }
+    finally:
+        close_old_connections()
+
+
 def _apply_inventory_updates(
     updates: list[dict[str, Any]],
     *,
@@ -585,9 +679,7 @@ def _apply_inventory_updates(
         _finalize_logs()
         return api_results
 
-    from tiktok_open_api_client import TikTokOpenAPIClient, TikTokOpenAPIError
-
-    # 按店分组：店间并行，店内 product 串行（同 token 限流）
+    # 按店分组：店间并行；店内按商品并行（每商品独立 client，受 INVENTORY_PRODUCT_WORKERS_PER_SHOP 限制）
     by_shop: dict[str, list[tuple[str, list[dict[str, Any]]]]] = defaultdict(list)
     for (sh, pid), skus in by_shop_product.items():
         by_shop[sh].append((pid, skus))
@@ -602,33 +694,27 @@ def _apply_inventory_updates(
     workers = max(1, min(workers, len(shops)))
 
     def _one_shop(sh: str) -> list[dict[str, Any]]:
-        from django.db import close_old_connections
-
-        close_old_connections()
+        products = list(by_shop[sh])
+        if not products:
+            return []
+        per_shop = max(1, int(getattr(cfg, "INVENTORY_PRODUCT_WORKERS_PER_SHOP", 4) or 4))
+        per_shop = min(per_shop, len(products))
+        if per_shop <= 1:
+            return [
+                _update_one_product_for_shop(sh, pid, skus) for pid, skus in products
+            ]
         out: list[dict[str, Any]] = []
-        try:
-            try:
-                client = TikTokOpenAPIClient.from_shop(sh)
-            except Exception:
-                client = TikTokOpenAPIClient()
-            client.ensure_ready()
-            for pid, skus in by_shop[sh]:
-                sku_by_id: dict[str, dict[str, Any]] = {}
-                product_status = ""
+        with ThreadPoolExecutor(max_workers=per_shop) as pool:
+            futs = {
+                pool.submit(_update_one_product_for_shop, sh, pid, skus): pid
+                for pid, skus in products
+            }
+            for fut in as_completed(futs):
+                pid = futs[fut]
                 try:
-                    detail = client.get_product(pid)
-                    data = detail.get("data") if isinstance(detail, dict) else None
-                    if isinstance(data, dict):
-                        product_status = str(data.get("status") or "").strip()
-                        for s in data.get("skus") or []:
-                            if isinstance(s, dict) and s.get("id") is not None:
-                                sku_by_id[str(s.get("id"))] = s
-                except Exception:
-                    sku_by_id = {}
-
-                from .listing_status import is_onsale_product_status
-
-                if product_status and not is_onsale_product_status(product_status):
+                    out.append(fut.result())
+                except Exception as exc:
+                    skus = next((s for p, s in products if p == pid), [])
                     out.append(
                         {
                             "shop_id": sh,
@@ -636,69 +722,9 @@ def _apply_inventory_updates(
                             "skus": [s["id"] for s in skus],
                             "quantities": [s.get("quantity", 0) for s in skus],
                             "ok": False,
-                            "skipped": True,
-                            "error": (
-                                f"非在售状态({product_status})，已跳过调库存"
-                            ),
-                            "product_status": product_status,
+                            "error": str(exc),
                         }
                     )
-                    continue
-
-                payload_skus = [
-                    {
-                        "id": s["id"],
-                        "inventory": _inventory_items_for_update(
-                            int(s.get("quantity") or 0),
-                            sku_obj=sku_by_id.get(str(s["id"])),
-                        ),
-                    }
-                    for s in skus
-                ]
-                try:
-                    resp = client.update_product_inventory(pid, payload_skus)
-                    out.append(
-                        {
-                            "shop_id": sh,
-                            "product_id": pid,
-                            "skus": [s["id"] for s in payload_skus],
-                            "quantities": [s.get("quantity", 0) for s in skus],
-                            "response_code": resp.get("code"),
-                            "ok": True,
-                        }
-                    )
-                except TikTokOpenAPIError as e:
-                    err = str(e)
-                    skip = _is_skippable_inventory_error(err)
-                    out.append(
-                        {
-                            "shop_id": sh,
-                            "product_id": pid,
-                            "skus": [s["id"] for s in payload_skus],
-                            "quantities": [s.get("quantity", 0) for s in skus],
-                            "ok": False,
-                            "skipped": skip,
-                            "error": _humanize_inventory_error(err) if skip else err,
-                            "error_raw": err,
-                        }
-                    )
-                except Exception as e:
-                    err = str(e)
-                    skip = _is_skippable_inventory_error(err)
-                    out.append(
-                        {
-                            "shop_id": sh,
-                            "product_id": pid,
-                            "skus": [s["id"] for s in payload_skus],
-                            "quantities": [s.get("quantity", 0) for s in skus],
-                            "ok": False,
-                            "skipped": skip,
-                            "error": _humanize_inventory_error(err) if skip else err,
-                            "error_raw": err,
-                        }
-                    )
-        finally:
-            close_old_connections()
         return out
 
     _emit(0, len(shops), f"按店并发写库存 0/{len(shops)}（并发={workers}）")

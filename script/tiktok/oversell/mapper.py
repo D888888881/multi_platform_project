@@ -11,7 +11,9 @@ if str(_ORDER_DIR) not in sys.path:
     sys.path.insert(0, str(_ORDER_DIR))
 
 from langex_open_api import fetch_langex_outbound_index
+from lingxing_open_api import fetch_lingxing_outbound_index
 from outbound_tracking import normalize_tracking_id
+from xinhong_outbound import fetch_xinhong_outbound_index
 
 from . import config as cfg
 from .db import (
@@ -48,6 +50,7 @@ def apply_existing_maps(*, verbose: bool = True) -> set[str]:
     from oversell_app.models import MapSellerSku
 
     from .sku_alias import (
+        coerce_known_local_sku,
         community_id_of,
         ensure_alias_seeded,
         resolve_naming_to_local_sku,
@@ -62,7 +65,9 @@ def apply_existing_maps(*, verbose: bool = True) -> set[str]:
     seller_dict = {
         f"{m.shop_id}::{m.seller_sku}": m.local_sku
         for m in MapSellerSku.objects.all().only("shop_id", "seller_sku", "local_sku")
-        if m.local_sku and not has_seller_mark_prefix(m.local_sku)
+        if m.local_sku
+        and not has_seller_mark_prefix(m.local_sku)
+        and coerce_known_local_sku(m.local_sku)
     }
 
     pending_rows = list_pending_order_maps(for_outbound=False)
@@ -127,7 +132,8 @@ def apply_existing_maps(*, verbose: bool = True) -> set[str]:
 
         named = naming_resolved.get(lk)
         status = naming_status.get(lk) or "pending"
-        track_sku = tracking_dict.get(tid) if tid else None
+        track_sku_raw = tracking_dict.get(tid) if tid else None
+        track_sku = coerce_known_local_sku(track_sku_raw) if track_sku_raw else None
         local_sku: str | None = None
         map_status = "pending"
 
@@ -219,86 +225,47 @@ def repair_create_dates(*, verbose: bool = True) -> int:
     return fixed
 
 
-def refresh_outbound_maps(
+def _resolve_outbound_window(
     *,
-    lookback_days: int | None = None,
-    force_full: bool = False,
-    verbose: bool = True,
-) -> int:
-    """
-    拉蓝舸出库，写入 tracking 映射。
-
-    - 首次（无游标）或 force_full=True：回看 OUTBOUND_LOOKBACK_DAYS（默认 14 天）
-    - 之后：从上次成功日期起增量拉取，并重叠 OUTBOUND_INCREMENTAL_OVERLAP_DAYS 防漏
-    - 若没有「有效待映射订单」（取消单不算），增量模式下可跳过出库拉取
-    """
-    init_db()
-    # 先把取消单移出 pending，避免误判「还有很多单要映射」
-    skipped_cancelled = mark_cancelled_orders_skip_map()
-    if verbose and skipped_cancelled:
-        print(f"[oversell] 取消单跳过映射 {skipped_cancelled} 条（无 tracking 属正常）")
-
-    end = date.today()
-    cursor_key = "langex_outbound_last_date"
+    cursor_key: str,
+    end: date,
+    force_full: bool,
+    lookback_days: int | None,
+) -> tuple[date, date, str]:
+    """按游标计算出库拉取日期窗口（首次全量 / 增量重叠）。"""
     last_date_raw = get_cursor(cursor_key, "")
-    pending_active = count_active_pending_maps()
-
-    if last_date_raw and not force_full and pending_active == 0:
-        if verbose:
-            print(
-                "[oversell] 无有效待映射订单，跳过蓝舸出库拉取 "
-                f"（游标={last_date_raw}；用 --full-outbound 可强制）"
-            )
-        apply_existing_maps(verbose=verbose)
-        return 0
-
     if force_full or not last_date_raw:
         days = lookback_days if lookback_days is not None else cfg.OUTBOUND_LOOKBACK_DAYS
         start = end - timedelta(days=days)
-        mode = "全量"
-    else:
-        try:
-            last = date.fromisoformat(last_date_raw[:10])
-        except ValueError:
-            days = lookback_days if lookback_days is not None else cfg.OUTBOUND_LOOKBACK_DAYS
-            start = end - timedelta(days=days)
-            mode = "全量(游标无效)"
-        else:
-            overlap = max(0, int(cfg.OUTBOUND_INCREMENTAL_OVERLAP_DAYS))
-            start = last - timedelta(days=overlap)
-            min_start = end - timedelta(days=cfg.OUTBOUND_LOOKBACK_DAYS)
-            if start < min_start:
-                start = min_start
-            mode = "增量"
+        return start, end, "全量"
 
-    if start > end:
-        start = end
+    try:
+        last = date.fromisoformat(last_date_raw[:10])
+    except ValueError:
+        days = lookback_days if lookback_days is not None else cfg.OUTBOUND_LOOKBACK_DAYS
+        start = end - timedelta(days=days)
+        return start, end, "全量(游标无效)"
 
-    if verbose:
-        print(
-            f"[oversell] 蓝舸出库{mode}: {start.isoformat()} ~ {end.isoformat()}"
-            f"（有效待映射={pending_active}）"
-            + (
-                f"（上次游标={last_date_raw}）"
-                if last_date_raw and mode.startswith("增量")
-                else ""
-            )
-        )
+    overlap = max(0, int(cfg.OUTBOUND_INCREMENTAL_OVERLAP_DAYS))
+    start = last - timedelta(days=overlap)
+    min_start = end - timedelta(days=cfg.OUTBOUND_LOOKBACK_DAYS)
+    if start < min_start:
+        start = min_start
+    return start, end, "增量"
 
-    entries = fetch_langex_outbound_index(
-        start.isoformat(),
-        end.isoformat(),
-        page_workers=cfg.PAGE_WORKERS,
-        verbose=verbose,
-    )
 
-    written_rows: list[dict] = []
+def _date_range_to_datetime(start: date, end: date) -> tuple[str, str]:
+    return f"{start.isoformat()} 00:00:00", f"{end.isoformat()} 23:59:59"
+
+
+def _entries_to_tracking_rows(entries: list[dict]) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
     for entry in entries:
         tid = normalize_tracking_id(entry.get("tracking_id"))
         local_sku = str(entry.get("local_sku") or "").strip()
         if not tid or not local_sku:
             continue
-        written_rows.append(
+        rows.append(
             {
                 "tracking_id": tid,
                 "local_sku": local_sku,
@@ -308,10 +275,126 @@ def refresh_outbound_maps(
                 ).strip(),
             }
         )
-    written = bulk_upsert_tracking_maps(written_rows)
-    set_cursor(cursor_key, end.isoformat())
+    return rows
+
+
+def _refresh_one_outbound_source(
+    label: str,
+    cursor_key: str,
+    *,
+    end: date,
+    force_full: bool,
+    lookback_days: int | None,
+    verbose: bool,
+) -> int:
+    start, end_d, mode = _resolve_outbound_window(
+        cursor_key=cursor_key,
+        end=end,
+        force_full=force_full,
+        lookback_days=lookback_days,
+    )
+    if start > end_d:
+        start = end_d
+
+    last_raw = get_cursor(cursor_key, "")
+    if verbose:
+        print(
+            f"[oversell] {label}出库{mode}: {start.isoformat()} ~ {end_d.isoformat()}"
+            + (f"（游标={last_raw}）" if last_raw and mode == "增量" else "")
+        )
+
+    if label == "蓝舸":
+        entries = fetch_langex_outbound_index(
+            start.isoformat(),
+            end_d.isoformat(),
+            page_workers=cfg.PAGE_WORKERS,
+            verbose=verbose,
+        )
+    elif label == "领星":
+        st, et = _date_range_to_datetime(start, end_d)
+        entries = fetch_lingxing_outbound_index(
+            st,
+            et,
+            persist_tracking_maps=False,
+            verbose=verbose,
+        )
+    elif label == "芯宏":
+        st, et = _date_range_to_datetime(start, end_d)
+        entries = fetch_xinhong_outbound_index(st, et, verbose=verbose)
+    else:
+        return 0
+
+    written = bulk_upsert_tracking_maps(_entries_to_tracking_rows(entries))
+    set_cursor(cursor_key, end_d.isoformat())
+    if verbose:
+        print(
+            f"[oversell] {label} 出库映射写入 {written} 条，游标 → {end_d.isoformat()}"
+        )
+    return written
+
+
+def refresh_outbound_maps(
+    *,
+    lookback_days: int | None = None,
+    force_full: bool = False,
+    verbose: bool = True,
+) -> int:
+    """
+    拉三仓出库（蓝舸 Open API / 领星 Open API / 芯宏 OMS 网页），写入 tracking 映射。
+
+    - 各仓独立游标；首次或 force_full：回看 OUTBOUND_LOOKBACK_DAYS（默认 14 天）
+    - 之后增量：游标日起并重叠 OUTBOUND_INCREMENTAL_OVERLAP_DAYS 防漏
+    - 无有效待映射订单时跳过拉取（--full-outbound 强制）
+    """
+    init_db()
+    skipped_cancelled = mark_cancelled_orders_skip_map()
+    if verbose and skipped_cancelled:
+        print(f"[oversell] 取消单跳过映射 {skipped_cancelled} 条（无 tracking 属正常）")
+
+    end = date.today()
+    pending_active = count_active_pending_maps()
+    any_cursor = any(
+        get_cursor(key, "")
+        for key in (
+            cfg.LANGEX_OUTBOUND_LAST_DATE,
+            cfg.LINGXING_OUTBOUND_LAST_DATE,
+            cfg.XINHONG_OUTBOUND_LAST_DATE,
+        )
+    )
+
+    if any_cursor and not force_full and pending_active == 0:
+        if verbose:
+            print(
+                "[oversell] 无有效待映射订单，跳过三仓出库拉取"
+                "（用 --full-outbound 可强制）"
+            )
+        apply_existing_maps(verbose=verbose)
+        return 0
+
+    if verbose:
+        print(f"[oversell] 三仓出库刷新（有效待映射={pending_active}）")
+
+    sources: list[tuple[str, str]] = [
+        ("蓝舸", cfg.LANGEX_OUTBOUND_LAST_DATE),
+        ("领星", cfg.LINGXING_OUTBOUND_LAST_DATE),
+        ("芯宏", cfg.XINHONG_OUTBOUND_LAST_DATE),
+    ]
+    total_written = 0
+    for label, cursor_key in sources:
+        try:
+            total_written += _refresh_one_outbound_source(
+                label,
+                cursor_key,
+                end=end,
+                force_full=force_full,
+                lookback_days=lookback_days,
+                verbose=verbose,
+            )
+        except Exception as exc:
+            if verbose:
+                print(f"⚠️ [oversell] {label} 出库拉取失败，已跳过: {exc}")
 
     apply_existing_maps(verbose=verbose)
     if verbose:
-        print(f"[oversell] 出库映射写入 {written} 条，游标更新为 {end.isoformat()}")
-    return written
+        print(f"[oversell] 三仓出库映射合计写入 {total_written} 条")
+    return total_written

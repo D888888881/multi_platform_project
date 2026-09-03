@@ -89,6 +89,15 @@
   box-shadow: 0 1px 0 var(--border);
 }
 
+.detail-table tfoot td {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--bg-elevated, #fff);
+  box-shadow: 0 -1px 0 var(--border);
+  font-weight: 600;
+}
+
 .checkbox-inline {
   flex-direction: row !important;
   align-items: center;

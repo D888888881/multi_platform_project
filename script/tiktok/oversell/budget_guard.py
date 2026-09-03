@@ -61,6 +61,8 @@ def set_oversell_budget(
     from django.utils import timezone
     from oversell_app.models import StockSnapshot
 
+    from .db import _stock_age_create_defaults
+
     sku = str(local_sku or "").strip()
     if not sku:
         return {"ok": False, "error": "empty sku"}
@@ -75,6 +77,7 @@ def set_oversell_budget(
             oversell_budget=budget_i,
             oversell_budget_at=now,
             updated_at=now,
+            **_stock_age_create_defaults(),
         )
     else:
         snap.oversell_budget = budget_i
