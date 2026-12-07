@@ -13,6 +13,9 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** 与 stores/auth.ts 中 STORAGE_KEY 保持一致，401 时清掉避免登录页死循环 */
+const AUTH_STORAGE_KEY = 'alfonso_auth'
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -35,6 +38,21 @@ async function request<T>(
   if (!res.ok || !body.ok) {
     const msg = !body.ok ? body.error : `HTTP ${res.status}`
     const data = !body.ok ? body.data : undefined
+    if (
+      res.status === 401 ||
+      msg === '未登录' ||
+      msg.includes('未登录')
+    ) {
+      // Session 失效但 localStorage 仍显示已登录 → /login ↔ /app 闪烁；先清本地缓存
+      localStorage.removeItem(AUTH_STORAGE_KEY)
+      const path = window.location.pathname
+      if (path !== '/login' && path !== '/register') {
+        const redirect = encodeURIComponent(
+          window.location.pathname + window.location.search,
+        )
+        window.location.assign(`/login?redirect=${redirect}`)
+      }
+    }
     throw new ApiRequestError(msg, res.status, data)
   }
   return body.data
@@ -49,10 +67,15 @@ export type AuthUser = {
   role_label?: string
   operator_type: string
   operator_type_label: string
+  team?: string
+  team_label?: string
   status: string
   is_super_admin: boolean
+  is_team_admin?: boolean
   is_finance?: boolean
   can_view_all_shops?: boolean
+  can_edit_inventory?: boolean
+  team_filter_locked?: boolean
   shop_id: string | null
   shop_ids: string[]
   feishu_notify_name?: string
@@ -105,6 +128,8 @@ export type HomeShopStatRow = {
   d7_orders: number
   d7_sales: number
   d7_profit: number
+  refund_rate?: number | null
+  roi?: number | null
 }
 
 export type HomeOperatorOption = {
@@ -119,6 +144,9 @@ export type HomeDailyTrendPoint = {
   profit: number
   orders: number
   sales_value?: number
+  refund?: number
+  profit_rate?: number | null
+  refund_rate?: number | null
   roi?: number | null
 }
 
@@ -127,9 +155,24 @@ export type HomePerformanceTrendTotals = {
   profit: number
   orders: number
   sales_value?: number
+  refund?: number
   profit_rate: number | null
+  refund_rate?: number | null
   avg_order_sales: number
   roi?: number | null
+  day_count?: number
+}
+
+export type HomePerformanceTrendDailyAvg = {
+  sales: number
+  profit: number
+  orders: number
+  refund: number
+  profit_rate: number | null
+  refund_rate: number | null
+  roi: number | null
+  avg_order_sales: number
+  day_count: number
 }
 
 export type HomeOperatorPerformanceRow = {
@@ -318,6 +361,7 @@ export type HomeProfitDetailRow = {
   sales: number
   gross_profit: number
   tracking_id?: string
+  is_inactive?: boolean
   orders?: number
   profit_orders?: number
   profit_ready?: boolean
@@ -330,6 +374,28 @@ export type HomeProfitShopRow = {
   orders: number
   sales: number
   gross_profit: number
+}
+
+export type LeaderboardHourlyBucket = {
+  hour: number
+  label: string
+  orders: number
+}
+
+export type LeaderboardHourlyOrders = {
+  date: string
+  mexico_today?: string
+  operator_user_id?: number | null
+  timezone: string
+  timezone_label: string
+  total_orders: number
+  tracked_orders: number
+  untracked_orders: number
+  hours: LeaderboardHourlyBucket[]
+  peak_hour: number | null
+  peak_orders: number
+  min_hour: number | null
+  min_orders: number
 }
 
 export type LeaderboardRow = {
@@ -347,6 +413,10 @@ export type LeaderboardRow = {
   today_orders: number
   avg_order_sales: number
   profit_rate: number
+  refund_rate?: number | null
+  roi?: number | null
+  refund?: number
+  sales_value?: number
   profit_ready?: boolean
   sales_growth_pct?: number | null
   profit_coverage_pct?: number
@@ -361,6 +431,7 @@ export type WarehouseSlotRow = {
   label: string
   avail: number
   value: number
+  sku_count?: number
 }
 
 export type WarehouseAvailMap = Record<string, number>
@@ -441,6 +512,8 @@ export type TagDimensionRow = {
 export type HomeRiskStats = {
   inventory: {
     total_avail: number
+    in_stock_sku_count?: number
+    warehouse_unassigned_sku?: number
     inventory_value?: number
     sku_with_price?: number
     low_stock_sku: number
@@ -455,6 +528,7 @@ export type HomeRiskStats = {
     days_left_buckets: Record<string, number>
     warehouse_slots?: WarehouseSlotRow[]
     warehouse_avail: WarehouseAvailMap
+    warehouse_sku?: WarehouseAvailMap
     warehouse_value?: WarehouseAvailMap
     warehouse_breakdown_ready?: boolean
     last_stock_sync: { source: string; finished_at: string } | null
@@ -515,6 +589,8 @@ export type OversellSummary = {
   pending_replenish_count?: number
 }
 
+export type PendingReplenishExecuteFilter = 'not_executed' | 'executed' | 'all'
+
 export type PendingReplenishItem = {
   local_sku: string
   delta: number
@@ -524,6 +600,23 @@ export type PendingReplenishItem = {
   marked_at: string | null
   replenish_eligible?: boolean
   replenish_note?: string | null
+  attempt_status?: 'dry_ok' | 'failed' | 'partial' | 'skipped' | 'success' | string | null
+  attempt_msg?: string | null
+  attempt_at?: string | null
+}
+
+export type PendingReplenishAttemptHistoryItem = {
+  id: number
+  local_sku: string
+  executed_at: string | null
+  status: string
+  message?: string | null
+  delta?: number | null
+  from_langex?: number | null
+  to_langex?: number | null
+  success_link_count?: number | null
+  job_id?: number | null
+  dry_run?: boolean
 }
 
 export type PendingReplenishLink = {
@@ -580,6 +673,24 @@ export type SkuMetric = {
   stockout_adjusted?: boolean
   stockout_adjusted_at?: string | null
   updated_at: string | null
+}
+
+export type StockZeroEventRow = {
+  id: number
+  local_sku: string
+  canonical_sku: string
+  community_members: string[]
+  prev_avail: number
+  current_avail: number
+  zeroed_at: string | null
+  event_date: string | null
+  is_open: boolean
+  restocked_at: string | null
+  adjusted_at: string | null
+  todo_seen: boolean
+  v: number | null
+  days_left: number | null
+  sales_tag: string
 }
 
 export type StockoutEpisodeRow = {
@@ -698,7 +809,153 @@ export type ProfitSummary = {
   column_totals?: ProfitColumnTotals
 }
 
+export type ProfitMergedShopBreakdown = {
+  run_id: number
+  shop_id: string
+  shop_name: string
+  start_date: string
+  end_date: string
+  order_count: number
+  active_order_count: number
+  cancelled_count: number
+  counted_order_count: number
+  profit_sum: number
+  sales_sum: number
+  avg_profit: number
+}
+
+export type TikTokFinanceRefreshMode = 'quick' | 'full'
+
+export type TikTokFinanceOverview = {
+  shop_id: string
+  start: string
+  end: string
+  currency: string
+  fetched_at?: string
+  /** 周期指标（待打款/已回款）上次完整刷新的时间，快速刷新时由前端合并 */
+  period_fetched_at?: string
+  refresh_mode?: TikTokFinanceRefreshMode
+  partial?: boolean
+  net_earnings: number
+  net_earnings_revenue?: number
+  paid_out: number
+  processing: number
+  unsettled: number
+  unsettled_revenue?: number
+  statement_count?: number
+  paid_payment_count?: number
+  processing_payment_count?: number
+  unsettled_transaction_count?: number
+  unsettled_items?: TikTokFinanceUnsettledOrderRow[]
+  unsettled_items_partial?: boolean
+  warnings?: string[]
+  notes?: Record<string, string>
+}
+
+export type TikTokFinanceUnsettledSummaryRow = {
+  shop_id: string
+  shop_name?: string
+  shop_label: string
+  unsettled_amount: number | null
+  unsettled_count: number
+  currency: string
+  error?: string
+}
+
+export type TikTokFinanceUnsettledOrderRow = {
+  order_id: string
+  order_create_time: string
+  order_create_time_unix?: number
+  unsettled_reason_code?: string
+  unsettled_reason: string
+  status: string
+  currency: string
+  est_settlement_amount: number
+  est_revenue_amount?: number
+  est_fee_amount?: number
+  estimated_settlement: string
+}
+
+export type TikTokFinancePaymentRow = {
+  payment_id: string
+  amount: number
+  currency: string
+  bank_account: string
+  status: string
+  create_time: number | null
+  paid_time: number | null
+  exchange_rate?: number | string | null
+  payment_amount_before_exchange?: number | null
+  settlement_amount?: number | null
+  reserve_amount?: number | null
+}
+
+export type TikTokFinancePaymentsResult = {
+  shop_id: string
+  start: string | null
+  end: string | null
+  payment_status: string | null
+  items: TikTokFinancePaymentRow[]
+  page: number
+  page_size: number
+  total: number
+  has_more?: boolean
+}
+
+export type FinanceSettlementExportJob = {
+  id: number
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | string
+  is_all_shops: boolean
+  shop_id: string
+  settle_start: string
+  settle_end: string
+  shop_ids: string[]
+  total_shops: number
+  done_shops: number
+  failed_shops: number
+  total_statements: number
+  done_statements: number
+  progress_pct: number
+  current_shop_id: string
+  row_count: number
+  total_amount: number
+  currency: string
+  file_path: string
+  warnings?: string[]
+  message: string
+  error: string
+  reused_from_job_id: number | null
+  reused: boolean
+  force_refresh: boolean
+  cancel_requested: boolean
+  created_by: string
+  created_by_user_id: number | null
+  celery_task_id: string
+  started_at: string | null
+  finished_at: string | null
+  created_at: string | null
+  updated_at: string | null
+  is_active: boolean
+}
+
+export type FinanceSettlementOrderRow = {
+  shop_label: string
+  statement_id: string
+  statement_time: string
+  order_id: string
+  order_create_time: string
+  type: string
+  settlement_amount: number | string
+  currency: string
+  sku_id?: string
+  product_name?: string
+  sku_name?: string
+  status_label?: string
+  payment_id?: string
+}
+
 export type ProfitOrderRow = {
+  shop_name?: string
   order_id: string
   shop_id?: string
   seller_sku: string
@@ -734,8 +991,12 @@ export type ProfitOrderRow = {
   calc_version: string
 }
 
+export type ProfitComputeScope = 'all' | 'single' | 'multi'
+
 export type ProfitComputeRun = {
+  kind?: 'single' | 'batch'
   id: number
+  portal_job_id?: number | null
   shop_id: string
   shop_name: string
   start_date: string
@@ -747,9 +1008,13 @@ export type ProfitComputeRun = {
   sales_sum: number
   avg_profit: number
   source: string
+  trigger?: string
   calc_version: string
   computed_at: string | null
   updated_at: string | null
+  run_ids?: number[]
+  shop_count?: number
+  job_status?: string
 }
 
 export type ProfitJob = {
@@ -846,12 +1111,22 @@ export type SkuLinkItem = {
   inventory_fetched_at?: string | null
 }
 
+export type ManualZeroWhitelist = {
+  skus: string[]
+  count: number
+  text: string
+  updated_by?: string
+  updated_at?: string | null
+  note?: string
+}
+
 export type SkuLinkGroup = {
   local_sku: string
   avail: number
   community_avail?: number
   self_avail?: number
   community_members?: string[]
+  manual_zero_whitelisted?: boolean
   combo_bundles?: ComboBundleInfo[]
   v: number | null
   days_left: number | null
@@ -864,6 +1139,38 @@ export type SkuLinkGroup = {
   links: SkuLinkItem[]
   links_loaded?: boolean
   match_sources?: string[]
+}
+
+export type SkuMissingShopItem = {
+  shop_id: string
+  shop_name: string
+  team: string
+  team_label: string
+  reason_code: string
+  reason: string
+}
+
+export type SkuMissingShopsResult = {
+  local_sku: string
+  canonical_sku?: string
+  community_members?: string[]
+  community_avail: number
+  actionable: boolean
+  team?: string
+  team_label?: string
+  bound_shop_count: number
+  listed_shop_count: number
+  missing_shop_count: number
+  days_left?: number | null
+  is_new_arrival?: boolean
+  arrival_age_days?: number | null
+  pending_replenish_from?: number | null
+  pending_replenish_at?: string | null
+  reason_code?: string
+  reason?: string
+  missing_shops: SkuMissingShopItem[]
+  can_edit?: boolean
+  team_filter_locked?: boolean
 }
 
 export type SkuLinkUnmapped = {
@@ -1252,6 +1559,8 @@ export type PortalMessageItem = {
   action_code: string
   payload: Record<string, unknown>
   status: string
+  /** 调库存部分成功（绝大多数链接已改） */
+  exec_partial_success?: boolean
   action_log_id: number | null
   created_at: string | null
   updated_at: string | null
@@ -1392,6 +1701,66 @@ export const api = {
       }>
     }>(`/api/tiktok/oversell/stockout/logs/${qs ? `?${qs}` : ''}`)
   },
+  stockZeroList: (params: {
+    page?: number
+    page_size?: number
+    q?: string
+    date_from?: string
+    date_to?: string
+    status?: string
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    if (params.q) sp.set('q', params.q)
+    if (params.date_from) sp.set('date_from', params.date_from)
+    if (params.date_to) sp.set('date_to', params.date_to)
+    if (params.status) sp.set('status', params.status)
+    const qs = sp.toString()
+    return request<{
+      items: StockZeroEventRow[]
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      unseen_open: number
+    }>(`/api/tiktok/oversell/stock-zero/list/${qs ? `?${qs}` : ''}`)
+  },
+  stockZeroDetail: (params: { local_sku?: string; id?: number }) => {
+    const sp = new URLSearchParams()
+    if (params.local_sku) sp.set('local_sku', params.local_sku)
+    if (params.id) sp.set('id', String(params.id))
+    const qs = sp.toString()
+    return request<{
+      event: StockZeroEventRow
+      links: SkuLinkItem[]
+      listing_count: number
+    }>(`/api/tiktok/oversell/stock-zero/detail/${qs ? `?${qs}` : ''}`)
+  },
+  stockZeroMarkSeen: (event_ids?: number[]) =>
+    request<{ marked: number }>('/api/tiktok/oversell/stock-zero/mark-seen/', {
+      method: 'POST',
+      body: JSON.stringify({ event_ids: event_ids ?? undefined }),
+    }),
+  stockZeroDetect: () =>
+    request<{ ok: boolean; created: number; closed: number; baseline_only?: boolean }>(
+      '/api/tiktok/oversell/stock-zero/detect/',
+      { method: 'POST', body: '{}' },
+    ),
+  stockZeroZeroOne: (
+    local_sku: string,
+    links?: Array<{ shop_id: string; product_id: string; sku_id: string }>,
+  ) =>
+    request<{
+      async?: boolean
+      job_id?: number
+      job?: BulkZeroLinksJob
+      enqueued?: boolean
+      reason?: string
+    }>('/api/tiktok/oversell/stock-zero/zero-one/', {
+      method: 'POST',
+      body: JSON.stringify({ local_sku, links: links ?? undefined }),
+    }),
   adjustmentLogs: (params: {
     page?: number
     page_size?: number
@@ -1400,6 +1769,14 @@ export const api = {
     seller_sku?: string
     product_id?: string
     action_kind?: 'replenish' | 'zero' | ''
+    action_code?:
+      | 'replenish'
+      | 'zero_one'
+      | 'zero_empty'
+      | 'allocate'
+      | 'manual_one'
+      | 'bulk_set'
+      | ''
   } = {}) => {
     const sp = new URLSearchParams()
     if (params.page) sp.set('page', String(params.page))
@@ -1408,7 +1785,8 @@ export const api = {
     if (params.local_sku) sp.set('local_sku', params.local_sku)
     if (params.seller_sku) sp.set('seller_sku', params.seller_sku)
     if (params.product_id) sp.set('product_id', params.product_id)
-    if (params.action_kind) sp.set('action_kind', params.action_kind)
+    if (params.action_code) sp.set('action_code', params.action_code)
+    else if (params.action_kind) sp.set('action_kind', params.action_kind)
     const qs = sp.toString()
     return request<{
       items: InventoryAdjustLogRow[]
@@ -1417,6 +1795,7 @@ export const api = {
       page_size: number
       total_pages: number
       shops: Array<{ shop_id: string; shop_name: string }>
+      action_codes?: Array<{ code: string; label: string }>
     }>(`/api/tiktok/oversell/adjustment/logs/${qs ? `?${qs}` : ''}`)
   },
   actions: (limit = 20) =>
@@ -1424,6 +1803,13 @@ export const api = {
       `/api/tiktok/oversell/actions/?limit=${limit}`,
     ),
   status: () => request<OversellStatus>('/api/tiktok/oversell/status/'),
+  manualZeroWhitelistGet: () =>
+    request<ManualZeroWhitelist>('/api/tiktok/oversell/manual-zero-whitelist/'),
+  manualZeroWhitelistSave: (body: { text?: string; skus?: string[]; note?: string }) =>
+    request<ManualZeroWhitelist>('/api/tiktok/oversell/manual-zero-whitelist/update/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   oversellRules: () =>
     request<OversellRuleConfig>('/api/tiktok/oversell/rules/'),
   oversellRulesUpdate: (body: {
@@ -1605,19 +1991,63 @@ export const api = {
         recompute: body.recompute !== false,
       }),
     }),
-  oversellPendingReplenishList: (params: { limit?: number; q?: string } = {}) => {
+  oversellPendingReplenishList: (
+    params: {
+      limit?: number
+      q?: string
+      execute_filter?: PendingReplenishExecuteFilter
+      attempt_start?: string
+      attempt_end?: string
+    } = {},
+  ) => {
     const sp = new URLSearchParams()
     if (params.limit) sp.set('limit', String(params.limit))
     if (params.q) sp.set('q', params.q)
+    if (params.execute_filter) sp.set('execute_filter', params.execute_filter)
+    if (params.attempt_start) sp.set('attempt_start', params.attempt_start)
+    if (params.attempt_end) sp.set('attempt_end', params.attempt_end)
     const qs = sp.toString()
     return request<{
       total: number
       total_all: number
+      not_executed_all?: number
+      executed_all?: number
       eligible_total?: number
       eligible_all?: number
+      eligible_not_executed_all?: number
+      eligible_executed_all?: number
       q?: string | null
+      execute_filter?: PendingReplenishExecuteFilter
+      attempt_start?: string | null
+      attempt_end?: string | null
       items: PendingReplenishItem[]
     }>(`/api/tiktok/oversell/pending_replenish/${qs ? `?${qs}` : ''}`)
+  },
+  oversellPendingReplenishHistory: (
+    params: {
+      q?: string
+      limit?: number
+      offset?: number
+      executed_start?: string
+      executed_end?: string
+    } = {},
+  ) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.limit) sp.set('limit', String(params.limit))
+    if (params.offset) sp.set('offset', String(params.offset))
+    if (params.executed_start) sp.set('executed_start', params.executed_start)
+    if (params.executed_end) sp.set('executed_end', params.executed_end)
+    const qs = sp.toString()
+    return request<{
+      total: number
+      offset: number
+      limit: number
+      q?: string | null
+      executed_start?: string | null
+      executed_end?: string | null
+      items: PendingReplenishAttemptHistoryItem[]
+    }>(`/api/tiktok/oversell/pending_replenish/history/${qs ? `?${qs}` : ''}`)
   },
   oversellPendingReplenishDetail: (local_sku: string) => {
     const sp = new URLSearchParams({ local_sku })
@@ -1633,7 +2063,15 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
-  oversellPendingReplenishExecute: (body: { local_skus?: string[] } = {}) =>
+  oversellPendingReplenishExecute: (
+    body: {
+      local_skus?: string[]
+      execute_filter?: PendingReplenishExecuteFilter
+      q?: string
+      attempt_start?: string
+      attempt_end?: string
+    } = {},
+  ) =>
     request<{
       async: boolean
       job_id: number
@@ -1675,17 +2113,29 @@ export const api = {
     ),
   oversellSkuLinks: (params: {
     q?: string
+    skus?: string[]
     avail_zero?: boolean
     page?: number
     page_size?: number
     sort?: string
+    team?: string
+    inv_cache?: 'never' | 'cached'
+    inv_stale_hours?: number
+    inv_fetched_start?: string
+    inv_fetched_end?: string
   } = {}) => {
     const sp = new URLSearchParams()
     if (params.q) sp.set('q', params.q)
+    if (params.skus?.length) sp.set('skus', params.skus.join(','))
     if (params.avail_zero) sp.set('avail_zero', '1')
     if (params.page) sp.set('page', String(params.page))
     if (params.page_size) sp.set('page_size', String(params.page_size))
     if (params.sort) sp.set('sort', params.sort)
+    if (params.team) sp.set('team', params.team)
+    if (params.inv_cache) sp.set('inv_cache', params.inv_cache)
+    if (params.inv_stale_hours) sp.set('inv_stale_hours', String(params.inv_stale_hours))
+    if (params.inv_fetched_start) sp.set('inv_fetched_start', params.inv_fetched_start)
+    if (params.inv_fetched_end) sp.set('inv_fetched_end', params.inv_fetched_end)
     const qs = sp.toString()
     return request<{
       items: SkuLinkGroup[]
@@ -1696,19 +2146,44 @@ export const api = {
       can_edit: boolean
       avail_zero_only: boolean
       q: string
+      skus?: string[]
       sort?: string
+      team?: string
+      team_label?: string
+      inv_cache?: string
+      inv_stale_hours?: number | null
+      inv_fetched_start?: string
+      inv_fetched_end?: string
     }>(`/api/tiktok/oversell/sku-links/${qs ? `?${qs}` : ''}`)
   },
-  oversellSkuLinksByProduct: (product_id: string) => {
+  oversellSkuLinksByProduct: (
+    product_id: string,
+    params: { team?: string } = {},
+  ) => {
     const sp = new URLSearchParams({ product_id })
+    if (params.team) sp.set('team', params.team)
     return request<SkuLinkProductLookup>(
       `/api/tiktok/oversell/sku-links/by-product/?${sp}`,
     )
   },
-  oversellSkuLinksDetail: (local_sku: string) => {
+  oversellSkuLinksDetail: (
+    local_sku: string,
+    params: { team?: string } = {},
+  ) => {
     const sp = new URLSearchParams({ local_sku })
+    if (params.team) sp.set('team', params.team)
     return request<SkuLinkGroup & { can_edit?: boolean }>(
       `/api/tiktok/oversell/sku-links/detail/?${sp}`,
+    )
+  },
+  oversellSkuLinksMissingShops: (
+    local_sku: string,
+    params: { team?: string } = {},
+  ) => {
+    const sp = new URLSearchParams({ local_sku })
+    if (params.team) sp.set('team', params.team)
+    return request<SkuMissingShopsResult>(
+      `/api/tiktok/oversell/sku-links/missing-shops/?${sp}`,
     )
   },
   oversellSkuLinksFetchInventory: (links: Array<{
@@ -1750,6 +2225,8 @@ export const api = {
   oversellSkuLinksBulkSetInventory: (body: {
     local_sku: string
     quantity: number
+    source?: 'pending_add_inv' | 'manual'
+    team?: string
   }) =>
     request<{
       ok: boolean
@@ -1778,11 +2255,13 @@ export const api = {
     mode?: 'zero' | 'bulk_set' | 'allocate'
     quantity?: number
     keep_top_n?: number
+    team?: string
   }) => {
     const qs = new URLSearchParams({ local_sku: params.local_sku })
     if (params.mode) qs.set('mode', params.mode)
     if (params.quantity != null) qs.set('quantity', String(params.quantity))
     if (params.keep_top_n != null) qs.set('keep_top_n', String(params.keep_top_n))
+    if (params.team) qs.set('team', params.team)
     return request<{
       ok: boolean
       local_sku: string
@@ -1794,6 +2273,9 @@ export const api = {
       incomplete_count?: number
       total_link_count?: number
       quantity?: number
+      team?: string
+      team_label?: string
+      team_skipped_count?: number
     }>(`/api/tiktok/oversell/sku-links/plan-preview/?${qs.toString()}`)
   },
   oversellSkuLinksZeroSimulate: (body: { local_skus?: string[]; text?: string } = {}) =>
@@ -1820,7 +2302,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  oversellSkuLinksZeroOne: (local_sku: string) =>
+  oversellSkuLinksZeroOne: (
+    local_sku: string,
+    links?: Array<{ shop_id: string; product_id: string; sku_id: string }>,
+  ) =>
     request<{
       async?: boolean
       job_id?: number
@@ -1838,7 +2323,7 @@ export const api = {
       warning?: string | null
     }>('/api/tiktok/oversell/sku-links/zero-one/', {
       method: 'POST',
-      body: JSON.stringify({ local_sku }),
+      body: JSON.stringify({ local_sku, links: links ?? undefined }),
     }),
   oversellBulkZeroJob: (jobId: number) =>
     request<{ job: BulkZeroLinksJob }>(
@@ -1898,6 +2383,224 @@ export const api = {
       `/api/tiktok/oversell/sku-links/pending-add-inv/jobs/${jobId}/cancel/`,
       { method: 'POST', body: JSON.stringify({}) },
     ),
+  tiktokFinanceOverview: (params: {
+    shop_id: string
+    start: string
+    end: string
+    mode?: TikTokFinanceRefreshMode
+  }) => {
+    const sp = new URLSearchParams({
+      shop_id: params.shop_id,
+      start: params.start,
+      end: params.end,
+    })
+    if (params.mode) sp.set('mode', params.mode)
+    return request<TikTokFinanceOverview>(`/api/tiktok/finance/overview/?${sp}`)
+  },
+  tiktokFinanceExport: async (params: { start: string; end: string }) => {
+    const sp = new URLSearchParams({
+      start: params.start,
+      end: params.end,
+    })
+    const res = await fetch(`/api/tiktok/finance/export/?${sp}`, {
+      credentials: 'include',
+      headers: {
+        Accept:
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      },
+    })
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = (await res.json()) as { error?: string }
+        if (j?.error) msg = j.error
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+    const warnings = res.headers.get('X-Finance-Export-Warnings')
+    const workers = res.headers.get('X-Finance-Export-Workers')
+    const shopCount = res.headers.get('X-Finance-Export-Shop-Count')
+    return { blob: await res.blob(), warnings, workers, shopCount }
+  },
+  tiktokFinanceUnsettledSummary: () =>
+    request<{
+      items: TikTokFinanceUnsettledSummaryRow[]
+      workers?: number
+      shop_count?: number
+    }>('/api/tiktok/finance/unsettled/summary/'),
+  tiktokFinanceUnsettledDetail: (params: {
+    shop_id: string
+    start?: string
+    end?: string
+    reason?: string
+    order_id?: string
+    page?: number
+    page_size?: number
+  }) => {
+    const sp = new URLSearchParams({ shop_id: params.shop_id })
+    if (params.start) sp.set('start', params.start)
+    if (params.end) sp.set('end', params.end)
+    if (params.reason) sp.set('reason', params.reason)
+    if (params.order_id) sp.set('order_id', params.order_id)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    return request<{
+      shop_id: string
+      shop_name: string
+      items: TikTokFinanceUnsettledOrderRow[]
+      total: number
+      page: number
+      page_size: number
+      has_more: boolean
+      warnings?: string[]
+      reason_options?: { value: string; label: string }[]
+    }>(`/api/tiktok/finance/unsettled/detail/?${sp}`)
+  },
+  tiktokFinanceUnsettledExport: async (params: {
+    shop_id: string
+    start?: string
+    end?: string
+    reason?: string
+    order_id?: string
+  }) => {
+    const sp = new URLSearchParams({ shop_id: params.shop_id })
+    if (params.start) sp.set('start', params.start)
+    if (params.end) sp.set('end', params.end)
+    if (params.reason) sp.set('reason', params.reason)
+    if (params.order_id) sp.set('order_id', params.order_id)
+    const res = await fetch(`/api/tiktok/finance/unsettled/export/?${sp}`, {
+      credentials: 'include',
+      headers: {
+        Accept:
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      },
+    })
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = (await res.json()) as { error?: string }
+        if (j?.error) msg = j.error
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+    return {
+      blob: await res.blob(),
+      warnings: res.headers.get('X-Finance-Export-Warnings'),
+    }
+  },
+  tiktokFinancePayments: (params: {
+    shop_id: string
+    start?: string
+    end?: string
+    payment_status?: string
+    page?: number
+    page_size?: number
+  }) => {
+    const sp = new URLSearchParams({ shop_id: params.shop_id })
+    if (params.start) sp.set('start', params.start)
+    if (params.end) sp.set('end', params.end)
+    if (params.payment_status) sp.set('payment_status', params.payment_status)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    return request<TikTokFinancePaymentsResult>(`/api/tiktok/finance/payments/?${sp}`)
+  },
+  tiktokFinanceSettlementJobs: (params?: {
+    shop_id?: string
+    page?: number
+    page_size?: number
+  }) => {
+    const sp = new URLSearchParams()
+    if (params?.shop_id) sp.set('shop_id', params.shop_id)
+    if (params?.page) sp.set('page', String(params.page))
+    if (params?.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      items: FinanceSettlementExportJob[]
+      total: number
+      page: number
+      page_size: number
+      has_more: boolean
+    }>(`/api/tiktok/finance/settlement/jobs/${qs ? `?${qs}` : ''}`)
+  },
+  tiktokFinanceSettlementJobActive: () =>
+    request<{ job: FinanceSettlementExportJob | null }>(
+      '/api/tiktok/finance/settlement/jobs/active/',
+    ),
+  tiktokFinanceSettlementJobDetail: (jobId: number) =>
+    request<{ job: FinanceSettlementExportJob }>(
+      `/api/tiktok/finance/settlement/jobs/${jobId}/`,
+    ),
+  tiktokFinanceSettlementJobPreview: (params: {
+    job_id: number
+    page?: number
+    page_size?: number
+  }) => {
+    const sp = new URLSearchParams()
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      job: FinanceSettlementExportJob
+      items: FinanceSettlementOrderRow[]
+      total: number
+      page: number
+      page_size: number
+      has_more: boolean
+      meta?: Record<string, unknown>
+    }>(
+      `/api/tiktok/finance/settlement/jobs/${params.job_id}/preview/${qs ? `?${qs}` : ''}`,
+    )
+  },
+  tiktokFinanceSettlementJobsCreate: (body: {
+    settle_start: string
+    settle_end: string
+    shop_id?: string
+    all_shops?: boolean
+    force_refresh?: boolean
+  }) =>
+    request<{
+      async: boolean
+      reused: boolean
+      job_id: number
+      job: FinanceSettlementExportJob
+    }>('/api/tiktok/finance/settlement/jobs/create/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  tiktokFinanceSettlementJobCancel: (jobId: number) =>
+    request<{ job: FinanceSettlementExportJob }>(
+      `/api/tiktok/finance/settlement/jobs/${jobId}/cancel/`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  tiktokFinanceSettlementJobDownload: async (jobId: number) => {
+    const res = await fetch(
+      `/api/tiktok/finance/settlement/jobs/${jobId}/download/`,
+      {
+        credentials: 'include',
+        headers: {
+          Accept:
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        },
+      },
+    )
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = (await res.json()) as { error?: string }
+        if (j?.error) msg = j.error
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+    const disp = res.headers.get('Content-Disposition') || ''
+    const m = /filename="?([^";]+)"?/.exec(disp)
+    return { blob: await res.blob(), filename: m?.[1] || `settlement_${jobId}.xlsx` }
+  },
   profitSummary: (params: { shop_id: string; start?: string; end?: string }) => {
     const sp = new URLSearchParams()
     sp.set('shop_id', params.shop_id)
@@ -1912,6 +2615,7 @@ export const api = {
     end?: string
     computed_start?: string
     computed_end?: string
+    compute_scope?: ProfitComputeScope
     page?: number
     page_size?: number
   } = {}) => {
@@ -1922,6 +2626,7 @@ export const api = {
     if (params.end) sp.set('end', params.end)
     if (params.computed_start) sp.set('computed_start', params.computed_start)
     if (params.computed_end) sp.set('computed_end', params.computed_end)
+    if (params.compute_scope) sp.set('compute_scope', params.compute_scope)
     if (params.page) sp.set('page', String(params.page))
     if (params.page_size) sp.set('page_size', String(params.page_size))
     const qs = sp.toString()
@@ -1963,6 +2668,48 @@ export const api = {
       page_size: number
       total_pages: number
     }>(`/api/tiktok/profit/runs/${runId}/${qs ? `?${qs}` : ''}`)
+  },
+  profitRunsMergedDetail: (
+    params: {
+      job_id?: number
+      run_ids?: number[]
+      q?: string
+      status?: string
+      langex_pack_state?: string
+      include_inactive?: boolean
+      page?: number
+      page_size?: number
+      /** header：仅汇总/店铺 breakdown，不查订单行（首屏快） */
+      phase?: 'header' | 'full'
+    } = {},
+  ) => {
+    const sp = new URLSearchParams()
+    if (params.phase) sp.set('phase', params.phase)
+    if (params.job_id) sp.set('job_id', String(params.job_id))
+    if (params.run_ids?.length) sp.set('run_ids', params.run_ids.join(','))
+    if (params.q) sp.set('q', params.q)
+    if (params.status) sp.set('status', params.status)
+    if (params.langex_pack_state) sp.set('langex_pack_state', params.langex_pack_state)
+    if (params.include_inactive) sp.set('include_inactive', '1')
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      merged: boolean
+      job_id?: number | null
+      run_ids: number[]
+      shop_count: number
+      start_date: string
+      end_date: string
+      shop_breakdown: ProfitMergedShopBreakdown[]
+      summary: ProfitSummary
+      items: ProfitOrderRow[]
+      count: number
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+    }>(`/api/tiktok/profit/runs/merged/${qs ? `?${qs}` : ''}`)
   },
   profitRunExportUrl: (runId: number) => `/api/tiktok/profit/runs/${runId}/export/`,
   profitRunsExportBatch: async (body: {
@@ -2068,10 +2815,34 @@ export const api = {
   profitJobDetail: (jobId: number) =>
     request<{ job: ProfitJob }>(`/api/tiktok/profit/jobs/${jobId}/`),
   profitJobCancel: (jobId: number) =>
-    request<{ job: ProfitJob }>(`/api/tiktok/profit/jobs/${jobId}/cancel/`, {
-      method: 'POST',
-      body: '{}',
-    }),
+    request<{ job: ProfitJob; forced?: boolean }>(
+      `/api/tiktok/profit/jobs/${jobId}/cancel/`,
+      {
+        method: 'POST',
+        body: '{}',
+      },
+    ),
+  profitJobExportMerged: async (jobId: number) => {
+    const res = await fetch(`/api/tiktok/profit/jobs/${jobId}/export_merged/`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: {
+        Accept:
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      },
+    })
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = (await res.json()) as { error?: string }
+        if (j?.error) msg = j.error
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+    return res.blob()
+  },
   profitFormula: () =>
     request<ProfitFormulaConfig>('/api/tiktok/profit/formula/'),
   profitFormulaUpdate: (body: {
@@ -2336,6 +3107,14 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
+  messagesClearAll: (body: { scope?: 'actionable' | 'all' } = {}) =>
+    request<{ dismissed: number; scope: string }>(
+      '/api/tiktok/messages/clear_all/',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
   messageRefresh: (id: number) =>
     request<{
       message: PortalMessageItem
@@ -2405,8 +3184,12 @@ export const api = {
     request<{ pending_registrations: number; pending_shop_binds: number }>(
       '/api/auth/pending_counts/',
     ),
-  authPendingRegistrations: () =>
-    request<{
+  authPendingRegistrations: (params: { page?: number; page_size?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
       items: Array<{
         user_id: number
         username: string
@@ -2414,13 +3197,19 @@ export const api = {
         display_name: string
         operator_type: string
         operator_type_label: string
+        team?: string
+        team_label?: string
         created_at: string | null
       }>
       total: number
-    }>('/api/auth/registrations/pending/'),
-  authRegistrationHistory: (params: { limit?: number } = {}) => {
+      page: number
+      page_size: number
+    }>(`/api/auth/registrations/pending/${qs ? `?${qs}` : ''}`)
+  },
+  authRegistrationHistory: (params: { page?: number; page_size?: number } = {}) => {
     const sp = new URLSearchParams()
-    if (params.limit) sp.set('limit', String(params.limit))
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
     const qs = sp.toString()
     return request<{
       items: Array<{
@@ -2438,6 +3227,8 @@ export const api = {
         created_at: string | null
       }>
       total: number
+      page: number
+      page_size: number
     }>(`/api/auth/registrations/history/${qs ? `?${qs}` : ''}`)
   },
   authReviewRegistration: (userId: number, approve: boolean, reason = '') =>
@@ -2445,8 +3236,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ approve, reason }),
     }),
-  authUsers: () =>
-    request<{
+  authUsers: (params: { page?: number; page_size?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
       items: Array<{
         user_id: number
         username: string
@@ -2460,13 +3255,34 @@ export const api = {
         status_label: string
         is_active: boolean
         is_super_admin: boolean
+        is_team_admin?: boolean
+        team?: string
+        team_label?: string
         shop_ids: string[]
         shop_count: number
         created_at: string | null
         last_login: string | null
       }>
       total: number
-    }>('/api/auth/users/'),
+      page: number
+      page_size: number
+    }>(`/api/auth/users/${qs ? `?${qs}` : ''}`)
+  },
+  authUserSetRole: (
+    userId: number,
+    payload: { role: string; team?: string },
+  ) =>
+    request<{
+      user_id: number
+      role: string
+      role_label: string
+      team: string
+      team_label: string
+      is_team_admin: boolean
+    }>(`/api/auth/users/${userId}/set_role/`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   authUserSetActive: (userId: number, is_active: boolean) =>
     request<{ user_id: number; is_active: boolean; status: string }>(
       `/api/auth/users/${userId}/set_active/`,
@@ -2577,6 +3393,10 @@ export const api = {
         username: string
         display_name: string
         operator_type: string
+        role?: string
+        role_label?: string
+        team?: string
+        team_label?: string
         shop_ids: string[]
         shop_id: string | null
       }>
@@ -2629,12 +3449,18 @@ export const api = {
       mexico_today: string
       points: HomeDailyTrendPoint[]
       totals: HomePerformanceTrendTotals
+      daily_avg: HomePerformanceTrendDailyAvg
+      daily_avg_basis?: 'range' | 'month_mtd'
+      daily_avg_range?: { start: string; end: string }
       compare: {
         sales_change_pct: number | null
         profit_change_pct: number | null
         orders_change_pct: number | null
         profit_rate_change_pp?: number | null
         roi_change_pct?: number | null
+        avg_order_sales_change_pct?: number | null
+        refund_change_pct?: number | null
+        refund_rate_change_pp?: number | null
       }
       compare_wow: {
         sales_change_pct: number | null
@@ -2642,15 +3468,21 @@ export const api = {
         orders_change_pct: number | null
         profit_rate_change_pp?: number | null
         roi_change_pct?: number | null
+        avg_order_sales_change_pct?: number | null
+        refund_change_pct?: number | null
+        refund_rate_change_pp?: number | null
         ref_start?: string
         ref_end?: string
       }
     }>(`/api/tiktok/home/performance_trend/?${sp}`)
   },
-  homeOperatorPerformance: (params: { period?: string; end?: string } = {}) => {
+  homeOperatorPerformance: (
+    params: { period?: string; end?: string; mine?: boolean } = {},
+  ) => {
     const sp = new URLSearchParams()
     if (params.period) sp.set('period', params.period)
     if (params.end) sp.set('end', params.end)
+    if (params.mine) sp.set('mine', '1')
     const qs = sp.toString()
     return request<{
       period: string
@@ -2787,6 +3619,7 @@ export const api = {
     seller_sku?: string
     local_sku?: string
     profit_skip?: string
+    include_inactive?: boolean
     page?: number
     page_size?: number
     sort?: string
@@ -2800,6 +3633,7 @@ export const api = {
     if (params.seller_sku) sp.set('seller_sku', params.seller_sku)
     if (params.local_sku) sp.set('local_sku', params.local_sku)
     if (params.profit_skip) sp.set('profit_skip', params.profit_skip)
+    if (params.include_inactive) sp.set('include_inactive', '1')
     if (params.page) sp.set('page', String(params.page))
     if (params.page_size) sp.set('page_size', String(params.page_size))
     if (params.sort) sp.set('sort', params.sort)
@@ -2813,6 +3647,7 @@ export const api = {
       seller_sku: string
       local_sku: string
       profit_skip?: string
+      include_inactive?: boolean
       page: number
       page_size: number
       total: number
@@ -2844,6 +3679,20 @@ export const api = {
       total: number
       operator_total?: number
     }>(`/api/tiktok/leaderboard/today/${qs ? `?${qs}` : ''}`)
+  },
+  leaderboardHourlyOrders: (params: {
+    date?: string
+    operator_user_id?: number | string
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.date) sp.set('date', params.date)
+    if (params.operator_user_id !== undefined && params.operator_user_id !== '') {
+      sp.set('operator_user_id', String(params.operator_user_id))
+    }
+    const qs = sp.toString()
+    return request<LeaderboardHourlyOrders>(
+      `/api/tiktok/leaderboard/hourly_orders/${qs ? `?${qs}` : ''}`,
+    )
   },
   leaderboardInsights: (params: { date?: string; warn_limit?: number } = {}) => {
     const sp = new URLSearchParams()

@@ -14,8 +14,10 @@ import {
 import { useAuth } from '../../stores/auth'
 import { formatBeijingTime } from '../../time'
 
-const { isSuperAdmin, isFinance } = useAuth()
-const allowed = computed(() => isSuperAdmin.value || isFinance.value)
+const { isSuperAdmin, isTeamAdmin, isFinance } = useAuth()
+const allowed = computed(
+  () => isSuperAdmin.value || isTeamAdmin.value || isFinance.value,
+)
 const route = useRoute()
 const router = useRouter()
 

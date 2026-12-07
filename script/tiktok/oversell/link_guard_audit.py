@@ -67,11 +67,12 @@ def preview_local_sku_inventory_plan(
     mode: str = "zero",
     quantity: int | None = None,
     keep_top_n: int | None = None,
+    team: str = "",
 ) -> dict[str, Any]:
     """执行前预览：可操作链接数、共同体剔除数、缺 ID 数。"""
     from .inventory_zero import partition_listings_by_ids, plan_allocate_listings
     from .link_guard import filter_links_for_plan
-    from .sku_links import list_links_for_local_sku
+    from .sku_links import filter_links_by_shop_team, list_links_for_local_sku, normalize_shop_team_filter, shop_team_label
 
     sku = str(local_sku or "").strip()
     mode_s = str(mode or "zero").strip().lower()
@@ -100,6 +101,12 @@ def preview_local_sku_inventory_plan(
 
     links = list_links_for_local_sku(sku)
     allowed, rejected = filter_links_for_plan(sku, links)
+    team_n = normalize_shop_team_filter(team)
+    team_skipped = 0
+    if team_n:
+        before_n = len(allowed)
+        allowed = filter_links_by_shop_team(allowed, team_n)
+        team_skipped = max(0, before_n - len(allowed))
     complete, incomplete = partition_listings_by_ids(allowed)
     out: dict[str, Any] = {
         "ok": True,
@@ -110,6 +117,9 @@ def preview_local_sku_inventory_plan(
         "rejected_cross_community": rejected[:50],
         "incomplete_count": len(incomplete),
         "total_link_count": len(links),
+        "team": team_n,
+        "team_label": shop_team_label(team_n),
+        "team_skipped_count": team_skipped,
     }
     if mode_s == "bulk_set" and quantity is not None:
         out["quantity"] = int(quantity)

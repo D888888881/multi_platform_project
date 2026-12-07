@@ -1,6 +1,6 @@
 # 芯宏 OMS 网页抓包凭证（复制为 芯宏OMS密钥.txt，勿提交 git）
 #
-# 出库仅走 OMS 网页接口（按日期拉 list + detail）。WMS OrderSearch 无法匹配 tracking，勿用。
+# 出库已改走 WMS OrderSearch（芯宏密钥.txt），本文件仅商品主数据等 OMS 网页能力可选使用。
 #
 # 抓包步骤：
 # 1. 浏览器登录 https://oms.xhsnw.com

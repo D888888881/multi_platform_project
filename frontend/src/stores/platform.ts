@@ -110,6 +110,12 @@ const menus: Record<PlatformId, MenuItem[]> = {
         { key: 'sku-360', title: 'SKU 360', path: '/app/tiktok/sku-360', ready: true },
         { key: 'messages', title: '消息', path: '/app/tiktok/messages', ready: true },
         {
+          key: 'stock-zero',
+          title: '断货清单',
+          path: '/app/tiktok/stock-zero',
+          ready: true,
+        },
+        {
           key: 'stockout-logs',
           title: '断货记录',
           path: '/app/tiktok/stockout-logs',
@@ -130,6 +136,7 @@ const menus: Record<PlatformId, MenuItem[]> = {
       ready: true,
       children: [
         { key: 'profit', title: '毛利核算', path: '/app/tiktok/profit', ready: true },
+        { key: 'shop-finance', title: '店铺财务', path: '/app/tiktok/finance', ready: true },
       ],
     },
     {
@@ -148,6 +155,12 @@ const menus: Record<PlatformId, MenuItem[]> = {
           key: 'operator-performance-config',
           title: '运营业绩配置',
           path: '/app/tiktok/config/operator-performance',
+          ready: true,
+        },
+        {
+          key: 'zero-whitelist-config',
+          title: '库存调零白名单',
+          path: '/app/tiktok/config/zero-whitelist',
           ready: true,
         },
         {

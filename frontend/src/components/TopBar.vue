@@ -6,10 +6,11 @@ import { useNotifications } from '../stores/notifications'
 import { usePlatform, type PlatformId } from '../stores/platform'
 import { useMessages } from '../stores/messages'
 import { useTabs } from '../stores/tabs'
+import { tiktokEntryPath } from '../utils/financeAccess'
 
 const route = useRoute()
 const router = useRouter()
-const { currentUser, logout, isSuperAdmin } = useAuth()
+const { currentUser, logout, isSuperAdmin, isPlatformAdmin, isFinance } = useAuth()
 const { platform, setPlatform, labels, homePath, findMenuItem } = usePlatform()
 const { hasUnread, badgeText } = useMessages()
 const { hasPendingRegistrations, regBadgeText } = useNotifications()
@@ -21,10 +22,13 @@ const platforms = (Object.keys(labels) as PlatformId[]).map((id) => ({
 }))
 
 const showTiktokActions = computed(() => platform.value === 'tiktok')
+const showMessagesBtn = computed(
+  () => showTiktokActions.value && !(isFinance.value && !isSuperAdmin.value),
+)
 
 const effectiveHomePath = computed(() => {
-  if (platform.value === 'tiktok' && !isSuperAdmin.value) {
-    return '/app/tiktok/leaderboard'
+  if (platform.value === 'tiktok') {
+    return tiktokEntryPath(isPlatformAdmin.value, isFinance.value)
   }
   return homePath.value
 })
@@ -54,11 +58,11 @@ function switchPlatform(id: PlatformId) {
   if (id === platform.value && route.path.startsWith(`/app/${id}/`)) return
   setPlatform(id)
   const home =
-    id === 'tiktok' && !isSuperAdmin.value
-      ? '/app/tiktok/leaderboard'
+    id === 'tiktok'
+      ? tiktokEntryPath(isPlatformAdmin.value, isFinance.value)
       : `/app/${id}/home`
   const homeTitle =
-    id === 'tiktok' && !isSuperAdmin.value
+    id === 'tiktok' && !isPlatformAdmin.value && !isFinance.value
       ? findMenuItem('leaderboard')?.title || '今日榜单'
       : findMenuItem('home')?.title || '首页'
   resetToPlatform(id, { key: home, title: homeTitle, path: home, platform: id })
@@ -128,7 +132,7 @@ async function onLogout() {
       </div>
 
       <button
-        v-if="showTiktokActions"
+        v-if="showMessagesBtn"
         type="button"
         class="msg-btn"
         title="消息"
@@ -142,7 +146,7 @@ async function onLogout() {
         v-if="isSuperAdmin"
         type="button"
         class="msg-btn"
-        title="注册审批"
+        title="注册待审批"
         @click="goApprovals"
       >
         审批

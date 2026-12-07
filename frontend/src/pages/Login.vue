@@ -6,7 +6,7 @@ import { useAuth } from '../stores/auth'
 
 const router = useRouter()
 const route = useRoute()
-const { login, isLoggedIn, refreshMe } = useAuth()
+const { login } = useAuth()
 
 const username = ref('')
 const password = ref('')
@@ -26,10 +26,7 @@ async function refreshCaptcha() {
 onMounted(async () => {
   await api.authCsrf()
   await refreshCaptcha()
-  await refreshMe()
-  if (isLoggedIn.value) {
-    await router.replace('/app/select')
-  }
+  // 是否已登录由路由守卫 refreshMe 后跳转，此处不再重复 redirect（避免闪烁）
 })
 
 async function onSubmit() {
@@ -69,7 +66,7 @@ async function onSubmit() {
   <div class="login-page">
     <form class="login-card" @submit.prevent="onSubmit">
       <div class="logo">
-        <span class="mark">A</span>
+        <img class="brand-logo" src="/brand-logo.png" alt="" />
         <h1>Alfonso</h1>
       </div>
       <p class="sub muted">多平台运营中心</p>
@@ -141,21 +138,16 @@ async function onSubmit() {
   gap: 12px;
 }
 
-.mark {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  background: var(--accent);
-  color: #fff;
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-  font-size: 18px;
+.brand-logo {
+  height: 48px;
+  width: auto;
+  object-fit: contain;
+  display: block;
 }
 
 .logo h1 {
   margin: 0;
-  font-size: 28px;
+  font-size: 30px;
   letter-spacing: -0.03em;
 }
 

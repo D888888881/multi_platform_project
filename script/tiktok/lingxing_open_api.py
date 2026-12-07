@@ -20,6 +20,8 @@ DEFAULT_PAGE_SIZE = 20
 STOCK_PAGE_SIZE = 100
 DETAIL_BATCH_SIZE = 50
 HTTP_TIMEOUT = (15, 90)
+HTTP_RETRIES = 2
+HTTP_RETRY_BACKOFF_SEC = 1.5
 
 _DEFAULT_SECRET_FILE = Path(__file__).resolve().parent / "file" / "领星密钥.txt"
 _FILE_DIR = Path(__file__).resolve().parent / "file"
@@ -113,6 +115,20 @@ def load_lingxing_accounts(secret_file: str | Path | None = None) -> list[Lingxi
     return accounts
 
 
+def _oms_transport_retryable(exc: BaseException) -> bool:
+    """SSL 断连、超时、连接重置等可重试；业务 JSON 错误不在此重试。"""
+    if isinstance(
+        exc,
+        (
+            requests.Timeout,
+            requests.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,
+        ),
+    ):
+        return True
+    return False
+
+
 def oms_post(
     path: str,
     data: dict[str, Any],
@@ -120,21 +136,52 @@ def oms_post(
     app_key: str,
     app_secret: str,
 ) -> dict[str, Any]:
-    req_time = str(int(time.time()))
-    authcode = build_authcode(app_key, app_secret, data, req_time)
-    body = {"appKey": app_key, "reqTime": req_time, "data": data}
-    url = f"{BASE_URL}{path}?authcode={authcode}"
-    resp = requests.post(url, json=body, timeout=HTTP_TIMEOUT)
-    if resp.status_code >= 400:
-        raise LingxingOpenAPIError(
-            f"领星 OMS HTTP {resp.status_code} {path}: {resp.text[:240]}"
-        )
-    result = resp.json()
-    if result.get("code") not in (200, "200"):
-        raise LingxingOpenAPIError(
-            f"领星 OMS 失败 {path}: code={result.get('code')} msg={result.get('msg')}"
-        )
-    return result
+    last_transport: BaseException | None = None
+    url_path = path
+    for attempt in range(1, max(1, HTTP_RETRIES) + 1):
+        req_time = str(int(time.time()))
+        authcode = build_authcode(app_key, app_secret, data, req_time)
+        body = {"appKey": app_key, "reqTime": req_time, "data": data}
+        url = f"{BASE_URL}{url_path}?authcode={authcode}"
+        try:
+            resp = requests.post(url, json=body, timeout=HTTP_TIMEOUT)
+        except Exception as exc:
+            if _oms_transport_retryable(exc) and attempt < HTTP_RETRIES:
+                last_transport = exc
+                delay = min(12.0, HTTP_RETRY_BACKOFF_SEC * attempt)
+                print(
+                    f"[领星] {url_path} 传输异常 {type(exc).__name__}，"
+                    f"{delay:.1f}s 后重试 ({attempt}/{HTTP_RETRIES})"
+                )
+                time.sleep(delay)
+                continue
+            raise LingxingOpenAPIError(
+                f"领星 OMS 传输失败 {url_path}: {exc}"
+            ) from exc
+
+        if resp.status_code >= 400:
+            # 5xx 偶发可重试；4xx 视为配置/签名问题
+            if resp.status_code >= 500 and attempt < HTTP_RETRIES:
+                delay = min(12.0, HTTP_RETRY_BACKOFF_SEC * attempt)
+                print(
+                    f"[领星] {url_path} HTTP {resp.status_code}，"
+                    f"{delay:.1f}s 后重试 ({attempt}/{HTTP_RETRIES})"
+                )
+                time.sleep(delay)
+                continue
+            raise LingxingOpenAPIError(
+                f"领星 OMS HTTP {resp.status_code} {url_path}: {resp.text[:240]}"
+            )
+        result = resp.json()
+        if result.get("code") not in (200, "200"):
+            raise LingxingOpenAPIError(
+                f"领星 OMS 失败 {url_path}: code={result.get('code')} msg={result.get('msg')}"
+            )
+        return result
+
+    raise LingxingOpenAPIError(
+        f"领星 OMS 传输失败 {url_path}: {last_transport}"
+    )
 
 
 def _chunked(items: list[str], size: int) -> Iterator[list[str]]:

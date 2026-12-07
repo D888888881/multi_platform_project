@@ -7,7 +7,7 @@
   --accent-hover: #0077ed;
   --border: rgba(0, 0, 0, 0.08);
   --sidebar-w: 212px;
-  --header-h: 52px;
+  --header-h: 80px;
   --nav-bg: rgba(251, 251, 253, 0.78);
   --menu-active-bg: rgba(0, 113, 227, 0.08);
   --menu-active-text: #0071e3;
@@ -117,6 +117,11 @@ select {
 .pill-slow {
   background: rgba(255, 149, 0, 0.14);
   color: #c93400;
+}
+
+.pill-out {
+  background: rgba(142, 142, 147, 0.16);
+  color: #636366;
 }
 
 .pill-clear {

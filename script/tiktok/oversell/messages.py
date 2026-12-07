@@ -389,6 +389,19 @@ def create_portal_message(
 
     sid = shop_id or cfg.DEFAULT_SHOP_ID
     mtype = msg_type or plan_to_msg_type(plan)
+
+    if not force:
+        from .alert_guard import (
+            plan_passes_alert_gates,
+            portal_repeat_blocked_by_recent_terminal,
+        )
+
+        ok, gate_reason = plan_passes_alert_gates(plan, shop_id=str(sid), msg_type=mtype)
+        if not ok:
+            return None
+        if portal_repeat_blocked_by_recent_terminal(str(sid), plan):
+            return None
+
     if status is None:
         if mtype == PortalMessage.MSG_COMMAND:
             status = PortalMessage.ST_PENDING
@@ -404,6 +417,7 @@ def create_portal_message(
         PortalMessage.objects.filter(
             shop_id=sid,
             local_sku=plan.local_sku,
+            level=str(plan.level or ""),
             action_code=plan.action,
             status__in=open_statuses,
         )
@@ -482,6 +496,24 @@ def create_portal_message(
         created_at=timezone.now(),
         updated_at=timezone.now(),
     )
+    try:
+        from .feishu_notify import notify_oversell_portal_message
+
+        notify_oversell_portal_message(
+            shop_id=sid,
+            local_sku=plan.local_sku,
+            title=title_text,
+            body=body_text,
+            msg_type=mtype,
+            message_id=int(msg.id),
+            level=str(plan.level or ""),
+            payload=payload,
+        )
+    except Exception as exc:
+        import traceback
+
+        print(f"[oversell] 站内消息飞书抄送失败: {exc}")
+        traceback.print_exc()
     return msg
 
 
@@ -500,6 +532,49 @@ def message_is_stale_for_execute(msg) -> bool:
     except (TypeError, ValueError):
         stale_h = 24.0
     return message_age_hours(msg) > stale_h
+
+
+def message_auto_adjust_blocked(msg) -> bool:
+    """自动调库存失败后标记，避免每轮巡检重复入队。"""
+    p = dict(getattr(msg, "payload", None) or {})
+    return bool(p.get("auto_adjust_blocked"))
+
+
+def set_message_auto_adjust_blocked(msg, *, reason: str = "") -> None:
+    from django.utils import timezone
+
+    p = dict(getattr(msg, "payload", None) or {})
+    p["auto_adjust_blocked"] = True
+    p["auto_adjust_block_reason"] = str(reason or "")[:500]
+    p["auto_adjust_blocked_at"] = timezone.now().isoformat()
+    msg.payload = p
+    msg.updated_at = timezone.now()
+    msg.save(update_fields=["payload", "updated_at"])
+
+
+def message_fresh_for_auto_execute(msg) -> tuple[bool, str]:
+    """
+    自动调库存门禁：仅「正常」消息（创建未满 MESSAGE_EXECUTE_FRESH_HOURS）。
+    即将过期 / 已过期消息不自动执行（与消息页 fresh / soon / expired 一致）。
+    """
+    try:
+        fresh_h = float(
+            getattr(cfg, "MESSAGE_EXECUTE_FRESH_HOURS", None)
+            or getattr(cfg, "MESSAGE_EXECUTE_STALE_HOURS", 24)
+            or 24
+        )
+    except (TypeError, ValueError):
+        fresh_h = 24.0
+    age = message_age_hours(msg)
+    if age >= fresh_h:
+        try:
+            expire_h = float(getattr(cfg, "MESSAGE_UI_EXPIRE_HOURS", 48) or 48)
+        except (TypeError, ValueError):
+            expire_h = 48.0
+        if age >= expire_h:
+            return False, "expired_for_auto"
+        return False, "soon_for_auto"
+    return True, ""
 
 
 def refresh_message_plan_before_execute(msg) -> dict[str, Any]:

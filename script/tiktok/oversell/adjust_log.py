@@ -176,6 +176,16 @@ def persist_inventory_adjust_logs(
     return len(rows)
 
 
+INVENTORY_ADJUST_ACTION_CODES: dict[str, str] = {
+    "replenish": "补货",
+    "zero_one": "单SKU调零",
+    "zero_empty": "批量调零",
+    "allocate": "TopN分配+调零",
+    "manual_one": "手动改库存",
+    "bulk_set": "批量设库存",
+}
+
+
 def list_inventory_adjust_logs(
     *,
     shop_id: str = "",
@@ -183,6 +193,7 @@ def list_inventory_adjust_logs(
     seller_sku: str = "",
     product_id: str = "",
     action_kind: str = "",
+    action_code: str = "",
     page: int = 1,
     page_size: int = 20,
 ) -> dict[str, Any]:
@@ -194,6 +205,7 @@ def list_inventory_adjust_logs(
     seller_q = str(seller_sku or "").strip()
     product_q = str(product_id or "").strip()
     kind = str(action_kind or "").strip().lower()
+    code = str(action_code or "").strip()
 
     if shop_q:
         qs = qs.filter(shop_id=shop_q)
@@ -203,7 +215,9 @@ def list_inventory_adjust_logs(
         qs = qs.filter(seller_sku__icontains=seller_q)
     if product_q:
         qs = qs.filter(product_id__icontains=product_q)
-    if kind == "replenish":
+    if code:
+        qs = qs.filter(action_code=code)
+    elif kind == "replenish":
         qs = qs.filter(action_code="replenish")
     elif kind == "zero":
         qs = qs.filter(action_code__in=["zero_one", "zero_empty", "allocate"])
@@ -242,4 +256,7 @@ def list_inventory_adjust_logs(
         "page": page,
         "page_size": page_size,
         "total_pages": total_pages,
+        "action_codes": [
+            {"code": k, "label": v} for k, v in INVENTORY_ADJUST_ACTION_CODES.items()
+        ],
     }

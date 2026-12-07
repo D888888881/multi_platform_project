@@ -6,12 +6,14 @@ import EChart from '../../components/EChart.vue'
 import OrderGeoMap from '../../components/OrderGeoMap.vue'
 import Pagination from '../../components/Pagination.vue'
 import MexicoClock from '../../components/MexicoClock.vue'
+import DateRangePicker from '../../components/DateRangePicker.vue'
 import { useAuth } from '../../stores/auth'
 import {
   api,
   type HomeDailyTrendPoint,
   type HomeOperatorPerformanceRow,
   type HomePerformanceTrendTotals,
+  type HomePerformanceTrendDailyAvg,
   type HomeProductDimProjectGroupRow,
   type HomeProductDimSkuRow,
   type HomeProductDimSpuRow,
@@ -26,17 +28,17 @@ import {
   type StockAgeBatchRow,
 } from '../../api/client'
 import { clampMexicoDateRange, mexicoDateAddDays, mexicoToday } from '../../time'
+import { isInactiveProfitOrderStatus } from '../../utils/tkOrderStatus'
 
 const POLL_MS = 8 * 60_000
 
-type RankTab = 'sales' | 'profit' | 'd7'
 type TrendPreset = 'today' | 'd7' | 'd30' | 'last_month' | 'year' | 'custom'
 type TrendGranularity = 'day' | 'week' | 'month'
 type ChartSortKey = 'today_sales' | 'today_profit' | 'today_orders'
 type ProductDimTab = 'sku' | 'spu' | 'project_group'
 type ProductDimPreset = 'today' | 'yesterday' | 'd7' | 'd30' | 'month' | 'last_month' | 'custom'
 
-const { isSuperAdmin, isFinance, currentUser } = useAuth()
+const { isSuperAdmin, isTeamAdmin, isFinance, currentUser } = useAuth()
 
 const loading = ref(true)
 const error = ref<string | null>(null)
@@ -45,7 +47,6 @@ const selectedDate = ref(mexicoToday())
 const bizDateManual = ref(false)
 const date = ref('')
 const items = ref<HomeShopStatRow[]>([])
-const rankTab = ref<RankTab>('sales')
 const trendPreset = ref<TrendPreset>('today')
 const trendCustomStart = ref('')
 const trendCustomEnd = ref('')
@@ -57,15 +58,32 @@ const trendTotals = ref<HomePerformanceTrendTotals>({
   profit: 0,
   orders: 0,
   profit_rate: null,
+  refund_rate: null,
   avg_order_sales: 0,
   roi: null,
+  refund: 0,
 })
+const trendDailyAvg = ref<HomePerformanceTrendDailyAvg>({
+  sales: 0,
+  profit: 0,
+  orders: 0,
+  refund: 0,
+  profit_rate: null,
+  refund_rate: null,
+  roi: null,
+  avg_order_sales: 0,
+  day_count: 1,
+})
+const trendDailyAvgBasis = ref<'range' | 'month_mtd'>('range')
 const trendCompare = ref({
   sales_change_pct: null as number | null,
   profit_change_pct: null as number | null,
   orders_change_pct: null as number | null,
   profit_rate_change_pp: null as number | null,
   roi_change_pct: null as number | null,
+  avg_order_sales_change_pct: null as number | null,
+  refund_change_pct: null as number | null,
+  refund_rate_change_pp: null as number | null,
 })
 const trendCompareWow = ref({
   sales_change_pct: null as number | null,
@@ -73,10 +91,13 @@ const trendCompareWow = ref({
   orders_change_pct: null as number | null,
   profit_rate_change_pp: null as number | null,
   roi_change_pct: null as number | null,
+  avg_order_sales_change_pct: null as number | null,
+  refund_change_pct: null as number | null,
+  refund_rate_change_pp: null as number | null,
 })
 const operatorPerf = ref<HomeOperatorPerformanceRow[]>([])
 const operatorPeriod = ref('')
-const invViewMode = ref<'qty' | 'value'>('qty')
+const invViewMode = ref<'qty' | 'sku' | 'value'>('qty')
 const invTagMode = ref<'sales' | 'product'>('sales')
 const todoOpen = ref(false)
 const shopSortKey = ref<ChartSortKey>('today_sales')
@@ -122,6 +143,7 @@ const detailSellerSku = ref('')
 const detailLocalSku = ref('')
 const detailShopId = ref('')
 const detailProfitSkip = ref('')
+const detailShowInactive = ref(false)
 
 const route = useRoute()
 const router = useRouter()
@@ -197,6 +219,24 @@ async function loadTrend() {
     trendRange.value = { start: data.start, end: data.end }
     trendPoints.value = data.points
     trendTotals.value = data.totals
+    if (data.daily_avg) {
+      trendDailyAvg.value = data.daily_avg
+      trendDailyAvgBasis.value = data.daily_avg_basis ?? 'range'
+    } else if (data.start !== data.end) {
+      const dayCount = Math.max(1, data.totals.day_count ?? data.points.length ?? 1)
+      trendDailyAvg.value = {
+        sales: Number((data.totals.sales / dayCount).toFixed(2)),
+        profit: Number((data.totals.profit / dayCount).toFixed(2)),
+        orders: Number((data.totals.orders / dayCount).toFixed(1)),
+        refund: Number(((data.totals.refund ?? 0) / dayCount).toFixed(2)),
+        profit_rate: data.totals.profit_rate,
+        refund_rate: data.totals.refund_rate ?? null,
+        roi: data.totals.roi ?? null,
+        avg_order_sales: data.totals.avg_order_sales,
+        day_count: dayCount,
+      }
+      trendDailyAvgBasis.value = 'range'
+    }
     trendCompare.value = data.compare
     trendCompareWow.value = data.compare_wow ?? {
       sales_change_pct: null,
@@ -204,6 +244,9 @@ async function loadTrend() {
       orders_change_pct: null,
       profit_rate_change_pp: null,
       roi_change_pct: null,
+      avg_order_sales_change_pct: null,
+      refund_change_pct: null,
+      refund_rate_change_pp: null,
     }
   } catch {
     trendPoints.value = []
@@ -213,7 +256,7 @@ async function loadTrend() {
 }
 
 async function loadOperatorPerf() {
-  const end = date.value || selectedDate.value || mexicoTodayStr.value || mexicoToday()
+  const end = selectedDate.value || date.value || mexicoTodayStr.value || mexicoToday()
   try {
     const data = await api.homeOperatorPerformance({ end })
     operatorPerf.value = data.items
@@ -499,8 +542,9 @@ async function loadInventoryKpis() {
   inventoryLoading.value = true
   try {
     inventoryKpis.value = await api.homeInventoryKpis()
-  } catch {
+  } catch (e) {
     if (!inventoryKpis.value) inventoryKpis.value = null
+    console.error('loadInventoryKpis failed', e)
   } finally {
     inventoryLoading.value = false
   }
@@ -523,28 +567,29 @@ async function load(silent = false) {
     }
     items.value = data.items
     totals.value = { ...totals.value, ...data.totals }
+    // 趋势/运营业绩依赖业务日，须在 date 同步后再拉，避免用到过期 date
+    void Promise.all([
+      loadTrend(),
+      loadOperatorPerf(),
+      loadProductDimensions(),
+      loadProductStructureCharts(),
+      loadOrderGeoDistribution(silent),
+      loadOrderProfitBreakdown(silent),
+    ])
   } catch (e) {
     if (!soft) error.value = e instanceof Error ? e.message : '加载失败'
   } finally {
     if (!soft) loading.value = false
   }
-  // 库存 KPI / 出库 / 趋势 / 库龄结构后台加载，首屏只等店铺经营表
+  // 库存 KPI / 出库后台加载，首屏只等店铺经营表
   void Promise.allSettled([api.homeRiskStats(), api.outboundSummary()]).then(([riskRes, outRes]) => {
     riskStats.value = riskRes.status === 'fulfilled' ? riskRes.value : null
     outbound.value = outRes.status === 'fulfilled' ? outRes.value : null
   })
-  void Promise.all([
-    loadTrend(),
-    loadOperatorPerf(),
-    loadProductDimensions(),
-    loadProductStructureCharts(),
-    loadOrderGeoDistribution(silent),
-    loadOrderProfitBreakdown(silent),
-  ])
 }
 
 function resolveTrendRange(): { start: string; end: string } {
-  const end = date.value || selectedDate.value || mexicoTodayStr.value || mexicoToday()
+  const end = selectedDate.value || date.value || mexicoTodayStr.value || mexicoToday()
   switch (trendPreset.value) {
     case 'today':
       return { start: end, end }
@@ -581,7 +626,7 @@ function setTrendPreset(p: TrendPreset) {
 const trendKpiPrefix = computed(() => {
   switch (trendPreset.value) {
     case 'today':
-      return '今日'
+      return isTodayView.value ? '今日' : '当日'
     case 'd7':
       return '7天'
     case 'd30':
@@ -602,10 +647,62 @@ const trendComparePrevLabel = computed(() =>
   trendPreset.value === 'today' ? '较昨' : '较上周期',
 )
 
+const trendDailyLabel = computed(() => {
+  if (trendDailyAvgBasis.value === 'month_mtd') return '本月日均'
+  return effectiveTrendGranularity.value === 'month' ? '月均' : '日均'
+})
+
+function fmtTrendDailyRate(v: number | null | undefined) {
+  return v == null ? '—' : `${v}%`
+}
+
+/** 今日店铺柱图默认可见窗口 */
+const CHART_SHOP_WINDOW = 30
+
+function fmtTrendOrders(n: number) {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1)
+}
+
+const trendTooltipBase = {
+  trigger: 'axis' as const,
+  confine: false,
+  appendTo: () => document.body,
+  backgroundColor: 'rgba(255,255,255,0.98)',
+  borderColor: 'rgba(0,0,0,0.08)',
+  borderWidth: 1,
+  padding: [8, 12] as [number, number],
+  textStyle: { color: '#1d1d1f', fontSize: 12 },
+  extraCssText: 'z-index: 10050; box-shadow: 0 4px 16px rgba(0,0,0,0.12); pointer-events: none;',
+  position: (
+    point: number[],
+    _params: unknown,
+    _dom: HTMLElement,
+    _rect: unknown,
+    size: { contentSize: number[]; viewSize: number[] },
+  ) => {
+    const [x, y] = point
+    const [cw, ch] = size.contentSize
+    const [, vh] = size.viewSize
+    let top = y + 18
+    if (top + ch > vh - 8) top = Math.max(8, y - ch - 14)
+    let left = x - cw / 2
+    if (left < 8) left = 8
+    if (left + cw > size.viewSize[0] - 8) left = size.viewSize[0] - cw - 8
+    return [left, top]
+  },
+}
+
 const trendSalesAvgLabel = computed(() => {
   if (isSingleDayTrend.value) return '店铺销售均值'
   return effectiveTrendGranularity.value === 'month' ? '销售月均' : '销售日均'
 })
+
+/** 业绩趋势：销售日均参考线 */
+const TREND_SALES_AVG_COLOR = '#ff9f0a'
+/** 销量曲线（青绿，与 ROI 暖橙、销售额蓝、毛利绿区分） */
+const TREND_ORDERS_COLOR = '#14b8a6'
+/** ROI 曲线（琥珀橙，与销量青绿形成冷暖对比） */
+const TREND_ROI_COLOR = '#ea580c'
 
 const sortedShopItems = computed(() => {
   const rows = [...items.value]
@@ -706,6 +803,7 @@ async function loadDetail() {
       seller_sku: detailSellerSku.value.trim() || undefined,
       local_sku: detailLocalSku.value.trim() || undefined,
       profit_skip: detailGroupBy.value === 'order' ? detailProfitSkip.value || undefined : undefined,
+      include_inactive: detailShowInactive.value || undefined,
       page: detailPage.value,
       page_size: detailPageSize.value,
       sort: detailSortParam(),
@@ -751,6 +849,7 @@ function openDetail(opts?: { shopId?: string; date?: string; profitSkip?: string
     detailLocalSku.value = ''
     detailShopId.value = opts?.shopId || ''
     detailProfitSkip.value = opts?.profitSkip || ''
+    detailShowInactive.value = false
     detailPage.value = 1
   } finally {
     detailSyncing = false
@@ -839,7 +938,7 @@ watch([detailStart, detailEnd], () => {
   }, 250)
 })
 
-watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip], () => {
+watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip, detailShowInactive], () => {
   if (!detailOpen.value || detailSyncing) return
   if (detailSkuTimer) clearTimeout(detailSkuTimer)
   detailSkuTimer = setTimeout(() => {
@@ -852,6 +951,10 @@ watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip], () => {
 
 const roleLabel = computed(() => {
   if (isSuperAdmin.value) return '超级管理员 · 全店可见'
+  if (isTeamAdmin.value) {
+    const team = currentUser.value?.team_label || '本团队'
+    return `团队管理员 · 全店可见 · 业绩仅${team}`
+  }
   if (isFinance.value) return '财务 · 全店可见'
   return `运营 · ${currentUser.value?.display_name || ''}`
 })
@@ -903,13 +1006,9 @@ const trendRangeLabel = computed(() => {
   return `${start} ~ ${end}`
 })
 
-const topRankShops = computed(() => {
-  const rows = [...items.value]
-  if (rankTab.value === 'sales') rows.sort((a, b) => b.today_sales - a.today_sales)
-  else if (rankTab.value === 'profit') rows.sort((a, b) => b.today_profit - a.today_profit)
-  else rows.sort((a, b) => b.d7_sales - a.d7_sales)
-  return rows.slice(0, 10)
-})
+const topRankShops = computed(() =>
+  [...items.value].sort((a, b) => b.today_sales - a.today_sales).slice(0, 10),
+)
 
 const operatorPerfSorted = computed(() =>
   [...operatorPerf.value].sort((a, b) => {
@@ -930,6 +1029,14 @@ const operatorPerfSummary = computed(() => {
     target_sales: rows.reduce((s, r) => s + (r.target_sales || 0), 0),
     target_profit: rows.reduce((s, r) => s + (r.target_profit || 0), 0),
   }
+})
+
+const operatorPerfSubtitle = computed(() => {
+  const period = operatorPeriod.value || '—'
+  if (isTeamAdmin.value && currentUser.value?.team_label) {
+    return `${period} · ${currentUser.value.team_label} · 月度目标完成度`
+  }
+  return `${period} · 月度目标完成度`
 })
 
 const mapRate = computed(() => {
@@ -1088,10 +1195,11 @@ const todayChartShopCount = computed(() => chartShopRows.value.length)
 
 const todayChartHeight = computed(() => {
   const n = todayChartShopCount.value
-  if (n > 20) return '420px'
-  if (n > 14) return '380px'
-  if (n > 10) return '360px'
-  return '320px'
+  if (n > 25) return '480px'
+  if (n > 20) return '440px'
+  if (n > 14) return '400px'
+  if (n > 10) return '380px'
+  return '340px'
 })
 
 function setChartSort(key: ChartSortKey) {
@@ -1107,19 +1215,16 @@ const todayChartOption = computed<EChartsCoreOption>(() => {
   const rows = chartShopRows.value
   const n = rows.length
   const labels = rows.map(shopChartAxisLabel)
-  const windowSize = 10
+  const windowSize = CHART_SHOP_WINDOW
   const needZoom = n > windowSize
-  const zoomEnd = needZoom ? Math.max(8, Math.round((windowSize / n) * 100)) : 100
+  const zoomEnd = needZoom ? Math.max(5, Math.round((windowSize / n) * 100)) : 100
   const avgShopSales = n > 0 ? rows.reduce((s, r) => s + r.today_sales, 0) / n : 0
   const avgLineName = trendSalesAvgLabel.value
 
   return {
-    color: ['#0071e3', '#34c759', '#ff9f0a'],
+    color: ['#0071e3', '#34c759', TREND_SALES_AVG_COLOR],
     tooltip: {
-      trigger: 'axis',
-      backgroundColor: 'rgba(255,255,255,0.96)',
-      borderColor: 'rgba(0,0,0,0.08)',
-      textStyle: { color: '#1d1d1f', fontSize: 12 },
+      ...trendTooltipBase,
       formatter: (params: unknown) => {
         const list = Array.isArray(params) ? params : []
         if (!list.length) return ''
@@ -1185,8 +1290,8 @@ const todayChartOption = computed<EChartsCoreOption>(() => {
         type: 'line',
         data: rows.map(() => Math.round(avgShopSales * 100) / 100),
         symbol: 'none',
-        lineStyle: { type: 'dashed', color: '#ff9f0a', width: 2 },
-        itemStyle: { color: '#ff9f0a' },
+        lineStyle: { type: 'dashed', color: TREND_SALES_AVG_COLOR, width: 2 },
+        itemStyle: { color: TREND_SALES_AVG_COLOR },
         z: 10,
       },
     ],
@@ -1209,16 +1314,88 @@ const performanceChartOption = computed<EChartsCoreOption>(() => {
   const maxOrders = Math.max(...points.map((p) => Number(p.orders) || 0), 1)
   const roiValues = points.map((p) => (p.roi == null ? 0 : Number(p.roi))).filter((v) => v > 0)
   const maxRoi = roiValues.length ? Math.max(...roiValues) : 100
+
+  const series: EChartsCoreOption['series'] = [
+    {
+      name: '销售额',
+      type: 'line',
+      smooth: true,
+      symbol: points.length > 20 ? 'none' : 'circle',
+      data: points.map((p) => p.sales),
+      areaStyle: { color: 'rgba(0,113,227,0.1)' },
+    },
+    {
+      name: '毛利',
+      type: 'line',
+      smooth: true,
+      symbol: points.length > 20 ? 'none' : 'circle',
+      data: points.map((p) => p.profit),
+      areaStyle: { color: 'rgba(52,199,89,0.08)' },
+    },
+    {
+      name: '销量',
+      type: 'line',
+      smooth: true,
+      yAxisIndex: 1,
+      symbol: points.length > 20 ? 'none' : 'circle',
+      data: points.map((p) => p.orders),
+      itemStyle: { color: TREND_ORDERS_COLOR },
+      lineStyle: { width: 2, color: TREND_ORDERS_COLOR },
+      areaStyle: { color: 'rgba(20,184,166,0.14)' },
+    },
+    {
+      name: 'ROI',
+      type: 'line',
+      smooth: true,
+      yAxisIndex: 2,
+      symbol: points.length > 20 ? 'none' : 'circle',
+      data: points.map((p) => (p.roi == null ? null : p.roi)),
+      itemStyle: { color: TREND_ROI_COLOR },
+      lineStyle: { width: 2, color: TREND_ROI_COLOR },
+      areaStyle: { color: 'rgba(234,88,12,0.12)' },
+    },
+    {
+      name: avgLineName,
+      type: 'line',
+      data: points.map(() => avgRounded),
+      symbol: 'none',
+      lineStyle: { type: 'dashed', color: TREND_SALES_AVG_COLOR, width: 2 },
+      itemStyle: { color: TREND_SALES_AVG_COLOR },
+      z: 10,
+    },
+  ]
+
   return {
-    color: ['#0071e3', '#34c759', '#5856d6', '#ff9f0a', '#ff9f0a'],
-    tooltip: { trigger: 'axis' },
+    color: ['#0071e3', '#34c759', TREND_ORDERS_COLOR, TREND_ROI_COLOR, TREND_SALES_AVG_COLOR],
+    tooltip: {
+      ...trendTooltipBase,
+      formatter: (params: unknown) => {
+        const list = Array.isArray(params) ? params : [params]
+        if (!list.length) return ''
+        const axisLabel = String((list[0] as { axisValue?: string }).axisValue || '')
+        const lines = [`<div style="font-weight:650;margin-bottom:4px">${axisLabel}</div>`]
+        for (const p of list as Array<{ marker?: string; seriesName?: string; value?: number | null }>) {
+          const name = p.seriesName || ''
+          const raw = p.value
+          if (raw == null || raw === '') continue
+          if (name === 'ROI' || name.includes('ROI')) {
+            lines.push(`${p.marker || ''}${name}：${Number(raw).toFixed(2)}%`)
+          } else if (name === '销量' || name.includes('销量')) {
+            lines.push(`${p.marker || ''}${name}：${fmtTrendOrders(Number(raw))}`)
+          } else {
+            lines.push(`${p.marker || ''}${name}：${fmt(Number(raw))}`)
+          }
+        }
+        return lines.join('<br/>')
+      },
+    },
     legend: {
       data: ['销售额', '毛利', '销量', 'ROI', avgLineName],
       top: 0,
       right: 0,
       textStyle: { fontSize: 11, color: '#86868b' },
     },
-    grid: { left: 52, right: 108, top: 32, bottom: points.length > 14 ? 36 : 28 },
+    grid: { left: 52, right: 108, top: 40, bottom: points.length > 14 ? 44 : 32 },
     xAxis: {
       type: 'category',
       boundaryGap: false,
@@ -1260,64 +1437,67 @@ const performanceChartOption = computed<EChartsCoreOption>(() => {
         splitLine: { show: false },
       },
     ],
-    series: [
-      {
-        name: '销售额',
-        type: 'line',
-        smooth: true,
-        symbol: points.length > 20 ? 'none' : 'circle',
-        data: points.map((p) => p.sales),
-        areaStyle: { color: 'rgba(0,113,227,0.1)' },
-      },
-      {
-        name: '毛利',
-        type: 'line',
-        smooth: true,
-        symbol: points.length > 20 ? 'none' : 'circle',
-        data: points.map((p) => p.profit),
-        areaStyle: { color: 'rgba(52,199,89,0.08)' },
-      },
-      {
-        name: '销量',
-        type: 'line',
-        smooth: true,
-        yAxisIndex: 1,
-        symbol: points.length > 20 ? 'none' : 'circle',
-        data: points.map((p) => p.orders),
-        lineStyle: { width: 2, type: 'dashed' },
-      },
-      {
-        name: 'ROI',
-        type: 'line',
-        smooth: true,
-        yAxisIndex: 2,
-        symbol: points.length > 20 ? 'none' : 'circle',
-        data: points.map((p) => (p.roi == null ? null : p.roi)),
-        lineStyle: { width: 2, type: 'dotted' },
-      },
-      {
-        name: avgLineName,
-        type: 'line',
-        data: points.map(() => avgRounded),
-        symbol: 'none',
-        lineStyle: { type: 'dashed', color: '#ff9f0a', width: 2 },
-        itemStyle: { color: '#ff9f0a' },
-        z: 10,
-      },
-    ],
+    series,
   }
 })
 
-const BOARD_CHART_H = '100%'
+const performanceChartHeight = computed(() => {
+  if (isSingleDayTrend.value) return todayChartHeight.value
+  const n = trendPoints.value.length
+  if (trendPreset.value === 'year' || n > 60) return '440px'
+  if (trendPreset.value === 'd30' || trendPreset.value === 'last_month' || n > 14) return '400px'
+  if (trendPreset.value === 'd7' || n > 7) return '360px'
+  return '340px'
+})
 
-const performanceChartHeight = computed(() =>
-  isSingleDayTrend.value ? todayChartHeight.value : BOARD_CHART_H,
-)
+const SALES_TAG_ORDER = ['畅销', '正常', '暂无库存', '滞销', '停售', '未分类'] as const
+
+function tagMetricValue(
+  row: { sku_count?: number; units?: number; value?: number },
+  mode: 'units' | 'sku' | 'value',
+) {
+  if (mode === 'value') return Number(row.value || 0)
+  if (mode === 'sku') return Number(row.sku_count || 0)
+  return Number(row.units || 0)
+}
+
+function tagMetricLabel(mode: 'units' | 'sku' | 'value', val: number) {
+  if (mode === 'value') return `¥${fmtMoney(val)}`
+  if (mode === 'sku') return `${val.toLocaleString()} SKU`
+  return `${val.toLocaleString()} 件`
+}
+
+function orderedTagEntries(
+  detail: Record<string, { sku_count?: number; units?: number; value?: number }>,
+  mode: 'sales' | 'product',
+  metricMode: 'units' | 'sku' | 'value',
+) {
+  const hasMetric = (row: { sku_count?: number; units?: number; value?: number }) =>
+    tagMetricValue(row, metricMode) > 0 || (metricMode === 'sku' && (row.sku_count ?? 0) > 0)
+  if (mode === 'sales') {
+    const out: Array<[string, (typeof detail)[string]]> = []
+    const seen = new Set<string>()
+    for (const name of SALES_TAG_ORDER) {
+      const row = detail[name]
+      if (row && hasMetric(row)) {
+        out.push([name, row])
+        seen.add(name)
+      }
+    }
+    for (const [name, row] of Object.entries(detail)) {
+      if (seen.has(name) || !row || !hasMetric(row)) continue
+      out.push([name, row])
+    }
+    return out
+  }
+  return Object.entries(detail).filter(([, row]) => row && hasMetric(row))
+}
 
 const SALES_TAG_HINT: Record<string, string> = {
   畅销: '高销·库存健康',
   正常: '动销库存均衡',
   滞销: '动销偏低或积压',
+  暂无库存: '真库存为 0',
   停售: '不参与系统预警',
   未分类: '暂无系统标签',
 }
@@ -1336,47 +1516,52 @@ function tagHint(name: string, mode: 'sales' | 'product') {
 
 const invData = computed(() => inventoryKpis.value ?? riskStats.value?.inventory ?? null)
 
+function invTagMetricMode(): 'units' | 'sku' | 'value' {
+  if (invViewMode.value === 'value') return 'value'
+  if (invViewMode.value === 'sku') return 'sku'
+  return 'units'
+}
+
+const invWarehouseSkuTotal = computed(() => {
+  const inv = invData.value
+  if (!inv) return 0
+  if (inv.in_stock_sku_count != null) return inv.in_stock_sku_count
+  const whSum = Object.values(inv.warehouse_sku || {}).reduce((s, n) => s + Number(n || 0), 0)
+  return whSum + Number(inv.warehouse_unassigned_sku || 0)
+})
+
+const invTotalSkuCount = computed(() => {
+  const inv = invData.value
+  if (!inv) return 0
+  const detail = inv.by_sales_tag_detail || {}
+  const fromDetail = Object.values(detail).reduce((sum, row) => sum + Number(row?.sku_count || 0), 0)
+  if (fromDetail > 0) return fromDetail
+  return Object.values(inv.by_sales_tag || {}).reduce((sum, n) => sum + Number(n || 0), 0)
+})
+
 const tagPieOption = computed<EChartsCoreOption>(() => {
   const inv = invData.value
   if (!inv) {
     return { title: { text: '暂无', left: 'center', top: 'center', textStyle: { fontSize: 11, color: '#86868b' } } }
   }
+  const mode = invTagMode.value
+  const metricMode = invTagMetricMode()
   const detail =
-    invTagMode.value === 'sales'
+    mode === 'sales'
       ? inv.by_sales_tag_detail || {}
       : inv.by_product_tag || {}
-  const entries = Object.entries(detail).filter(([, v]) => (v?.sku_count ?? 0) > 0)
+  const entries = orderedTagEntries(detail, mode, metricMode)
   if (!entries.length) {
-    const fallback =
-      invTagMode.value === 'sales' ? inv.by_sales_tag || {} : {}
-    const fb = Object.entries(fallback).filter(([, n]) => Number(n) > 0)
-    if (!fb.length) {
-      return { title: { text: '暂无标签', left: 'center', top: 'center', textStyle: { fontSize: 11, color: '#86868b' } } }
-    }
-    return {
-      color: ['#0071e3', '#34c759', '#ff9f0a', '#ff3b30', '#8e8e93'],
-      tooltip: { trigger: 'item', formatter: '{b}: {c} SKU ({d}%)' },
-      legend: { bottom: 0, textStyle: { fontSize: 10 }, itemWidth: 10, itemHeight: 10 },
-      series: [{
-        type: 'pie',
-        radius: ['42%', '62%'],
-        center: ['50%', '42%'],
-        label: { show: true, formatter: '{b}\n{c} SKU', fontSize: 10 },
-        labelLine: { length: 6, length2: 4 },
-        data: fb.map(([name, value]) => ({ name, value })),
-      }],
-    }
+    return { title: { text: '暂无标签', left: 'center', top: 'center', textStyle: { fontSize: 11, color: '#86868b' } } }
   }
-  const mode = invTagMode.value
-  const metric = invViewMode.value === 'value' ? 'value' : 'units'
   return {
     color: ['#0071e3', '#34c759', '#ff9f0a', '#ff6482', '#5856d6', '#8e8e93'],
     tooltip: {
       trigger: 'item',
-      formatter: (p: { name?: string; data?: { sku?: number; hint?: string; val?: number } }) => {
+      formatter: (p: { name?: string; data?: { sku?: number; hint?: string; metric?: number } }) => {
         const d = p.data || {}
-        const val = invViewMode.value === 'value' ? `¥${fmtMoney(d.val)}` : `${Number(d.val || 0).toLocaleString()} 件`
-        return `${p.name}<br/>${d.hint || ''}<br/>${d.sku ?? 0} SKU · ${val}`
+        const metricText = tagMetricLabel(metricMode, Number(d.metric || 0))
+        return `${p.name}<br/>${d.hint || ''}<br/>${d.sku ?? 0} SKU · ${metricText}`
       },
     },
     legend: {
@@ -1396,9 +1581,10 @@ const tagPieOption = computed<EChartsCoreOption>(() => {
       radius: ['40%', '58%'],
       center: ['50%', '40%'],
       label: {
-        formatter: (p: { name?: string; data?: { sku?: number; hint?: string } }) => {
+        formatter: (p: { name?: string; data?: { sku?: number; hint?: string; metric?: number } }) => {
           const hint = p.data?.hint || ''
-          return `{t|${p.name}}\n{h|${hint}}\n{n|${p.data?.sku ?? 0} SKU}`
+          const metricText = tagMetricLabel(metricMode, Number(p.data?.metric || 0))
+          return `{t|${p.name}}\n{h|${hint}}\n{n|${metricText}}`
         },
         rich: {
           t: { fontSize: 11, fontWeight: 600, color: '#1d1d1f', lineHeight: 16 },
@@ -1409,9 +1595,9 @@ const tagPieOption = computed<EChartsCoreOption>(() => {
       labelLine: { length: 8, length2: 6 },
       data: entries.map(([name, row]) => ({
         name,
-        value: metric === 'value' ? row.value : row.units,
+        value: tagMetricValue(row, metricMode),
         sku: row.sku_count,
-        val: metric === 'value' ? row.value : row.units,
+        metric: tagMetricValue(row, metricMode),
         hint: tagHint(name, mode),
       })),
     }],
@@ -1424,26 +1610,61 @@ const tagLegendNotes = computed(() => {
   return Object.entries(hints).map(([k, v]) => `${k}：${v}`)
 })
 
-const invWhSeries = computed(() => {
+const INV_PIE_COLORS = ['#34c759', '#0071e3', '#5856d6', '#ff6482', '#ff9f0a', '#8e8e93']
+
+function invWhSlotMetric(slot: { avail?: number; value?: number; sku_count?: number }) {
+  if (invViewMode.value === 'value') return Number(slot.value) || 0
+  if (invViewMode.value === 'sku') return Number(slot.sku_count) || 0
+  return Number(slot.avail) || 0
+}
+
+function invWhMetricText(v: number) {
+  if (invViewMode.value === 'value') return `¥${fmtMoney(v)}`
+  if (invViewMode.value === 'sku') return `${v.toLocaleString()} SKU`
+  return `${v.toLocaleString()} 件`
+}
+
+const invWarehouseSlots = computed(() => {
   const inv = invData.value
   if (!inv) return []
-  const slots = inv.warehouse_slots?.length
-    ? inv.warehouse_slots
-    : Object.entries(inv.warehouse_avail || {}).map(([key, avail]) => ({
-        key,
-        label: key,
-        avail: Number(avail) || 0,
-        value: Number(inv.warehouse_value?.[key]) || 0,
-      }))
-  if (invViewMode.value === 'value') {
-    return slots
-      .filter((d) => (d.value ?? 0) > 0)
-      .map((d) => ({ name: d.label, value: d.value ?? 0 }))
+  const labels: Record<string, string> = {
+    langex: '蓝舸',
+    liulin: '刘林货盘',
+    liulin2: '刘林2号货盘',
+    sun: '孙总货盘',
+    mz2: '美妆2号货盘',
+    mz3: '美妆3号货盘',
+  }
+  let slots: Array<{ key: string; label: string; avail: number; value: number; sku_count?: number }>
+  if (inv.warehouse_slots?.length) {
+    slots = inv.warehouse_slots.map((s) => ({ ...s }))
+  } else {
+    slots = Object.entries(inv.warehouse_avail || {}).map(([key, avail]) => ({
+      key,
+      label: labels[key] || key,
+      avail: Number(avail) || 0,
+      value: Number(inv.warehouse_value?.[key]) || 0,
+      sku_count: Number(inv.warehouse_sku?.[key]) || 0,
+    }))
+  }
+  const unassigned = Number(inv.warehouse_unassigned_sku || 0)
+  if (unassigned > 0) {
+    slots.push({
+      key: '_unassigned',
+      label: '未分仓',
+      avail: 0,
+      value: 0,
+      sku_count: unassigned,
+    })
   }
   return slots
-    .filter((d) => (d.avail ?? 0) > 0)
-    .map((d) => ({ name: d.label, value: d.avail ?? 0 }))
 })
+
+const invWhSeries = computed(() =>
+  invWarehouseSlots.value
+    .map((d) => ({ name: d.label, value: invWhSlotMetric(d) }))
+    .filter((d) => d.value > 0),
+)
 
 const invPieOption = computed<EChartsCoreOption>(() => {
   const data = invWhSeries.value
@@ -1451,27 +1672,46 @@ const invPieOption = computed<EChartsCoreOption>(() => {
     return { title: { text: '暂无', left: 'center', top: 'center', textStyle: { color: '#86868b', fontSize: 12 } } }
   }
   return {
-    color: ['#34c759', '#0071e3', '#5856d6', '#ff6482', '#ff9f0a', '#8e8e93'],
+    color: INV_PIE_COLORS,
     tooltip: {
       trigger: 'item',
       formatter: (p: { name?: string; value?: number; percent?: number }) =>
-        invViewMode.value === 'value'
-          ? `${p.name}<br/>¥${fmtMoney(p.value)} (${p.percent}%)`
-          : `${p.name}<br/>${Number(p.value || 0).toLocaleString()} 件 (${p.percent}%)`,
+        `${p.name}<br/>${invWhMetricText(Number(p.value) || 0)} (${p.percent}%)`,
     },
     series: [{
       type: 'pie',
-      radius: ['50%', '78%'],
+      left: 'center',
+      top: 'middle',
+      width: 200,
+      height: 200,
+      // 固定环径（px），外径 80 > 标签饼图（≈45）
+      radius: [56, 80],
       center: ['50%', '50%'],
+      minShowLabelAngle: 6,
+      avoidLabelOverlap: false,
       label: {
-        formatter: (p: { name?: string; value?: number }) => {
-          const v = Number(p.value) || 0
-          const label = invViewMode.value === 'value' ? `¥${fmtMoney(v)}` : v.toLocaleString()
-          return `{n|${p.name}}\n{v|${label}}`
+        show: true,
+        position: 'outside',
+        alignTo: 'labelLine',
+        formatter: (p: { name?: string; percent?: number }) =>
+          `{n|${p.name}}\n{p|${p.percent}%}`,
+        rich: {
+          n: { fontSize: 10, fontWeight: 650, color: '#1d1d1f', lineHeight: 15 },
+          p: { fontSize: 9, fontWeight: 600, color: '#0071e3', lineHeight: 13 },
         },
-        rich: { n: { fontSize: 10, color: '#86868b' }, v: { fontSize: 11, fontWeight: 600, color: '#1d1d1f' } },
       },
-      labelLine: { length: 8, length2: 6 },
+      labelLine: {
+        show: true,
+        length: 8,
+        length2: 6,
+        smooth: 0.2,
+        lineStyle: { color: '#c7c7cc', width: 1 },
+      },
+      labelLayout: { hideOverlap: true, moveOverlap: 'shiftY' },
+      emphasis: {
+        scale: true,
+        scaleSize: 4,
+      },
       data,
     }],
   }
@@ -1690,34 +1930,24 @@ const orderProfitPieOption = computed<EChartsCoreOption>(() => {
 function invWhCell(key: string) {
   const inv = invData.value
   if (!inv) return '—'
+  if (key === '_unassigned') {
+    if (invViewMode.value === 'sku') {
+      return `${Number(inv.warehouse_unassigned_sku || 0).toLocaleString()} SKU`
+    }
+    return '—'
+  }
   const slot = inv.warehouse_slots?.find((s) => s.key === key)
   if (invViewMode.value === 'value') {
     if (slot) return `¥${fmtMoney(slot.value)}`
     return `¥${fmtMoney(inv.warehouse_value?.[key])}`
   }
+  if (invViewMode.value === 'sku') {
+    const n = slot?.sku_count ?? inv.warehouse_sku?.[key] ?? 0
+    return `${Number(n).toLocaleString()} SKU`
+  }
   if (slot) return (slot.avail ?? 0).toLocaleString()
   return (inv.warehouse_avail?.[key] ?? 0).toLocaleString()
 }
-
-const invWarehouseSlots = computed(() => {
-  const inv = invData.value
-  if (!inv) return []
-  if (inv.warehouse_slots?.length) return inv.warehouse_slots
-  const labels: Record<string, string> = {
-    langex: '蓝舸',
-    liulin: '刘林货盘',
-    liulin2: '刘林2号货盘',
-    sun: '孙总货盘',
-    mz2: '美妆2号货盘',
-    mz3: '美妆3号货盘',
-  }
-  return Object.entries(inv.warehouse_avail || {}).map(([key, avail]) => ({
-    key,
-    label: labels[key] || key,
-    avail: Number(avail) || 0,
-    value: Number(inv.warehouse_value?.[key]) || 0,
-  }))
-})
 
 function toggleTodoPanel() {
   todoOpen.value = !todoOpen.value
@@ -1787,7 +2017,7 @@ watch(isTodayView, (today) => {
 <template>
   <div class="overview">
     <!-- Hero -->
-    <header class="hero">
+    <header class="hero hero-dark accent-pink">
       <div class="hero-main">
         <p class="eyebrow">Tianyan · TikTok MX</p>
         <h1 style="font-size: 36px">TikTok 总览大盘</h1>
@@ -1831,7 +2061,7 @@ watch(isTodayView, (today) => {
             <div v-if="todoOpen" class="todo-pop" @click.stop>
               <header>
                 <strong>待办 {{ todoItems.length }}</strong>
-                <RouterLink to="/app/tiktok/messages">全部</RouterLink>
+                <RouterLink v-if="!isFinance" to="/app/tiktok/messages">全部</RouterLink>
               </header>
               <ul>
                 <li v-for="(t, i) in todoItems.slice(0, 6)" :key="`${t.kind}-${t.id ?? i}`">
@@ -1854,8 +2084,8 @@ watch(isTodayView, (today) => {
 
     <p v-if="error" class="banner-err">{{ error }}</p>
 
-    <section class="overview-board-grid home-board">
-      <!-- 业绩趋势 -->
+    <!-- 第 1 行：业绩趋势 -->
+    <section class="trend-full-row">
       <article class="board-card trend-card">
         <header class="board-head">
           <div class="board-title">
@@ -1864,9 +2094,12 @@ watch(isTodayView, (today) => {
           </div>
           <div class="board-tools trend-tools">
             <div v-if="trendPreset === 'custom'" class="custom-range mini">
-              <input v-model="trendCustomStart" type="date" :max="mexicoTodayStr" />
-              <span>—</span>
-              <input v-model="trendCustomEnd" type="date" :max="mexicoTodayStr" />
+              <DateRangePicker
+                v-model:start="trendCustomStart"
+                v-model:end="trendCustomEnd"
+                compact
+                :max="mexicoTodayStr"
+              />
             </div>
             <div class="seg mini-seg preset-seg">
               <button type="button" :class="{ on: trendPreset === 'today' }" @click="setTrendPreset('today')">今天</button>
@@ -1881,9 +2114,10 @@ watch(isTodayView, (today) => {
 
         <div class="perf-kpi-row trend-kpi">
           <div class="perf-kpi">
-            <span>{{ trendKpiPrefix }}销售</span>
-            <strong>{{ fmt(trendTotals.sales) }}</strong>
-            <div class="kpi-compare-pair">
+            <span class="kpi-title">{{ trendKpiPrefix }}销售</span>
+            <strong class="kpi-main">{{ fmt(trendTotals.sales) }}</strong>
+            <span class="kpi-daily"><em>{{ trendDailyLabel }}</em> {{ fmt(trendDailyAvg.sales) }}</span>
+            <div class="kpi-compare-pair compact">
               <span class="kpi-compare-item">
                 <em :class="deltaClass(trendCompare.sales_change_pct)">{{ fmtDelta(trendCompare.sales_change_pct) }}</em>
                 <span class="kpi-hint muted">{{ trendComparePrevLabel }}</span>
@@ -1895,9 +2129,10 @@ watch(isTodayView, (today) => {
             </div>
           </div>
           <div class="perf-kpi">
-            <span>{{ trendKpiPrefix }}毛利</span>
-            <strong>{{ fmt(trendTotals.profit) }}</strong>
-            <div class="kpi-compare-pair">
+            <span class="kpi-title">{{ trendKpiPrefix }}毛利</span>
+            <strong class="kpi-main">{{ fmt(trendTotals.profit) }}</strong>
+            <span class="kpi-daily"><em>{{ trendDailyLabel }}</em> {{ fmt(trendDailyAvg.profit) }}</span>
+            <div class="kpi-compare-pair compact">
               <span class="kpi-compare-item">
                 <em :class="deltaClass(trendCompare.profit_change_pct)">{{ fmtDelta(trendCompare.profit_change_pct) }}</em>
                 <span class="kpi-hint muted">{{ trendComparePrevLabel }}</span>
@@ -1909,9 +2144,10 @@ watch(isTodayView, (today) => {
             </div>
           </div>
           <div class="perf-kpi">
-            <span>{{ trendKpiPrefix }}订单</span>
-            <strong>{{ trendTotals.orders }}</strong>
-            <div class="kpi-compare-pair">
+            <span class="kpi-title">{{ trendKpiPrefix }}订单</span>
+            <strong class="kpi-main">{{ trendTotals.orders }}</strong>
+            <span class="kpi-daily"><em>{{ trendDailyLabel }}</em> {{ fmtTrendOrders(trendDailyAvg.orders) }}</span>
+            <div class="kpi-compare-pair compact">
               <span class="kpi-compare-item">
                 <em :class="deltaClass(trendCompare.orders_change_pct)">{{ fmtDelta(trendCompare.orders_change_pct) }}</em>
                 <span class="kpi-hint muted">{{ trendComparePrevLabel }}</span>
@@ -1923,9 +2159,10 @@ watch(isTodayView, (today) => {
             </div>
           </div>
           <div class="perf-kpi">
-            <span>毛利率</span>
-            <strong>{{ trendTotals.profit_rate == null ? '—' : `${trendTotals.profit_rate}%` }}</strong>
-            <div class="kpi-compare-pair">
+            <span class="kpi-title">毛利率</span>
+            <strong class="kpi-main">{{ trendTotals.profit_rate == null ? '—' : `${trendTotals.profit_rate}%` }}</strong>
+            <span class="kpi-daily"><em>{{ trendDailyLabel }}</em> {{ fmtTrendDailyRate(trendDailyAvg.profit_rate) }}</span>
+            <div class="kpi-compare-pair compact">
               <span class="kpi-compare-item">
                 <em :class="deltaClass(trendCompare.profit_rate_change_pp)">{{ fmtDeltaPp(trendCompare.profit_rate_change_pp) }}</em>
                 <span class="kpi-hint muted">{{ trendComparePrevLabel }}</span>
@@ -1937,9 +2174,10 @@ watch(isTodayView, (today) => {
             </div>
           </div>
           <div class="perf-kpi">
-            <span>ROI</span>
-            <strong>{{ fmtPct(trendTotals.roi) }}</strong>
-            <div class="kpi-compare-pair">
+            <span class="kpi-title">ROI</span>
+            <strong class="kpi-main">{{ fmtPct(trendTotals.roi) }}</strong>
+            <span class="kpi-daily"><em>{{ trendDailyLabel }}</em> {{ fmtPct(trendDailyAvg.roi) }}</span>
+            <div class="kpi-compare-pair compact">
               <span class="kpi-compare-item">
                 <em :class="deltaClass(trendCompare.roi_change_pct)">{{ fmtDelta(trendCompare.roi_change_pct) }}</em>
                 <span class="kpi-hint muted">{{ trendComparePrevLabel }}</span>
@@ -1951,8 +2189,49 @@ watch(isTodayView, (today) => {
             </div>
           </div>
           <div class="perf-kpi">
-            <span>客单价</span>
-            <strong>{{ fmt(trendTotals.avg_order_sales || 0) }}</strong>
+            <span class="kpi-title">客单价</span>
+            <strong class="kpi-main">{{ fmt(trendTotals.avg_order_sales || 0) }}</strong>
+            <span class="kpi-daily"><em>{{ trendDailyLabel }}</em> {{ fmt(trendDailyAvg.avg_order_sales || 0) }}</span>
+            <div class="kpi-compare-pair compact">
+              <span class="kpi-compare-item">
+                <em :class="deltaClass(trendCompare.avg_order_sales_change_pct)">{{ fmtDelta(trendCompare.avg_order_sales_change_pct) }}</em>
+                <span class="kpi-hint muted">{{ trendComparePrevLabel }}</span>
+              </span>
+              <span class="kpi-compare-item">
+                <em :class="deltaClass(trendCompareWow.avg_order_sales_change_pct)">{{ fmtDelta(trendCompareWow.avg_order_sales_change_pct) }}</em>
+                <span class="kpi-hint muted">较上周</span>
+              </span>
+            </div>
+          </div>
+          <div class="perf-kpi">
+            <span class="kpi-title">{{ trendKpiPrefix }}退款额</span>
+            <strong class="kpi-main">{{ fmt(trendTotals.refund ?? 0) }}</strong>
+            <span class="kpi-daily"><em>{{ trendDailyLabel }}</em> {{ fmt(trendDailyAvg.refund) }}</span>
+            <div class="kpi-compare-pair compact">
+              <span class="kpi-compare-item">
+                <em :class="deltaClass(trendCompare.refund_change_pct)">{{ fmtDelta(trendCompare.refund_change_pct) }}</em>
+                <span class="kpi-hint muted">{{ trendComparePrevLabel }}</span>
+              </span>
+              <span class="kpi-compare-item">
+                <em :class="deltaClass(trendCompareWow.refund_change_pct)">{{ fmtDelta(trendCompareWow.refund_change_pct) }}</em>
+                <span class="kpi-hint muted">较上周</span>
+              </span>
+            </div>
+          </div>
+          <div class="perf-kpi">
+            <span class="kpi-title">退款率</span>
+            <strong class="kpi-main">{{ trendTotals.refund_rate == null ? '—' : `${trendTotals.refund_rate}%` }}</strong>
+            <span class="kpi-daily"><em>{{ trendDailyLabel }}</em> {{ fmtTrendDailyRate(trendDailyAvg.refund_rate) }}</span>
+            <div class="kpi-compare-pair compact">
+              <span class="kpi-compare-item">
+                <em :class="deltaClass(trendCompare.refund_rate_change_pp)">{{ fmtDeltaPp(trendCompare.refund_rate_change_pp) }}</em>
+                <span class="kpi-hint muted">{{ trendComparePrevLabel }}</span>
+              </span>
+              <span class="kpi-compare-item">
+                <em :class="deltaClass(trendCompareWow.refund_rate_change_pp)">{{ fmtDeltaPp(trendCompareWow.refund_rate_change_pp) }}</em>
+                <span class="kpi-hint muted">较上周</span>
+              </span>
+            </div>
           </div>
         </div>
         <div class="board-body trend-body">
@@ -1961,266 +2240,16 @@ watch(isTodayView, (today) => {
           </div>
         </div>
       </article>
-
-      <!-- 库存概览 + 周转（领星式） -->
-      <article v-if="invData || inventoryLoading" class="board-card inv-stack" :class="{ loading: inventoryLoading && !invData }">
-        <header class="board-head">
-          <div class="board-title">
-            <h2>库存概览</h2>
-            <RouterLink class="sub link" to="/app/tiktok/supply">详情 →</RouterLink>
-          </div>
-          <div v-if="invData" class="seg mini-seg">
-            <button type="button" :class="{ on: invViewMode === 'qty' }" @click="invViewMode = 'qty'">数量</button>
-            <button type="button" :class="{ on: invViewMode === 'value' }" @click="invViewMode = 'value'">货值</button>
-          </div>
-        </header>
-
-        <div v-if="!invData" class="product-dim-loading muted">加载库存概览…</div>
-        <template v-else>
-        <div class="lx-inv">
-          <div class="lx-inv-chart">
-            <EChart :option="invPieOption" height="168px" />
-          </div>
-          <div class="lx-inv-side">
-            <div class="lx-kpi-row">
-              <div class="lx-kpi blue">
-                <span class="ico">库</span>
-                <div><em>在库</em><strong>{{ invViewMode === 'value' ? `¥${fmtMoney(invData.inventory_value)}` : `${(invData.total_avail ?? 0).toLocaleString()} 件` }}</strong></div>
-              </div>
-              <RouterLink
-                class="lx-kpi amber clickable"
-                :to="{ path: '/app/tiktok/profit/config', query: { tab: 'purchase', stock_attention: 'attention' } }"
-              >
-                <span class="ico">!</span>
-                <div>
-                  <em>需关注</em>
-                  <strong>{{ invData.urgent_stock_sku }} 紧急 · {{ invData.low_stock_sku }} 低库存</strong>
-                </div>
-              </RouterLink>
-            </div>
-            <div class="lx-wh-scroll">
-            <table class="lx-wh-table">
-              <thead>
-                <tr>
-                  <th></th>
-                  <th v-for="s in invWarehouseSlots" :key="s.key">{{ s.label }}</th>
-                  <th>合计</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>在库</td>
-                  <td v-for="s in invWarehouseSlots" :key="`cell-${s.key}`">{{ invWhCell(s.key) }}</td>
-                  <td class="sum">{{ invViewMode === 'value' ? `¥${fmtMoney(invData.inventory_value)}` : (invData.total_avail ?? 0).toLocaleString() }}</td>
-                </tr>
-              </tbody>
-            </table>
-            </div>
-          </div>
-        </div>
-
-        <div class="inv-detail-row">
-          <div class="tag-block">
-            <header class="tag-head">
-              <h3>库存标签分布</h3>
-              <div class="seg mini-seg tag-seg">
-                <button type="button" :class="{ on: invTagMode === 'sales' }" @click="invTagMode = 'sales'">系统标签</button>
-                <button type="button" :class="{ on: invTagMode === 'product' }" @click="invTagMode = 'product'">产品标签</button>
-              </div>
-            </header>
-            <div class="tag-pie-wrap">
-              <EChart :option="tagPieOption" height="130px" />
-            </div>
-            <ul class="tag-notes">
-              <li v-for="note in tagLegendNotes" :key="note">{{ note }}</li>
-            </ul>
-          </div>
-
-          <div class="turn-block">
-            <header class="turn-head">
-              <h3>库存周转</h3>
-              <span class="sub">映射 {{ mapRate ?? '—' }}%</span>
-            </header>
-            <EChart :option="turnoverChartOption" height="130px" />
-            <p class="turn-note">
-              积压 {{ invData.backlog_sku }} SKU
-              · 断货 {{ invData.stockout_open }}
-              · 待映射 {{ riskStats?.link_health.pending_map_lines ?? '—' }}
-            </p>
-          </div>
-        </div>
-        </template>
-      </article>
     </section>
 
-    <!-- 产品结构 & 库龄 -->
-    <section class="structure-card board-card">
-      <header class="board-head">
-        <div class="board-title">
-          <h2>产品结构 & 库龄</h2>
-          <span class="sub">{{ trendRangeLabel }} · 加权平均在库天数</span>
-        </div>
-        <div class="board-tools structure-tools">
-          <div class="seg mini-seg">
-            <button type="button" :class="{ on: structureDim === 'project_group' }" @click="onStructureDim('project_group')">项目组</button>
-            <button type="button" :class="{ on: structureDim === 'spu' }" @click="onStructureDim('spu')">SPU</button>
-            <button type="button" :class="{ on: structureDim === 'sku' }" @click="onStructureDim('sku')">SKU</button>
-          </div>
-        </div>
-      </header>
-
-      <div class="structure-kpis" :class="{ loading: structureLoading }">
-        <div class="skpi">
-          <em>平均库龄</em>
-          <strong>{{ structureData?.kpis?.avg_age_days == null ? '—' : `${structureData.kpis.avg_age_days} 天` }}</strong>
-        </div>
-        <div class="skpi warn">
-          <em>60天以下货值占比</em>
-          <strong>{{ structureData?.kpis?.fresh_60_value_pct == null ? '—' : `${structureData.kpis.fresh_60_value_pct}%` }}</strong>
-        </div>
-        <div class="skpi danger">
-          <em>高库龄 SKU</em>
-          <strong>{{ structureData?.kpis?.aged_90_sku_count ?? 0 }}</strong>
-        </div>
-        <div class="skpi">
-          <em>在库货值</em>
-          <strong>¥{{ fmtMoney(structureData?.kpis?.total_value) }}</strong>
-        </div>
-      </div>
-
-      <div class="structure-charts" :class="{ loading: structureLoading }">
-        <div class="structure-pane">
-          <header class="pane-head">
-            <h3>Top10 {{ structureDim === 'project_group' ? '项目组' : structureDim === 'spu' ? 'SPU' : 'SKU' }}</h3>
-            <span v-if="structureDim === 'project_group'" class="pane-hint">柱右侧为可卖周期</span>
-            <div class="seg mini-seg">
-              <button type="button" :class="{ on: structureMetric === 'sales' }" @click="structureMetric = 'sales'">销售</button>
-              <button type="button" :class="{ on: structureMetric === 'profit' }" @click="structureMetric = 'profit'">毛利</button>
-            </div>
-          </header>
-          <EChart :option="structureTopChartOption" height="176px" />
-        </div>
-        <div class="structure-pane">
-          <header class="pane-head">
-            <h3>库龄结构</h3>
-            <div class="pane-head-actions">
-              <button type="button" class="age-detail-btn" @click="openAgeDetail">
-                详情
-              </button>
-              <div class="seg mini-seg">
-                <button type="button" :class="{ on: structureAgeMode === 'value' }" @click="structureAgeMode = 'value'">货值</button>
-                <button type="button" :class="{ on: structureAgeMode === 'qty' }" @click="structureAgeMode = 'qty'">件数</button>
-              </div>
-            </div>
-          </header>
-          <EChart :option="structureAgeChartOption" height="176px" />
-        </div>
-      </div>
-    </section>
-
-    <!-- 订单分布 & 订单利润（左栏宽 = 业绩趋势） -->
-    <section class="overview-board-grid order-insight-row">
-      <article class="board-card order-geo-card" :class="{ loading: geoLoading && !geoData }">
-        <header class="board-head">
-          <div class="board-title">
-            <h2>订单分布</h2>
-            <span class="sub">{{ trendRangeLabel }} · 美/墨/中省级 · 默认聚焦墨西哥</span>
-          </div>
-          <div class="board-tools">
-            <div class="seg mini-seg">
-              <button type="button" :class="{ on: geoMetric === 'sales' }" @click="setGeoMetric('sales')">销售</button>
-              <button type="button" :class="{ on: geoMetric === 'orders' }" @click="setGeoMetric('orders')">订单</button>
-            </div>
-          </div>
-        </header>
-        <div class="order-geo-body">
-          <OrderGeoMap
-            :map-data="geoData?.map_data ?? geoData?.regions ?? []"
-            :metric="geoMetric"
-            fill
-          />
-          <aside v-if="geoData" class="geo-float-panel">
-            <div class="geo-map-total">
-              <em>{{ geoMetric === 'sales' ? '总销售额' : '总订单量' }}</em>
-              <strong>{{ geoTotalLabel }}</strong>
-            </div>
-            <ul v-if="geoRankRegions.length" class="geo-rank-list">
-              <li v-for="(row, idx) in geoRankRegions" :key="row.name">
-                <span class="rank-no" :class="{ top: idx < 3 }">{{ idx + 1 }}</span>
-                <div class="rank-main">
-                  <strong>{{ row.name }}</strong>
-                  <span class="muted">
-                    {{ geoMetric === 'sales' ? `¥${fmtMoney(row.sales)}` : `${row.orders.toLocaleString()} 单` }}
-                    · {{ row.pct }}%
-                  </span>
-                </div>
-              </li>
-            </ul>
-            <p v-else class="muted tiny geo-rank-empty">
-              {{ geoCoverageHint || '暂无州级数据' }}
-            </p>
-          </aside>
-        </div>
-      </article>
-
-      <article class="board-card order-profit-card" :class="{ loading: orderProfitLoading && !orderProfitData }">
-        <header class="board-head">
-          <div class="board-title">
-            <h2>订单利润</h2>
-            <span class="sub">{{ trendRangeLabel }} · 费用结构</span>
-          </div>
-        </header>
-        <div class="order-profit-kpis" :class="{ loading: orderProfitLoading }">
-          <div class="op-kpi">
-            <em>收入</em>
-            <strong>¥{{ fmtMoney(orderProfitData?.income) }}</strong>
-          </div>
-          <div class="op-kpi">
-            <em>支出</em>
-            <strong class="expense">-¥{{ fmtMoney(orderProfitData?.expense) }}</strong>
-          </div>
-          <div class="op-kpi">
-            <em>毛利润</em>
-            <strong :class="(orderProfitData?.gross_profit ?? 0) >= 0 ? 'gp-pos' : 'gp-neg'">
-              ¥{{ fmtMoney(orderProfitData?.gross_profit) }}
-            </strong>
-          </div>
-          <div class="op-kpi">
-            <em>毛利率</em>
-            <strong>{{ orderProfitData?.gross_margin_pct == null ? '—' : `${orderProfitData.gross_margin_pct}%` }}</strong>
-          </div>
-        </div>
-        <div class="order-profit-body" :class="{ loading: orderProfitLoading }">
-          <div class="order-profit-chart">
-            <EChart :option="orderProfitPieOption" height="220px" />
-          </div>
-          <ul v-if="orderProfitData?.slices?.length" class="profit-slice-list">
-            <li
-              v-for="s in orderProfitData.slices"
-              :key="s.key"
-              :class="{ zero: s.amount <= 0 }"
-            >
-              <i
-                class="dot"
-                :style="{ background: ORDER_PROFIT_SLICE_COLORS[s.key] ?? '#0071e3' }"
-              />
-              <span class="label">{{ s.label }}</span>
-              <strong>¥{{ fmtMoney(s.amount) }}</strong>
-              <em>{{ s.amount > 0 ? `${s.pct}%` : '—' }}</em>
-            </li>
-          </ul>
-        </div>
-      </article>
-    </section>
-
-    <!-- 运营业绩 + 店铺 Top10（左栏宽 = 业绩趋势） -->
+    <!-- 第 2 行：运营业绩 + 店铺 Top10 -->
     <section class="overview-board-grid operator-shop-row">
       <article class="board-card operator-card">
         <header class="board-head operator-head">
           <div class="board-title operator-head-main">
             <div>
               <h2>运营业绩</h2>
-              <span class="sub">{{ operatorPeriod || '—' }} · 月度目标完成度</span>
+              <span class="sub">{{ operatorPerfSubtitle }}</span>
             </div>
             <div v-if="operatorPerfSummary" class="operator-summary-chips">
               <span class="op-chip">
@@ -2240,7 +2269,7 @@ watch(isTodayView, (today) => {
             </div>
           </div>
           <RouterLink
-            v-if="isSuperAdmin || isFinance"
+            v-if="isSuperAdmin || isTeamAdmin"
             class="link-more"
             to="/app/tiktok/config/operator-performance"
           >
@@ -2323,25 +2352,39 @@ watch(isTodayView, (today) => {
         <header class="board-head">
           <div class="board-title">
             <h2>店铺 Top10</h2>
-            <span class="sub">当日经营 · 可切换维度</span>
-          </div>
-          <div class="seg mini-seg">
-            <button type="button" :class="{ on: rankTab === 'sales' }" @click="rankTab = 'sales'">销售</button>
-            <button type="button" :class="{ on: rankTab === 'profit' }" @click="rankTab = 'profit'">毛利</button>
-            <button type="button" :class="{ on: rankTab === 'd7' }" @click="rankTab = 'd7'">近7日</button>
+            <span class="sub">当日经营 · 按销售额排序</span>
           </div>
         </header>
         <div class="rank-list-wrap">
           <ol class="rank-list shop-top-list">
-            <li v-for="(r, i) in topRankShops" :key="r.shop_id">
+            <li v-for="(r, i) in topRankShops" :key="r.shop_id" class="shop-top-item">
               <span class="rank-no" :class="{ top: i < 3 }">{{ i + 1 }}</span>
               <div class="rank-body">
                 <strong>{{ r.shop_name }}</strong>
                 <span class="muted mono">{{ r.shop_id }}</span>
               </div>
-              <em class="rank-val">
-                {{ rankTab === 'profit' ? fmt(r.today_profit) : rankTab === 'd7' ? fmt(r.d7_sales) : fmt(r.today_sales) }}
-              </em>
+              <div class="shop-top-metrics">
+                <div class="stm">
+                  <em>销售</em>
+                  <strong>{{ fmt(r.today_sales) }}</strong>
+                </div>
+                <div class="stm">
+                  <em>毛利</em>
+                  <strong>{{ fmt(r.today_profit) }}</strong>
+                </div>
+                <div class="stm">
+                  <em>近7日</em>
+                  <strong>{{ fmt(r.d7_sales) }}</strong>
+                </div>
+                <div class="stm">
+                  <em>退货率</em>
+                  <strong>{{ fmtPct(r.refund_rate) }}</strong>
+                </div>
+                <div class="stm">
+                  <em>ROI</em>
+                  <strong>{{ fmtPct(r.roi) }}</strong>
+                </div>
+              </div>
             </li>
           </ol>
         </div>
@@ -2349,7 +2392,72 @@ watch(isTodayView, (today) => {
       </article>
     </section>
 
-    <!-- 产品维度分析 -->
+    <!-- 第 3 行：产品结构 & 库龄 -->
+    <section class="structure-card board-card">
+      <header class="board-head">
+        <div class="board-title">
+          <h2>产品结构 & 库龄</h2>
+          <span class="sub">{{ trendRangeLabel }} · 加权平均在库天数</span>
+        </div>
+        <div class="board-tools structure-tools">
+          <div class="seg mini-seg">
+            <button type="button" :class="{ on: structureDim === 'project_group' }" @click="onStructureDim('project_group')">项目组</button>
+            <button type="button" :class="{ on: structureDim === 'spu' }" @click="onStructureDim('spu')">SPU</button>
+            <button type="button" :class="{ on: structureDim === 'sku' }" @click="onStructureDim('sku')">SKU</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="structure-kpis" :class="{ loading: structureLoading }">
+        <div class="skpi">
+          <em>平均库龄</em>
+          <strong>{{ structureData?.kpis?.avg_age_days == null ? '—' : `${structureData.kpis.avg_age_days} 天` }}</strong>
+        </div>
+        <div class="skpi warn">
+          <em>60天以下货值占比</em>
+          <strong>{{ structureData?.kpis?.fresh_60_value_pct == null ? '—' : `${structureData.kpis.fresh_60_value_pct}%` }}</strong>
+        </div>
+        <div class="skpi danger">
+          <em>高库龄 SKU</em>
+          <strong>{{ structureData?.kpis?.aged_90_sku_count ?? 0 }}</strong>
+        </div>
+        <div class="skpi">
+          <em>在库货值</em>
+          <strong>¥{{ fmtMoney(structureData?.kpis?.total_value) }}</strong>
+        </div>
+      </div>
+
+      <div class="structure-charts" :class="{ loading: structureLoading }">
+        <div class="structure-pane">
+          <header class="pane-head">
+            <h3>Top10 {{ structureDim === 'project_group' ? '项目组' : structureDim === 'spu' ? 'SPU' : 'SKU' }}</h3>
+            <span v-if="structureDim === 'project_group'" class="pane-hint">柱右侧为可卖周期</span>
+            <div class="seg mini-seg">
+              <button type="button" :class="{ on: structureMetric === 'sales' }" @click="structureMetric = 'sales'">销售</button>
+              <button type="button" :class="{ on: structureMetric === 'profit' }" @click="structureMetric = 'profit'">毛利</button>
+            </div>
+          </header>
+          <EChart :option="structureTopChartOption" height="176px" />
+        </div>
+        <div class="structure-pane">
+          <header class="pane-head">
+            <h3>库龄结构</h3>
+            <div class="pane-head-actions">
+              <button type="button" class="age-detail-btn" @click="openAgeDetail">
+                详情
+              </button>
+              <div class="seg mini-seg">
+                <button type="button" :class="{ on: structureAgeMode === 'value' }" @click="structureAgeMode = 'value'">货值</button>
+                <button type="button" :class="{ on: structureAgeMode === 'qty' }" @click="structureAgeMode = 'qty'">件数</button>
+              </div>
+            </div>
+          </header>
+          <EChart :option="structureAgeChartOption" height="176px" />
+        </div>
+      </div>
+    </section>
+
+    <!-- 第 4 行：产品维度分析 -->
     <section class="product-dim-section">
       <header class="product-dim-head">
         <div>
@@ -2394,16 +2502,13 @@ watch(isTodayView, (today) => {
           </button>
         </div>
         <div v-if="productDimPreset === 'custom'" class="custom-range">
-          <label>
-            开始
-            <input v-model="productDimCustomStart" type="date" :max="mexicoTodayStr" />
-          </label>
-          <span>—</span>
-          <label>
-            结束
-            <input v-model="productDimCustomEnd" type="date" :max="mexicoTodayStr" />
-          </label>
-          <button type="button" class="btn btn-sm btn-ghost" @click="applyProductDimCustomRange">查询</button>
+          <DateRangePicker
+            v-model:start="productDimCustomStart"
+            v-model:end="productDimCustomEnd"
+            label="区间"
+            :max="mexicoTodayStr"
+            @change="applyProductDimCustomRange"
+          />
         </div>
       </div>
 
@@ -2589,6 +2694,212 @@ watch(isTodayView, (today) => {
         @update:page="onProductDimPageChange"
         @update:page-size="onProductDimPageSizeChange"
       />
+    </section>
+
+    <!-- 第 5 行：订单分布 & 订单利润 -->
+    <section class="overview-board-grid order-insight-row">
+      <article class="board-card order-geo-card" :class="{ loading: geoLoading && !geoData }">
+        <header class="board-head">
+          <div class="board-title">
+            <h2>订单分布</h2>
+            <span class="sub">{{ trendRangeLabel }} · 默认聚焦墨西哥</span>
+          </div>
+          <div class="board-tools">
+            <div class="seg mini-seg">
+              <button type="button" :class="{ on: geoMetric === 'sales' }" @click="setGeoMetric('sales')">销售</button>
+              <button type="button" :class="{ on: geoMetric === 'orders' }" @click="setGeoMetric('orders')">订单</button>
+            </div>
+          </div>
+        </header>
+        <div class="order-geo-body">
+          <OrderGeoMap
+            :map-data="geoData?.map_data ?? geoData?.regions ?? []"
+            :metric="geoMetric"
+            fill
+          />
+          <aside v-if="geoData" class="geo-float-panel">
+            <div class="geo-map-total">
+              <em>{{ geoMetric === 'sales' ? '总销售额' : '总订单量' }}</em>
+              <strong>{{ geoTotalLabel }}</strong>
+            </div>
+            <ul v-if="geoRankRegions.length" class="geo-rank-list">
+              <li v-for="(row, idx) in geoRankRegions" :key="row.name">
+                <span class="rank-no" :class="{ top: idx < 3 }">{{ idx + 1 }}</span>
+                <div class="rank-main">
+                  <strong>{{ row.name }}</strong>
+                  <span class="muted">
+                    {{ geoMetric === 'sales' ? `¥${fmtMoney(row.sales)}` : `${row.orders.toLocaleString()} 单` }}
+                    · {{ row.pct }}%
+                  </span>
+                </div>
+              </li>
+            </ul>
+            <p v-else class="muted tiny geo-rank-empty">
+              {{ geoCoverageHint || '暂无州级数据' }}
+            </p>
+          </aside>
+        </div>
+      </article>
+
+      <article class="board-card order-profit-card" :class="{ loading: orderProfitLoading && !orderProfitData }">
+        <header class="board-head">
+          <div class="board-title">
+            <h2>订单利润</h2>
+            <span class="sub">{{ trendRangeLabel }} · 费用结构</span>
+          </div>
+        </header>
+        <div class="order-profit-kpis" :class="{ loading: orderProfitLoading }">
+          <div class="op-kpi">
+            <em>收入</em>
+            <strong>¥{{ fmtMoney(orderProfitData?.income) }}</strong>
+          </div>
+          <div class="op-kpi">
+            <em>支出</em>
+            <strong class="expense">-¥{{ fmtMoney(orderProfitData?.expense) }}</strong>
+          </div>
+          <div class="op-kpi">
+            <em>毛利润</em>
+            <strong :class="(orderProfitData?.gross_profit ?? 0) >= 0 ? 'gp-pos' : 'gp-neg'">
+              ¥{{ fmtMoney(orderProfitData?.gross_profit) }}
+            </strong>
+          </div>
+          <div class="op-kpi">
+            <em>毛利率</em>
+            <strong>{{ orderProfitData?.gross_margin_pct == null ? '—' : `${orderProfitData.gross_margin_pct}%` }}</strong>
+          </div>
+        </div>
+        <div class="order-profit-body" :class="{ loading: orderProfitLoading }">
+          <div class="order-profit-chart">
+            <EChart :option="orderProfitPieOption" height="220px" />
+          </div>
+          <ul v-if="orderProfitData?.slices?.length" class="profit-slice-list">
+            <li
+              v-for="s in orderProfitData.slices"
+              :key="s.key"
+              :class="{ zero: s.amount <= 0 }"
+            >
+              <i
+                class="dot"
+                :style="{ background: ORDER_PROFIT_SLICE_COLORS[s.key] ?? '#0071e3' }"
+              />
+              <span class="label">{{ s.label }}</span>
+              <strong>¥{{ fmtMoney(s.amount) }}</strong>
+              <em>{{ s.amount > 0 ? `${s.pct}%` : '—' }}</em>
+            </li>
+          </ul>
+        </div>
+      </article>
+    </section>
+
+    <!-- 第 6 行：库存概览（左栏宽 = 订单分布，右栏宽 = 店铺 Top10） -->
+    <section v-if="invData || inventoryLoading" class="inventory-overview-row">
+      <header class="inventory-overview-head">
+        <h2>库存概览</h2>
+        <RouterLink class="sub link" to="/app/tiktok/supply">供应链详情 →</RouterLink>
+      </header>
+      <div class="overview-board-grid inventory-split-row" :class="{ loading: inventoryLoading && !invData }">
+        <article class="board-card inv-analytics-card">
+          <div v-if="!invData" class="product-dim-loading muted">加载库存分析…</div>
+          <div v-else class="inv-analytics-inner">
+            <div class="tag-block">
+              <header class="tag-head">
+                <h3>库存标签分布</h3>
+                <div class="seg mini-seg tag-seg">
+                  <button type="button" :class="{ on: invTagMode === 'sales' }" @click="invTagMode = 'sales'">系统标签</button>
+                  <button type="button" :class="{ on: invTagMode === 'product' }" @click="invTagMode = 'product'">产品标签</button>
+                </div>
+              </header>
+              <div class="tag-pie-wrap">
+                <EChart :option="tagPieOption" height="156px" />
+              </div>
+              <ul class="tag-notes">
+                <li v-for="note in tagLegendNotes" :key="note">{{ note }}</li>
+              </ul>
+            </div>
+
+            <div class="turn-block">
+              <header class="turn-head">
+                <h3>库存周转</h3>
+                <span class="sub">映射 {{ mapRate ?? '—' }}%</span>
+              </header>
+              <EChart :option="turnoverChartOption" height="156px" />
+              <p class="turn-note">
+                积压 {{ invData.backlog_sku }} SKU
+                · 断货 {{ invData.stockout_open }}
+                · 待映射 {{ riskStats?.link_health.pending_map_lines ?? '—' }}
+              </p>
+            </div>
+          </div>
+        </article>
+
+        <article class="board-card inv-warehouse-panel">
+          <header class="board-head inv-wh-head">
+            <div class="board-title">
+              <h3>货盘数据</h3>
+            </div>
+            <div v-if="invData" class="seg mini-seg">
+              <button type="button" :class="{ on: invViewMode === 'qty' }" @click="invViewMode = 'qty'">库存数量</button>
+              <button type="button" :class="{ on: invViewMode === 'value' }" @click="invViewMode = 'value'">货值</button>
+              <button type="button" :class="{ on: invViewMode === 'sku' }" @click="invViewMode = 'sku'">SKU数量</button>
+            </div>
+          </header>
+
+          <div v-if="!invData" class="product-dim-loading muted">加载货盘数据…</div>
+          <div v-else class="inv-wh-body">
+            <div class="inv-wh-pie-zone">
+              <EChart :option="invPieOption" height="240px" />
+            </div>
+            <div class="inv-wh-side">
+              <div class="lx-kpi-row">
+                <div class="lx-kpi blue">
+                  <span class="ico">库</span>
+                  <div><em>在库</em><strong>{{
+                    invViewMode === 'value'
+                      ? `¥${fmtMoney(invData.inventory_value)}`
+                      : invViewMode === 'sku'
+                        ? `${invWarehouseSkuTotal.toLocaleString()} SKU`
+                        : `${(invData.total_avail ?? 0).toLocaleString()} 件`
+                  }}</strong></div>
+                </div>
+                <RouterLink
+                  class="lx-kpi amber clickable"
+                  :to="{ path: '/app/tiktok/profit/config', query: { tab: 'purchase', stock_attention: 'attention' } }"
+                >
+                  <span class="ico">!</span>
+                  <div>
+                    <em>需关注</em>
+                    <strong>{{ invData.urgent_stock_sku }} 紧急 · {{ invData.low_stock_sku }} 低库存</strong>
+                  </div>
+                </RouterLink>
+              </div>
+              <div class="lx-wh-scroll">
+                <table class="lx-wh-table">
+                  <thead>
+                    <tr>
+                      <th></th>
+                      <th v-for="s in invWarehouseSlots" :key="s.key">{{ s.label }}</th>
+                      <th>合计</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>在库</td>
+                      <td v-for="s in invWarehouseSlots" :key="`cell-${s.key}`">{{ invWhCell(s.key) }}</td>
+                      <td class="sum">{{
+                        invViewMode === 'value'
+                          ? `¥${fmtMoney(invData.inventory_value)}`
+                          : invViewMode === 'sku'
+                            ? `${invWarehouseSkuTotal.toLocaleString()} SKU`
+                            : (invData.total_avail ?? 0).toLocaleString()
+                      }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
     </section>
 
     <div v-if="loading && !items.length" class="loading-overlay">
@@ -2788,14 +3099,12 @@ watch(isTodayView, (today) => {
           <button type="button" class="btn btn-sm btn-ghost" @click="closeDetail">关闭</button>
         </header>
         <div class="drawer-filters">
-          <label>
-            开始
-            <input v-model="detailStart" type="date" :max="mexicoTodayStr" />
-          </label>
-          <label>
-            结束
-            <input v-model="detailEnd" type="date" :max="mexicoTodayStr" />
-          </label>
+          <DateRangePicker
+            v-model:start="detailStart"
+            v-model:end="detailEnd"
+            label="区间"
+            :max="mexicoTodayStr"
+          />
           <label>
             店铺
             <select v-model="detailShopId">
@@ -2819,6 +3128,10 @@ watch(isTodayView, (today) => {
               </option>
             </select>
           </label>
+          <label v-if="detailGroupBy === 'order'" class="checkbox-inline">
+            <input v-model="detailShowInactive" type="checkbox" />
+            显示无效订单（取消/未付）
+          </label>
           <button type="button" class="btn btn-sm btn-ghost" @click="setDetailToday">当前业务日</button>
           <button type="button" class="btn btn-sm btn-primary" @click="toggleGroupBy">
             {{ detailGroupBy === 'order' ? '切换店铺维度' : '切换订单维度' }}
@@ -2834,6 +3147,7 @@ watch(isTodayView, (today) => {
                 <th>订单号</th>
                 <th>卖家SKU</th>
                 <th>本地SKU</th>
+                <th>物流追踪</th>
                 <th>日期</th>
                 <th>状态</th>
                 <th class="num sortable" @click="toggleDetailSort('sales')">销售{{ detailSortMark('sales') }}</th>
@@ -2842,9 +3156,13 @@ watch(isTodayView, (today) => {
             </thead>
             <tbody>
               <tr v-if="!detailLoading && displayDetailRows.length === 0">
-                <td colspan="8" class="empty">所选区间暂无毛利明细</td>
+                <td colspan="9" class="empty">所选区间暂无毛利明细</td>
               </tr>
-              <tr v-for="(r, i) in displayDetailRows" :key="`ord-${r.shop_id}-${r.order_id}-${i}`">
+              <tr
+                v-for="(r, i) in displayDetailRows"
+                :key="`ord-${r.shop_id}-${r.order_id}-${i}`"
+                :class="{ 'row-inactive': r.is_inactive || isInactiveProfitOrderStatus(r.status) }"
+              >
                 <td>
                   <div>{{ shopDisplayName(r.shop_name || '', r.shop_id || '') }}</div>
                   <div class="muted mono">{{ r.shop_id }}</div>
@@ -2852,6 +3170,7 @@ watch(isTodayView, (today) => {
                 <td class="mono">{{ r.order_id || '—' }}</td>
                 <td class="mono">{{ r.seller_sku || '—' }}</td>
                 <td class="mono">{{ r.local_sku || '—' }}</td>
+                <td class="mono">{{ r.tracking_id || '—' }}</td>
                 <td class="mono">{{ r.create_date || '—' }}</td>
                 <td>
                   {{ r.status || '—' }}
@@ -2910,32 +3229,12 @@ watch(isTodayView, (today) => {
   min-width: 0;
 }
 
-/* Hero */
+/* Hero — 布局微调（渐变见 page-hero.css） */
 .hero {
-  position: relative;
   z-index: 30;
-  overflow: visible;
-  border-radius: 14px;
-  padding: 14px 18px;
   margin-bottom: 10px;
-  background:
-    radial-gradient(ellipse 90% 120% at 100% -30%, rgba(254, 44, 85, 0.18), transparent 55%),
-    radial-gradient(ellipse 60% 80% at 0% 100%, rgba(0, 113, 227, 0.12), transparent 50%),
-    linear-gradient(145deg, #1d1d1f 0%, #2c2c2e 48%, #1d1d1f 100%);
-  color: #f5f5f7;
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
   gap: 20px;
-  flex-wrap: wrap;
-}
-.hero-glow {
-  position: absolute;
-  inset: -20% auto auto 40%;
-  width: 320px;
-  height: 320px;
-  background: radial-gradient(circle, rgba(254, 44, 85, 0.15), transparent 65%);
-  pointer-events: none;
+  overflow: visible;
 }
 .hero-main, .hero-side { position: relative; z-index: 1; }
 .eyebrow {
@@ -3083,7 +3382,82 @@ watch(isTodayView, (today) => {
   font-size: 12px;
 }
 
-/* 主看板双栏 — 业绩趋势 / 订单分布 / 运营业绩 左栏同宽 */
+/* 业绩趋势独占一行 */
+.trend-full-row {
+  margin-bottom: 10px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* 第 6 行：库存概览 — 左栏(标签+周转) 与订单分布同宽，右栏(货盘) 与店铺 Top10 同宽 */
+.inventory-overview-row {
+  margin-bottom: 10px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+.inventory-overview-row .overview-board-grid {
+  margin-bottom: 0;
+}
+.inventory-overview-row .overview-board-grid.loading {
+  opacity: 0.55;
+  pointer-events: none;
+}
+.inventory-overview-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 0 2px;
+}
+.inventory-overview-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+.inv-analytics-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.inv-analytics-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+.inv-analytics-inner .tag-block,
+.inv-analytics-inner .turn-block {
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #f8f9fb;
+  border: 1px solid rgba(0, 0, 0, 0.04);
+}
+.inv-warehouse-panel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+}
+.inv-warehouse-panel .inv-wh-body {
+  overflow: visible;
+}
+.inv-wh-head {
+  padding-bottom: 4px;
+  margin-bottom: 2px;
+}
+.inv-wh-head h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+/* 主看板双栏 — 订单分布 / 运营业绩 等 */
 .overview-board-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
@@ -3122,6 +3496,12 @@ watch(isTodayView, (today) => {
   overflow: hidden;
   box-sizing: border-box;
 }
+.trend-card {
+  overflow: visible;
+}
+.board-card.inv-warehouse-panel {
+  overflow: visible;
+}
 .inv-stack {
   min-width: 0;
   max-width: 100%;
@@ -3131,15 +3511,21 @@ watch(isTodayView, (today) => {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: visible;
 }
 .trend-card .perf-chart {
-  flex: 1;
-  min-height: 200px;
+  flex: 0 0 auto;
+  min-height: 340px;
   display: flex;
+  overflow: visible;
+  position: relative;
+  z-index: 2;
+  margin-top: 4px;
 }
 .trend-card .perf-chart :deep(.echart) {
   flex: 1;
-  min-height: 200px;
+  min-height: inherit;
+  overflow: visible;
 }
 .board-head {
   display: flex;
@@ -3182,10 +3568,74 @@ watch(isTodayView, (today) => {
   margin-bottom: 10px;
 }
 .perf-kpi-row.trend-kpi {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 8px;
   margin-bottom: 10px;
   padding-bottom: 10px;
   border-bottom: 1px solid rgba(0, 0, 0, 0.05);
+  position: relative;
+  z-index: 1;
+}
+.perf-kpi-row.trend-kpi .perf-kpi {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8f9fb;
+  border: 1px solid rgba(0, 0, 0, 0.04);
+  min-width: 0;
+}
+.perf-kpi-row.trend-kpi .kpi-title {
+  display: block;
+  font-size: 12px;
+  color: var(--soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.perf-kpi-row.trend-kpi .kpi-main {
+  display: block;
+  margin-top: 4px;
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #1d1d1f;
+}
+.perf-kpi-row.trend-kpi .kpi-daily {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 5px;
+  font-size: 14px;
+  font-weight: 650;
+  color: #0071e3;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.perf-kpi-row.trend-kpi .kpi-daily em {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 650;
+  color: #fff;
+  background: #0071e3;
+  padding: 2px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.perf-kpi-row.trend-kpi .kpi-compare-pair.compact {
+  margin-top: 5px;
+  gap: 5px 8px;
+}
+.perf-kpi-row.trend-kpi .kpi-compare-pair.compact .kpi-hint {
+  font-size: 10px;
+}
+.perf-kpi-row.trend-kpi .kpi-compare-pair.compact em {
+  font-size: 11px;
+  font-weight: 600;
 }
 .trend-tools {
   flex-wrap: wrap;
@@ -3339,7 +3789,7 @@ watch(isTodayView, (today) => {
 
 /* 产品结构 & 库龄 */
 .structure-card {
-  margin: 12px 0 0;
+  margin-bottom: 10px;
   padding: 12px 14px 10px;
 }
 .structure-tools { flex-wrap: wrap; gap: 6px; }
@@ -3752,39 +4202,130 @@ watch(isTodayView, (today) => {
 /* 领星式库存概览 */
 .lx-inv {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  gap: 10px;
-  align-items: stretch;
-  margin-bottom: 8px;
+  grid-template-columns: minmax(0, 5.2fr) minmax(0, 6.8fr);
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 4px;
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  min-height: 240px;
 }
 .lx-inv-chart,
 .lx-inv-side {
   min-width: 0;
   max-width: 100%;
   width: 100%;
-  overflow: hidden;
+}
+.lx-inv-chart {
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
 }
 .lx-inv-chart :deep(.echart) {
   width: 100% !important;
-  min-height: 168px;
+  min-height: 220px;
+  overflow: visible;
 }
+.lx-inv-side {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+}
+
+/* 货盘数据：左饼图留适当边距，右侧表格紧凑列距 */
+.inv-wh-body {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 37px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+}
+.inv-wh-pie-zone {
+  box-sizing: border-box;
+  width: 248px;
+  min-width: 248px;
+  max-width: 248px;
+  height: 240px;
+  min-height: 240px;
+  padding: 0 12px;
+  margin: 0;
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  flex: none;
+}
+.inv-wh-pie-zone :deep(.echart) {
+  width: 220px !important;
+  height: 240px !important;
+  min-width: 220px !important;
+  min-height: 240px !important;
+  max-width: 220px !important;
+  flex-shrink: 0;
+  overflow: visible !important;
+}
+.inv-wh-side {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+}
+.inv-wh-side .lx-kpi-row {
+  margin-bottom: 0;
+}
+.inv-wh-side .lx-kpi {
+  padding: 8px 10px;
+}
+.inv-wh-side .lx-kpi strong {
+  font-size: 14px;
+}
+.inv-wh-side .lx-wh-scroll {
+  overflow-x: visible;
+}
+.inv-wh-side .lx-wh-table {
+  min-width: 0;
+  width: 100%;
+  font-size: 11px;
+  table-layout: auto;
+  border-collapse: collapse;
+}
+.inv-wh-side .lx-wh-table th,
+.inv-wh-side .lx-wh-table td {
+  padding: 3px 2px;
+  font-size: 11px;
+  letter-spacing: -0.02em;
+}
+.inv-wh-side .lx-wh-table th:first-child,
+.inv-wh-side .lx-wh-table td:first-child {
+  width: 28px;
+  padding-right: 0;
+}
+
 .lx-wh-scroll {
   width: 100%;
   min-width: 0;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
-.lx-kpi-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.lx-kpi-row { display: flex; flex-direction: column; gap: 8px; margin-bottom: 0; }
 .lx-kpi {
   display: grid;
-  grid-template-columns: 28px 1fr;
-  gap: 8px;
+  grid-template-columns: 32px 1fr;
+  gap: 10px;
   align-items: center;
-  padding: 6px 8px;
-  border-radius: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
   background: #f5f5f7;
 }
 .lx-kpi.blue { background: #eef6ff; }
@@ -3800,31 +4341,32 @@ watch(isTodayView, (today) => {
   transform: translateY(-1px);
 }
 .lx-kpi .ico {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   background: #0071e3;
   color: #fff;
 }
 .lx-kpi.amber .ico { background: #ff9f0a; }
-.lx-kpi em { display: block; font-size: 10px; color: var(--soft); font-style: normal; }
-.lx-kpi strong { display: block; margin-top: 2px; font-size: 13px; font-weight: 650; line-height: 1.3; }
+.lx-kpi em { display: block; font-size: 12px; color: var(--soft); font-style: normal; }
+.lx-kpi strong { display: block; margin-top: 3px; font-size: 16px; font-weight: 650; line-height: 1.35; }
 .lx-wh-table {
   width: 100%;
-  min-width: 480px;
+  min-width: 0;
   border-collapse: collapse;
-  font-size: 10px;
-  table-layout: fixed;
+  font-size: 12px;
+  table-layout: auto;
 }
 .lx-wh-table th,
 .lx-wh-table td {
-  padding: 5px 4px;
+  padding: 7px 6px;
   text-align: right;
+  font-size: 12px;
   border-bottom: 1px solid rgba(0, 0, 0, 0.05);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4237,6 +4779,40 @@ watch(isTodayView, (today) => {
 .shop-top-list li:nth-child(1) .rank-no.top { background: #ff3b30; }
 .shop-top-list li:nth-child(2) .rank-no.top { background: #ff9f0a; }
 .shop-top-list li:nth-child(3) .rank-no.top { background: #ffd60a; color: #1d1d1f; }
+.shop-top-list .shop-top-item {
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 0;
+}
+.shop-top-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.shop-top-metrics .stm {
+  text-align: right;
+  min-width: 0;
+}
+.shop-top-metrics .stm em {
+  display: block;
+  font-style: normal;
+  font-size: 9px;
+  color: var(--soft);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.shop-top-metrics .stm strong {
+  display: block;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .empty-pad { padding: 16px 0; font-size: 12px; }
 .tiny { font-size: 11px; }
@@ -4321,7 +4897,7 @@ watch(isTodayView, (today) => {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 12px 14px 10px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 .product-dim-head {
   display: flex;
@@ -4786,6 +5362,17 @@ watch(isTodayView, (today) => {
 .drawer-table td.pos { color: #248a3d; font-weight: 600; }
 .drawer-table td.neg { color: #ff3b30; font-weight: 600; }
 .drawer-table .empty { text-align: center; color: var(--soft); padding: 24px; }
+.drawer-table tr.row-inactive td { color: #a1a1a6; }
+.drawer-table tr.row-inactive td.num { opacity: 0.75; }
+.drawer-filters .checkbox-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #1d1d1f;
+  white-space: nowrap;
+}
+.drawer-filters .checkbox-inline input { margin: 0; }
 .drawer-err { color: #ff3b30; padding: 0 18px; margin: 8px 0 0; }
 .drawer-pad { padding: 12px 18px; }
 .btn-sm { padding: 6px 12px; font-size: 12px; border-radius: 8px; }
@@ -4795,25 +5382,32 @@ watch(isTodayView, (today) => {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-@media (max-width: 1200px) {
-  .overview-board-grid { grid-template-columns: minmax(0, 1fr); }
-  .inv-detail-row { grid-template-columns: 1fr 1fr; }
-  .turn-grid { grid-template-columns: 1fr; }
-  .operator-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
-}
-@media (max-width: 960px) {
-  .lx-inv {
-    grid-template-columns: 1fr;
+@media (max-width: 1400px) {
+  .perf-kpi-row.trend-kpi {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+  }
+  .perf-kpi-row.trend-kpi .perf-kpi {
+    flex: 0 0 156px;
   }
 }
 @media (max-width: 1200px) {
-  .perf-kpi-row.trend-kpi { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .overview-board-grid { grid-template-columns: minmax(0, 1fr); }
+  .turn-grid { grid-template-columns: 1fr; }
+  .operator-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+}
+@media (max-width: 768px) {
+  .inv-analytics-inner { grid-template-columns: minmax(0, 1fr); }
+  .shop-top-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
+  .inv-wh-body { grid-template-columns: 1fr; }
   .lx-inv { grid-template-columns: 1fr; }
-  .inv-detail-row { grid-template-columns: 1fr; }
   .perf-kpi-row.compact-kpi { grid-template-columns: repeat(2, 1fr); }
-  .perf-kpi-row.trend-kpi { grid-template-columns: repeat(2, 1fr); }
+  .perf-kpi-row.trend-kpi .perf-kpi { flex: 0 0 142px; }
   .today-hero-kpi { grid-template-columns: repeat(2, 1fr); }
   .thk-val { font-size: 17px; }
   .hero h1 { font-size: 20px; }

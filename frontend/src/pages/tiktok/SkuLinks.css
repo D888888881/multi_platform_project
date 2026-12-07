@@ -78,6 +78,53 @@
   min-width: 220px;
 }
 
+.batch-search-panel {
+  margin-top: -4px;
+}
+
+.batch-search-hint {
+  margin: 0 0 8px;
+}
+
+.batch-search-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.batch-search-form textarea {
+  width: 100%;
+  min-height: 110px;
+  padding: 0.55rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid var(--board-line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.batch-search-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inv-cache-field select {
+  min-width: 148px;
+}
+
+.inv-cache-range {
+  flex: 0 1 auto;
+}
+
+.inv-cache-clear {
+  align-self: center;
+}
+
+.inv-cache-missing {
+  color: #c93400;
+}
+
 .product-hint .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -175,6 +222,16 @@
   z-index: 2;
   background: #fff;
   box-shadow: 0 1px 0 var(--board-line);
+}
+
+.sku-body .table-wrap .col-check {
+  width: 36px;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.sku-body .zero-link-hint {
+  margin: 0 0 8px;
 }
 
 .back-top-btn {
@@ -282,6 +339,11 @@
   border-radius: 999px;
   background: rgba(0, 113, 227, 0.1);
   color: #0058b0;
+}
+
+.whitelist-pill {
+  background: rgba(255, 159, 10, 0.14);
+  color: #9a6200;
 }
 
 .source-pill {
@@ -467,6 +529,59 @@ th {
 
 .zero-sim-result {
   margin-top: 1rem;
+}
+
+.missing-shops-modal {
+  width: min(880px, 100%);
+}
+
+.missing-shops-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 0.75rem;
+  align-items: flex-end;
+  margin-bottom: 0.85rem;
+}
+
+.missing-shops-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--muted, #64748b);
+}
+
+.missing-shops-input,
+.missing-shops-field select {
+  min-width: 180px;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--board-line, #e2e8f0);
+  border-radius: 8px;
+  font-size: 0.85rem;
+  background: #fff;
+}
+
+.missing-shops-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+  font-size: 0.82rem;
+  margin-bottom: 0.75rem;
+  align-items: center;
+}
+
+.missing-shops-summary .danger {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.missing-shops-reason {
+  width: 100%;
+  color: var(--muted, #64748b);
+}
+
+.missing-shops-table {
+  width: 100%;
 }
 
 .zero-sim-summary {

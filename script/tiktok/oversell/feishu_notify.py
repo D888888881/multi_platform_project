@@ -43,7 +43,11 @@ def parse_name_list(raw: str | None) -> list[str]:
     text = str(raw or "")
     parts: list[str] = []
     seen: set[str] = set()
-    for chunk in text.replace("\n", ",").replace(";", ",").replace("、", ",").split(","):
+    # 门户常粘贴中文标点：须与英文逗号同等拆分
+    normalized = text
+    for sep in ("\n", "\r", ";", "；", "，", "、", "|", "｜", "\t"):
+        normalized = normalized.replace(sep, ",")
+    for chunk in normalized.split(","):
         s = chunk.strip()
         if not s or s in seen:
             continue
@@ -597,12 +601,41 @@ def collect_shop_ids_from_payload(
     return shops
 
 
+def _lookup_user_for_admin_token(token: str) -> Any | None:
+    """抄送名单项：登录名 / 显示名 / 个人中心飞书匹配名 均可识别。"""
+    from django.contrib.auth import get_user_model
+    from django.db.models import Q
+
+    needle = str(token or "").strip()
+    if not needle:
+        return None
+    User = get_user_model()
+    return (
+        User.objects.filter(
+            Q(username__iexact=needle)
+            | Q(operator_profile__display_name__iexact=needle)
+            | Q(operator_profile__feishu_notify_name__iexact=needle)
+        )
+        .select_related("operator_profile")
+        .first()
+    )
+
+
+def _admin_cc_name_tokens() -> list[str]:
+    from .rule_settings import ensure_runtime_config
+
+    ensure_runtime_config()
+    return parse_name_list(getattr(cfg, "FEISHU_NOTIFY_USERNAMES", "") or "")
+
+
 def resolve_feishu_targets(
     shop_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    from django.contrib.auth import get_user_model
-
     from accounts.models import OperatorProfile, ShopAssignment
+
+    from .rule_settings import ensure_runtime_config
+
+    ensure_runtime_config()
 
     def _profile_feishu_match_name(profile: Any, user: Any) -> str:
         stored = str(getattr(profile, "feishu_notify_name", "") or "").strip()
@@ -614,7 +647,6 @@ def resolve_feishu_targets(
             return display
         return stored or username
 
-    User = get_user_model()
     targets: list[dict[str, Any]] = []
     seen_open_id: set[str] = set()
     unmatched: list[str] = []
@@ -650,6 +682,83 @@ def resolve_feishu_targets(
             }
         )
 
+    admin_names = _admin_cc_name_tokens()
+    admin_refresh_done = False
+    admin_matched: set[str] = set()
+
+    def _add_admin_token(token: str) -> bool:
+        nonlocal admin_refresh_done
+        label = str(token or "").strip()
+        if not label:
+            return False
+        before = len(targets)
+        user = _lookup_user_for_admin_token(label)
+        if user is not None:
+            profile = getattr(user, "operator_profile", None)
+            notify_name = ""
+            if profile is not None:
+                notify_name = _profile_feishu_match_name(profile, user)
+            candidates = _dedupe(
+                [
+                    notify_name,
+                    (profile.display_name if profile else "") or "",
+                    (profile.feishu_notify_name if profile else "") or "",
+                    user.username or "",
+                    label,
+                ]
+            )
+            _add_by_names(
+                candidates,
+                reason="admin_list",
+                system_user_id=user.id,
+                username=user.username or "",
+                display_name=(profile.display_name if profile else "") or "",
+                role=(profile.role if profile else "") or "",
+            )
+        else:
+            _add_by_names([label], reason="admin_list", username=label)
+        if len(targets) > before:
+            admin_matched.add(label.casefold())
+            return True
+        if not admin_refresh_done:
+            admin_refresh_done = True
+            try:
+                refresh_feishu_directory(force=True)
+            except Exception as exc:
+                print(f"[oversell] 飞书抄送刷新通讯录失败: {exc}")
+            if user is not None:
+                profile = getattr(user, "operator_profile", None)
+                notify_name = ""
+                if profile is not None:
+                    notify_name = _profile_feishu_match_name(profile, user)
+                candidates = _dedupe(
+                    [
+                        notify_name,
+                        (profile.display_name if profile else "") or "",
+                        (profile.feishu_notify_name if profile else "") or "",
+                        user.username or "",
+                        label,
+                    ]
+                )
+                _add_by_names(
+                    candidates,
+                    reason="admin_list",
+                    system_user_id=user.id,
+                    username=user.username or "",
+                    display_name=(profile.display_name if profile else "") or "",
+                    role=(profile.role if profile else "") or "",
+                )
+            else:
+                _add_by_names([label], reason="admin_list", username=label)
+            if len(targets) > before:
+                admin_matched.add(label.casefold())
+                return True
+        return False
+
+    # 超管抄送：凡配置名单均须收到（与是否绑店无关），优先于店铺运营去重
+    for uname in admin_names:
+        _add_admin_token(uname)
+
     shop_list = [str(s).strip() for s in (shop_ids or []) if str(s).strip()]
     if shop_list:
         assign_qs = (
@@ -675,35 +784,17 @@ def resolve_feishu_targets(
                 role=profile.role,
             )
 
-    admin_names = parse_name_list(getattr(cfg, "FEISHU_NOTIFY_USERNAMES", "") or "")
-    for uname in admin_names:
-        user = (
-            User.objects.filter(username=uname)
-            .select_related("operator_profile")
-            .first()
+    missing_admin = [
+        n for n in admin_names if n.strip().casefold() not in admin_matched
+    ]
+    if missing_admin:
+        print(
+            "[oversell] 飞书超管抄送未匹配（请核对登录名/显示名/飞书姓名或刷新通讯录）: "
+            + "、".join(missing_admin)
         )
-        if user is not None:
-            profile = getattr(user, "operator_profile", None)
-            notify_name = ""
-            if profile is not None:
-                notify_name = _profile_feishu_match_name(profile, user)
-            _add_by_names(
-                [
-                    notify_name,
-                    (profile.display_name if profile else "") or "",
-                    user.username or "",
-                    uname,
-                ],
-                reason="admin_list",
-                system_user_id=user.id,
-                username=user.username or "",
-                display_name=(profile.display_name if profile else "") or "",
-                role=(profile.role if profile else "") or "",
-            )
-        else:
-            _add_by_names([uname], reason="admin_list", username=uname)
 
     _DIR_CACHE["last_unmatched"] = unmatched
+    _DIR_CACHE["last_admin_cc_missing"] = missing_admin
     return targets
 
 
@@ -878,6 +969,113 @@ def _normalize_manual_link_row(row: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def _build_replenish_notify_rows(
+    result: dict[str, Any] | None, *, dry_run: bool
+) -> list[dict[str, Any]]:
+    """待补货飞书/Excel：仅汇总 API 真实结果，不用「计划 details」冒充成功。"""
+    rows: list[dict[str, Any]] = []
+    blob = dict(result or {})
+
+    for item in blob.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        local_sku = str(item.get("local_sku") or "").strip()
+        api_map: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for ar in item.get("api_results") or []:
+            if not isinstance(ar, dict):
+                continue
+            sh = str(ar.get("shop_id") or "").strip()
+            pid = str(ar.get("product_id") or "").strip()
+            if not sh or not pid:
+                continue
+            simulated = bool(ar.get("simulated"))
+            ok = bool(ar.get("ok"))
+            err = str(ar.get("error") or "")
+            skus = [str(x) for x in (ar.get("skus") or []) if str(x or "").strip()]
+            qtys = list(ar.get("quantities") or [])
+            for i, sid in enumerate(skus):
+                api_map[(sh, pid, sid)] = {
+                    "ok": ok,
+                    "simulated": simulated,
+                    "error": err,
+                    "qty_after": qtys[i] if i < len(qtys) else None,
+                }
+
+        for d in item.get("details") or []:
+            if not isinstance(d, dict):
+                continue
+            sh = str(d.get("shop_id") or "").strip()
+            pid = str(d.get("product_id") or "").strip()
+            sid = str(d.get("sku_id") or "").strip()
+            if not sh or not pid or not sid:
+                continue
+            api = api_map.get((sh, pid, sid)) or {}
+            fr = d.get("from")
+            to = d.get("to")
+            try:
+                delta = int(to) - int(fr) if fr is not None and to is not None else None
+            except (TypeError, ValueError):
+                delta = None
+
+            if dry_run:
+                if not api.get("ok"):
+                    continue
+                status = "演练计划"
+            elif api.get("ok") and not api.get("simulated"):
+                status = "成功"
+            else:
+                status = "失败"
+
+            rows.append(
+                {
+                    "local_sku": local_sku,
+                    "seller_sku": str(d.get("seller_sku") or "").strip(),
+                    "shop_id": sh,
+                    "product_id": pid,
+                    "sku_id": sid,
+                    "qty_before": fr,
+                    "qty_after": to if status != "失败" else api.get("qty_after"),
+                    "delta": delta,
+                    "ok": status == "成功",
+                    "skipped": status == "跳过",
+                    "result_status": status,
+                    "error": api.get("error") or "",
+                }
+            )
+
+        for sk in item.get("skipped") or []:
+            if not isinstance(sk, dict):
+                continue
+            rows.append(
+                {
+                    "local_sku": local_sku,
+                    "seller_sku": str(sk.get("seller_sku") or "").strip(),
+                    "shop_id": str(sk.get("shop_id") or "").strip(),
+                    "product_id": str(sk.get("product_id") or "").strip(),
+                    "sku_id": str(sk.get("sku_id") or "").strip(),
+                    "qty_before": None,
+                    "qty_after": None,
+                    "delta": None,
+                    "ok": False,
+                    "skipped": True,
+                    "result_status": "跳过",
+                    "error": str(sk.get("reason") or "")[:200],
+                }
+            )
+
+    return rows
+
+
+def count_replenish_live_success_links(
+    result: dict[str, Any] | None, *, dry_run: bool
+) -> int:
+    """实改：API 确认成功的链接数；演练：演练计划条数。"""
+    rows = _build_replenish_notify_rows(result, dry_run=dry_run)
+    if dry_run:
+        return sum(1 for r in rows if r.get("result_status") == "演练计划")
+    return sum(1 for r in rows if r.get("result_status") == "成功")
+
+
 def _collect_manual_action_links(result: dict[str, Any] | None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str, str]] = set()
@@ -927,21 +1125,29 @@ def _format_manual_link_lines(links: list[dict[str, Any]], *, action: str) -> li
         local = lk.get("local_sku") or ""
         local_part = f" local={local}" if local else ""
         if is_replenish:
-            fr = lk.get("from")
-            to = lk.get("to")
+            fr = lk.get("qty_before")
+            if fr is None:
+                fr = lk.get("from")
+            to = lk.get("qty_after")
+            if to is None:
+                to = lk.get("to")
             qty_part = f"{fr}→{to}"
-            if fr is not None and to is not None:
+            delta = lk.get("delta")
+            if delta is None and fr is not None and to is not None:
                 try:
                     delta = int(to) - int(fr)
-                    if delta > 0:
-                        qty_part += f" (+{delta})"
                 except (TypeError, ValueError):
-                    pass
+                    delta = None
+            if delta is not None and int(delta) > 0:
+                qty_part += f" (+{delta})"
         else:
             to = lk.get("to")
             qty_part = f"→{to}" if to is not None else "→0"
         flag = ""
-        if lk.get("skipped"):
+        rs = str(lk.get("result_status") or "").strip()
+        if rs:
+            flag = f" [{rs}]"
+        elif lk.get("skipped"):
             flag = " [跳过]"
         elif lk.get("ok") is False:
             flag = " [失败]"
@@ -960,10 +1166,15 @@ def build_manual_inventory_notify_text(
     job_id: int | None = None,
     mode: str = "",
     local_sku: str = "",
+    detail_rows: list[dict[str, Any]] | None = None,
+    include_link_lines: bool = True,
 ) -> str:
     """人工一键调零 / 待补货推送 飞书文案（含全部店铺与链接文本清单）。"""
     r = dict(result or {})
-    links = _collect_manual_action_links(r)
+    if action == "replenish" and detail_rows is not None:
+        links = list(detail_rows)
+    else:
+        links = _collect_manual_action_links(r)
     shops = collect_shop_ids_from_payload(None, r)
     for lk in links:
         sid = str(lk.get("shop_id") or "").strip()
@@ -974,11 +1185,39 @@ def build_manual_inventory_notify_text(
         title = "人工补货"
         sku_n = int(r.get("sku_count") or 0)
         ok_sku = int(r.get("success_skus") or 0)
-        link_n = int(r.get("link_updates") or 0)
-        summary_line = (
-            f"SKU {ok_sku}/{sku_n} 成功 · 链接 {link_n} · "
-            f"清除待补 {int(r.get('pending_cleared') or 0)}"
-        )
+        if detail_rows is not None:
+            ok_links = sum(
+                1 for x in detail_rows if str(x.get("result_status")) == "成功"
+            )
+            fail_links = sum(
+                1 for x in detail_rows if str(x.get("result_status")) == "失败"
+            )
+            plan_links = sum(
+                1 for x in detail_rows if str(x.get("result_status")) == "演练计划"
+            )
+            skip_links = sum(
+                1 for x in detail_rows if str(x.get("result_status")) == "跳过"
+            )
+            link_n = ok_links
+            if dry_run:
+                summary_line = (
+                    f"SKU {ok_sku}/{sku_n} · 演练计划 {plan_links} 条（未改 TikTok）"
+                    f" · 跳过 {skip_links}"
+                )
+            else:
+                partial_sku = int(r.get("partial_skus") or 0)
+                summary_line = (
+                    f"SKU 全成功 {ok_sku} · 部分成功 {partial_sku} · 全失败 "
+                    f"{max(0, sku_n - ok_sku - partial_sku)}/{sku_n}"
+                    f" · 链接实改成功 {ok_links} · 失败 {fail_links} · 跳过 {skip_links}"
+                )
+            summary_line += f" · 清除待补 {int(r.get('pending_cleared') or 0)}"
+        else:
+            link_n = int(r.get("link_updates") or 0)
+            summary_line = (
+                f"SKU {ok_sku}/{sku_n} 成功 · 链接 {link_n} · "
+                f"清除待补 {int(r.get('pending_cleared') or 0)}"
+            )
         if int(r.get("delta_capped") or 0) > 0:
             summary_line += f" · delta重算 {int(r['delta_capped'])}"
         if r.get("live_fetch_error"):
@@ -1002,10 +1241,26 @@ def build_manual_inventory_notify_text(
             if r.get("truncated"):
                 summary_line += f" · 已截断 limit={r.get('limit_skus')}"
 
+    partial_batch = False
+    if action == "replenish":
+        partial_batch = bool(r.get("partial_success"))
+        if not partial_batch and detail_rows is not None:
+            ok_links = sum(
+                1 for x in detail_rows if str(x.get("result_status")) == "成功"
+            )
+            fail_links = sum(
+                1 for x in detail_rows if str(x.get("result_status")) == "失败"
+            )
+            partial_batch = ok_links > 0 and fail_links > 0
+        if not partial_batch:
+            partial_batch = int(r.get("partial_skus") or 0) > 0
+
     if cancelled:
         status = "已取消"
     elif ok:
-        status = "成功"
+        status = "演练完成(未改线上)" if dry_run else "成功"
+    elif action == "replenish" and partial_batch:
+        status = "演练部分成功(未改线上)" if dry_run else "部分成功"
     else:
         status = "失败"
 
@@ -1025,8 +1280,29 @@ def build_manual_inventory_notify_text(
     else:
         lines.append("【涉及店铺】（未识别）")
 
-    lines.append(f"【链接明细 共 {len(links)} 条】")
-    lines.extend(_format_manual_link_lines(links, action=action))
+    if include_link_lines and links:
+        show = links
+        if action == "replenish":
+            limit = _sku_links_notify_text_link_limit()
+            if len(show) > limit:
+                show = show[:limit]
+                lines.append(
+                    f"【链接明细 共 {len(links)} 条，文本仅前 {limit} 条；完整见 Excel 附件】"
+                )
+            else:
+                lines.append(f"【链接明细 共 {len(links)} 条】")
+        else:
+            lines.append(f"【链接明细 共 {len(links)} 条】")
+        lines.extend(_format_manual_link_lines(show, action=action))
+        if action == "replenish" and len(links) > len(show):
+            lines.append(f"  …另有 {len(links) - len(show)} 条见 Excel")
+    elif action == "replenish":
+        if dry_run and links:
+            lines.append(
+                f"【链接明细】演练模式未写 TikTok；计划 {len(links)} 条见 Excel 附件"
+            )
+        else:
+            lines.append("【链接明细】（无 API 确认成功的链接；请查 Excel 或调整日志）")
 
     err = str(r.get("error") or "").strip()
     if err and not ok:
@@ -1092,18 +1368,99 @@ def notify_manual_inventory_action(
     local_sku: str = "",
 ) -> dict[str, Any]:
     """人工调零 / 待补货推送完成后通知绑定运营与管理员。"""
+    from .rule_settings import ensure_runtime_config
+
+    ensure_runtime_config()
     if cancelled:
         return {"ok": True, "skipped": "cancelled", "sent": 0}
 
     r = dict(result or {})
     shops = collect_shop_ids_from_payload(None, r)
-    for lk in _collect_manual_action_links(r):
-        sid = str(lk.get("shop_id") or "").strip()
-        if sid and sid not in shops:
-            shops.append(sid)
 
     if not (_DIR_CACHE.get("by_name") or {}):
         load_directory_from_db()
+
+    detail_rows: list[dict[str, Any]] | None = None
+    excel_attached = False
+    excel_file_name = ""
+    excel_error = ""
+    if action == "replenish":
+        detail_rows = _build_replenish_notify_rows(r, dry_run=dry_run)
+        for row in detail_rows or []:
+            sid = str(row.get("shop_id") or "").strip()
+            if sid and sid not in shops:
+                shops.append(sid)
+        if detail_rows:
+            from .adjust_log import _lookup_listing_meta, _shop_name_map
+
+            keys = {
+                (str(x["shop_id"]), str(x["product_id"]), str(x["sku_id"]))
+                for x in detail_rows
+                if x.get("shop_id") and x.get("product_id") and x.get("sku_id")
+            }
+            if keys:
+                meta = _lookup_listing_meta(list(keys))
+                shop_names = _shop_name_map({k[0] for k in keys})
+                for row in detail_rows:
+                    k = (row["shop_id"], row["product_id"], row["sku_id"])
+                    hit = meta.get(k) or {}
+                    if not row.get("seller_sku"):
+                        row["seller_sku"] = str(hit.get("seller_sku") or "")
+                    row["shop_name"] = shop_names.get(row["shop_id"], row["shop_id"])
+
+        excel_threshold = _sku_links_notify_excel_threshold()
+        use_excel = len(detail_rows or []) >= excel_threshold
+        excel_file_key = ""
+        if use_excel and detail_rows and str(getattr(cfg, "FEISHU_APP_ID", "") or "").strip():
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            excel_file_name = f"待补货_{ts}_job{job_id or 0}.xlsx"
+            tmp_path = Path(tempfile.gettempdir()) / excel_file_name
+            summary = {
+                "link_total": len(detail_rows),
+                "success_count": sum(
+                    1 for x in detail_rows if x.get("result_status") == "成功"
+                ),
+                "fail_count": sum(
+                    1 for x in detail_rows if x.get("result_status") == "失败"
+                ),
+                "skipped_count": sum(
+                    1 for x in detail_rows if x.get("result_status") == "跳过"
+                ),
+                "shop_count": len(
+                    {x.get("shop_id") for x in detail_rows if x.get("shop_id")}
+                ),
+                "local_sku_count": len(
+                    {x.get("local_sku") for x in detail_rows if x.get("local_sku")}
+                ),
+                "seller_sku_count": len(
+                    {x.get("seller_sku") for x in detail_rows if x.get("seller_sku")}
+                ),
+            }
+            try:
+                _write_sku_links_inventory_excel(
+                    tmp_path,
+                    action_code="replenish",
+                    local_sku="(批量待补货)",
+                    quantity=None,
+                    created_by=created_by,
+                    rows=detail_rows,
+                    summary=summary,
+                )
+                excel_file_key = upload_feishu_im_file(tmp_path, file_name=excel_file_name)
+                excel_attached = bool(excel_file_key)
+            except Exception as exc:
+                excel_error = str(exc)
+                print(f"[oversell] 待补货 Excel 附件失败: {exc}")
+            finally:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+    elif action != "replenish":
+        for lk in _collect_manual_action_links(r):
+            sid = str(lk.get("shop_id") or "").strip()
+            if sid and sid not in shops:
+                shops.append(sid)
 
     text = build_manual_inventory_notify_text(
         action=action,
@@ -1115,16 +1472,111 @@ def notify_manual_inventory_action(
         job_id=job_id,
         mode=mode,
         local_sku=local_sku,
+        detail_rows=detail_rows,
+        include_link_lines=not excel_attached,
     )
+    if action == "replenish" and excel_error:
+        text += f"\nExcel 附件未发送: {excel_error[:300]}"
     try:
         targets = resolve_feishu_targets(shops)
         out = send_feishu_text_chunked(text, targets)
+        if excel_attached:
+            file_out = send_feishu_file_to_targets(excel_file_key, targets)
+            out["file"] = file_out
+            out["file_name"] = excel_file_name
+            out["excel_attached"] = True
         out["shop_ids"] = shops
         out["action"] = action
+        if detail_rows is not None:
+            out["replenish_link_rows"] = len(detail_rows)
         return out
     except Exception as exc:
         print(f"[oversell] 人工库存飞书推送异常: {exc}")
         return {"ok": False, "sent": 0, "failed": 1, "errors": [str(exc)]}
+
+
+def _inventory_notify_is_emergency_zero(p: dict[str, Any], r: dict[str, Any]) -> bool:
+    """预算击穿等「全关」；TopN 分配（含 api_results）不算紧急全关。"""
+    action = str(p.get("action_code") or r.get("action_code") or "").strip().upper()
+    if action == "BUDGET_BREACH_ZERO_ALL":
+        return True
+    reason = str(p.get("reason") or r.get("reason") or "").strip()
+    if reason in ("budget_breach", "empty_stock_oversell"):
+        return True
+    if r.get("allocate_mode"):
+        return False
+    keep_n_raw = r.get("keep_top_n", p.get("keep_top_n"))
+    try:
+        keep_n = int(keep_n_raw or 0)
+    except (TypeError, ValueError):
+        keep_n = 0
+    kept = r.get("kept") or p.get("kept") or []
+    if keep_n > 0 or (isinstance(kept, list) and len(kept) > 0):
+        return False
+    sc = r.get("success_count")
+    lc = r.get("link_update_count")
+    if sc is not None and lc is not None:
+        return True
+    return False
+
+
+def _updates_from_exec_result(
+    result: dict[str, Any] | None,
+    *,
+    local_sku: str = "",
+) -> list[dict[str, Any]]:
+    """TopN 执行结果 → 与 adjust_log 一致的 updates 列表（供 Excel 明细）。"""
+    r = dict(result or {})
+    sku = str(local_sku or r.get("local_sku") or "").strip()
+    out: list[dict[str, Any]] = []
+
+    def _row(link: dict[str, Any], qty: Any) -> None:
+        sh = str(link.get("shop_id") or "").strip()
+        pid = str(link.get("product_id") or "").strip()
+        sid = str(link.get("sku_id") or "").strip()
+        if not sh or not pid or not sid:
+            return
+        out.append(
+            {
+                "shop_id": sh,
+                "product_id": pid,
+                "sku_id": sid,
+                "seller_sku": str(link.get("seller_sku") or "").strip(),
+                "local_sku": str(link.get("local_sku") or sku),
+                "quantity": qty,
+            }
+        )
+
+    for link in r.get("kept") or []:
+        if isinstance(link, dict):
+            _row(link, link.get("target_qty"))
+    zeroed = r.get("zeroed") or r.get("to_zero") or []
+    for link in zeroed:
+        if isinstance(link, dict):
+            _row(link, 0)
+    return out
+
+
+def _inventory_adjust_fail_notify_dedupe(message_id: int | None, *, auto: bool) -> bool:
+    """自动调库存失败：同 message_id 在 TTL 内不重复发飞书。"""
+    if not auto or not message_id:
+        return False
+    try:
+        ttl = int(
+            getattr(cfg, "FEISHU_INVENTORY_ADJUST_FAIL_NOTIFY_DEDUPE_SEC", 6 * 3600)
+            or 6 * 3600
+        )
+    except (TypeError, ValueError):
+        ttl = 6 * 3600
+    if ttl <= 0:
+        return False
+    from django.core.cache import cache
+
+    key = f"feishu:inv_adj_fail:msg:{int(message_id)}"
+    if cache.get(key):
+        return True
+    cache.set(key, 1, timeout=ttl)
+    return False
 
 
 def build_inventory_notify_text(
@@ -1140,8 +1592,10 @@ def build_inventory_notify_text(
     payload: dict[str, Any] | None = None,
     result: dict[str, Any] | None = None,
     message_id: int | None = None,
+    event: str = "execute",
+    include_link_lines: bool = True,
 ) -> str:
-    """组装更详细的飞书文本。"""
+    """组装更详细的飞书文本。event=portal_new 为巡检新建门户消息（尚未执行调库存）。"""
     p = dict(payload or {})
     r = dict(result or {})
     shops = list(shop_ids or [])
@@ -1149,8 +1603,26 @@ def build_inventory_notify_text(
         shops = collect_shop_ids_from_payload(p, r)
 
     mode = "演练 DRY_RUN" if dry_run else "实改 LIVE"
-    status = "成功" if ok else "失败"
-    trigger = "自动执行" if auto or p.get("auto_executed") or r.get("auto_executed") else "人工确认"
+    ev = str(event or "execute").strip().lower()
+    if ev == "portal_new":
+        status = "待办"
+        if auto or p.get("auto_executed") or r.get("auto_executed"):
+            trigger = "自动执行"
+        else:
+            trigger = "待人工确认"
+    else:
+        partial = bool(r.get("partial_success"))
+        if ok:
+            status = "成功"
+        elif partial:
+            status = "部分成功"
+        else:
+            status = "失败"
+        trigger = (
+            "自动执行"
+            if auto or p.get("auto_executed") or r.get("auto_executed")
+            else "人工确认"
+        )
 
     avail = p.get("avail", r.get("community_avail", r.get("avail")))
     v = p.get("v")
@@ -1162,10 +1634,7 @@ def build_inventory_notify_text(
     kept = r.get("kept") or p.get("kept") or []
     zeroed = r.get("zeroed") or r.get("to_zero") or p.get("to_zero") or p.get("zeroed") or []
     api_results = r.get("api_results") if isinstance(r.get("api_results"), list) else []
-    # 紧急全关（预算击穿/空仓出单）走 zero_links，无 TopN kept/zeroed
-    is_emergency_zero = bool(api_results) or (
-        r.get("success_count") is not None and r.get("link_update_count") is not None
-    )
+    is_emergency_zero = _inventory_notify_is_emergency_zero(p, r)
     if is_emergency_zero and not zeroed and api_results:
         zeroed = [
             {
@@ -1192,20 +1661,47 @@ def build_inventory_notify_text(
     if len(shops) > 10:
         shop_txt += f" 等{len(shops)}店"
 
-    if is_emergency_zero:
+    if ev == "portal_new":
+        result_line = "门户状态: 待执行（尚未调用 TikTok 改库存）"
+        top_n_line = f"建议 TopN: {keep_top_n if keep_top_n is not None else '—'}"
+        head = f"【防超卖·新待办·{status}】[{mode}][{trigger}]"
+    elif is_emergency_zero:
         success_n = int(r.get("success_count") or len(zeroed) or 0)
         link_n = int(r.get("link_update_count") or len(api_results) or success_n)
         result_line = f"结果: 紧急全关 · 成功调零 {success_n}/{link_n} 条链接"
         top_n_line = "保留 TopN: 紧急全关(不保留)"
+        head = f"【防超卖·调库存·{status}】[{mode}][{trigger}]"
     else:
+        kept_n = len(kept) if isinstance(kept, list) else 0
+        zero_n = len(zeroed) if isinstance(zeroed, list) else 0
+        ok_api = int(r.get("success_api_count") or 0)
+        fail_api = int(r.get("failed_api_count") or 0)
+        skip_api = int(r.get("skipped_api_count") or 0)
+        if not ok_api and api_results:
+            ok_api = sum(1 for x in api_results if x.get("ok") is True)
+        if not fail_api and api_results:
+            fail_api = sum(
+                1 for x in api_results if x.get("ok") is False and not x.get("skipped")
+            )
+        if not skip_api and api_results:
+            skip_api = sum(1 for x in api_results if x.get("skipped"))
+        api_total = len(api_results) if api_results else ok_api + fail_api + skip_api
         result_line = (
-            f"结果: 保留 {len(kept) if isinstance(kept, list) else 0} 条 · "
-            f"调零 {len(zeroed) if isinstance(zeroed, list) else 0} 条"
+            f"结果: 计划保留 {kept_n} 条 · 计划调零 {zero_n} 条"
+            + (
+                f" · API 成功 {ok_api}/{api_total}"
+                if api_total
+                else ""
+            )
+            + (f" · 失败 {fail_api}" if fail_api else "")
+            + (f" · 跳过 {skip_api}" if skip_api else "")
         )
-        top_n_line = f"保留 TopN: {keep_top_n if keep_top_n is not None else '—'}"
+        kn = keep_top_n if keep_top_n is not None else r.get("keep_top_n")
+        top_n_line = f"保留 TopN: {kn if kn is not None else '—'}"
+        head = f"【防超卖·调库存·{status}】[{mode}][{trigger}]"
 
     lines = [
-        f"【防超卖·调库存·{status}】[{mode}][{trigger}]",
+        head,
         f"SKU: {local_sku}",
     ]
     if message_id is not None:
@@ -1233,13 +1729,132 @@ def build_inventory_notify_text(
         err = r.get("error") or p.get("error") or "未知错误"
         lines.append(f"失败原因: {err}")
 
-    if not is_emergency_zero:
-        lines.append("【保留链接】")
-        lines.extend(_fmt_listing_lines(kept if isinstance(kept, list) else [], with_qty=True))
-    lines.append("【调零链接】")
-    lines.extend(_fmt_listing_lines(zeroed if isinstance(zeroed, list) else [], limit=10))
-    lines.append("请到门户消息中心核对详情（通知类看「未读」，勿只看「待执行」）。")
+    if ev == "portal_new":
+        preview_kept = p.get("kept") if isinstance(p.get("kept"), list) else []
+        preview_zero = p.get("to_zero") if isinstance(p.get("to_zero"), list) else []
+        if preview_kept or preview_zero:
+            lines.append("【方案预览·保留】")
+            lines.extend(
+                _fmt_listing_lines(preview_kept, with_qty=True, limit=10)
+            )
+            lines.append("【方案预览·将调零】")
+            lines.extend(_fmt_listing_lines(preview_zero, limit=10))
+        lines.append(
+            "请到门户消息中心打开本条「待执行」确认后再执行；"
+            "自动调库存关闭时不会自动改线上库存。"
+        )
+    else:
+        if include_link_lines:
+            if not is_emergency_zero:
+                lines.append("【保留链接】")
+                lines.extend(
+                    _fmt_listing_lines(
+                        kept if isinstance(kept, list) else [], with_qty=True
+                    )
+                )
+            lines.append("【调零链接】")
+            lines.extend(
+                _fmt_listing_lines(zeroed if isinstance(zeroed, list) else [], limit=10)
+            )
+        elif api_results or kept or zeroed:
+            lines.append("链接明细见 Excel 附件。")
+        lines.append("请到门户消息中心核对详情（通知类看「未读」，勿只看「待执行」）。")
     return "\n".join(lines)
+
+
+def notify_pending_replenish_new_skus(
+    *,
+    new_total: int,
+    new_eligible: int,
+    new_ineligible: int,
+    list_not_executed_total: int | None = None,
+    list_not_executed_eligible: int | None = None,
+    list_not_executed_ineligible: int | None = None,
+) -> dict[str, Any]:
+    """待补货清单新增未执行 SKU 时，仅推送给 FEISHU_NOTIFY_USERNAMES 超管抄送名单。"""
+    from .rule_settings import ensure_runtime_config
+
+    ensure_runtime_config()
+    if not str(getattr(cfg, "FEISHU_APP_ID", "") or "").strip():
+        return {"ok": True, "skipped": "no_app", "sent": 0}
+    if int(new_total or 0) <= 0:
+        return {"ok": True, "skipped": "empty", "sent": 0}
+
+    lines = [
+        "【防超卖·待补货】清单新增未执行 SKU",
+        f"本次新增 SKU 总数：{int(new_total)}",
+        f"· 可执行补货（原蓝舸库存为 0）：{int(new_eligible)}",
+        f"· 暂不可执行（原蓝舸库存不为 0）：{int(new_ineligible)}",
+    ]
+    if list_not_executed_total is not None:
+        lines.append("")
+        lines.append("当前未执行清单合计：")
+        lines.append(f"· SKU 总数：{int(list_not_executed_total)}")
+        if list_not_executed_eligible is not None:
+            lines.append(
+                f"· 可执行：{int(list_not_executed_eligible)}"
+            )
+        if list_not_executed_ineligible is not None:
+            lines.append(
+                f"· 暂不可执行：{int(list_not_executed_ineligible)}"
+            )
+    lines.append("")
+    lines.append("请到门户待补货清单处理：/app/tiktok/oversell?pending_replenish=1")
+    text = "\n".join(lines)
+
+    if not (_DIR_CACHE.get("by_name") or {}):
+        load_directory_from_db()
+
+    try:
+        targets = resolve_feishu_targets([])
+        out = send_feishu_text_to_targets(text, targets)
+        out["event"] = "pending_replenish_new"
+        if int(out.get("sent") or 0) <= 0 and not out.get("skipped"):
+            print(
+                "[oversell] 待补货新增飞书未发出: "
+                f"targets={len(targets)} unmatched={out.get('unmatched') or _DIR_CACHE.get('last_unmatched')} "
+                f"admin_missing={_DIR_CACHE.get('last_admin_cc_missing')}"
+            )
+        return out
+    except Exception as exc:
+        print(f"[oversell] 待补货新增飞书异常: {exc}")
+        return {"ok": False, "sent": 0, "failed": 1, "errors": [str(exc)]}
+
+
+def notify_oversell_portal_message(
+    *,
+    shop_id: str,
+    local_sku: str,
+    title: str,
+    body: str,
+    msg_type: str = "notify",
+    message_id: int | None = None,
+    level: str = "",
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """防超卖新建站内消息时：绑定运营 + 超管抄送名单均推飞书。"""
+    from .rule_settings import ensure_runtime_config
+
+    ensure_runtime_config()
+    if not str(getattr(cfg, "FEISHU_APP_ID", "") or "").strip():
+        return {"ok": True, "skipped": "no_app", "sent": 0}
+    lvl = str(level or "").strip()
+    prefix = f"【防超卖·{lvl}】" if lvl else "【防超卖】"
+    kind = "待执行" if msg_type == "command" else "通知"
+    detail = f"{prefix}{kind} · 店铺 {shop_id}"
+    return notify_inventory_result(
+        local_sku=local_sku,
+        title=str(title or "")[:200],
+        body=str(body or ""),
+        dry_run=bool(getattr(cfg, "DRY_RUN", True)),
+        ok=True,
+        detail=detail,
+        shop_ids=[str(shop_id or "").strip()] if shop_id else [],
+        message_id=message_id,
+        payload=dict(payload or {}),
+        auto=False,
+        event="portal_new",
+    )
 
 
 def notify_inventory_result(
@@ -1255,15 +1870,96 @@ def notify_inventory_result(
     result: dict[str, Any] | None = None,
     message_id: int | None = None,
     auto: bool = False,
+    event: str = "execute",
 ) -> dict[str, Any]:
+    from datetime import datetime
+    from pathlib import Path
+    import tempfile
+
+    from .rule_settings import ensure_runtime_config
+
+    ensure_runtime_config()
+    r = dict(result or {})
+    partial = bool(r.get("partial_success"))
+
+    if not ok and not partial and _inventory_adjust_fail_notify_dedupe(
+        message_id, auto=auto
+    ):
+        print(
+            f"[oversell] 飞书调库存失败通知去重跳过 msg=#{message_id} sku={local_sku}"
+        )
+        return {
+            "ok": True,
+            "skipped": "dedupe",
+            "sent": 0,
+            "message_id": message_id,
+        }
+
     shops = list(shop_ids or [])
     if not shops:
-        shops = collect_shop_ids_from_payload(payload, result)
+        shops = collect_shop_ids_from_payload(payload, r)
 
-    # 发送前只确保内存/DB 有索引，不强制全量拉部门
     if not (_DIR_CACHE.get("by_name") or {}):
         load_directory_from_db()
 
+    updates = _updates_from_exec_result(r, local_sku=local_sku)
+    api_results = r.get("api_results") if isinstance(r.get("api_results"), list) else []
+    detail_rows = _build_sku_links_detail_rows(
+        updates,
+        api_results,
+        default_local_sku=local_sku,
+    )
+    excel_threshold = _sku_links_notify_excel_threshold()
+    use_excel = len(detail_rows) >= excel_threshold
+    action_code = str(r.get("action_code") or "allocate")[:32]
+
+    excel_file_key = ""
+    excel_file_name = ""
+    excel_error = ""
+    if use_excel and detail_rows and str(getattr(cfg, "FEISHU_APP_ID", "") or "").strip():
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        sku_part = (local_sku or "multi")[:32].replace("/", "_")
+        mid_part = f"_msg{message_id}" if message_id else ""
+        excel_file_name = f"防超卖调库存_{action_code}_{sku_part}{mid_part}_{ts}.xlsx"
+        tmp_path = Path(tempfile.gettempdir()) / excel_file_name
+        summary = {
+            "link_total": len(detail_rows),
+            "success_count": sum(
+                1 for x in detail_rows if x.get("ok") is True and not x.get("skipped")
+            ),
+            "fail_count": sum(
+                1 for x in detail_rows if x.get("ok") is False and not x.get("skipped")
+            ),
+            "skipped_count": sum(1 for x in detail_rows if x.get("skipped")),
+            "shop_count": len({x.get("shop_id") for x in detail_rows if x.get("shop_id")}),
+            "local_sku_count": len(
+                {x.get("local_sku") for x in detail_rows if x.get("local_sku")}
+            ),
+            "seller_sku_count": len(
+                {x.get("seller_sku") for x in detail_rows if x.get("seller_sku")}
+            ),
+        }
+        try:
+            _write_sku_links_inventory_excel(
+                tmp_path,
+                action_code=action_code,
+                local_sku=local_sku,
+                quantity=None,
+                created_by="auto" if auto else "portal",
+                rows=detail_rows,
+                summary=summary,
+            )
+            excel_file_key = upload_feishu_im_file(tmp_path, file_name=excel_file_name)
+        except Exception as exc:
+            excel_error = str(exc)
+            print(f"[oversell] 防超卖调库存 Excel 附件失败: {exc}")
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    excel_attached = bool(excel_file_key)
     text = build_inventory_notify_text(
         local_sku=local_sku,
         title=title,
@@ -1274,14 +1970,37 @@ def notify_inventory_result(
         detail=detail,
         shop_ids=shops,
         payload=payload,
-        result=result,
+        result=r,
         message_id=message_id,
+        event=event,
+        include_link_lines=not excel_attached,
     )
+    if use_excel and not excel_attached:
+        if excel_error:
+            text += f"\nExcel 附件未发送: {excel_error[:300]}"
+        else:
+            text += "\nExcel 附件未发送: 未配置飞书或生成失败"
+    elif excel_attached:
+        text += f"\n已附执行明细 Excel（{len(detail_rows)} 条链接）。"
 
     try:
         targets = resolve_feishu_targets(shops)
-        out = send_feishu_text_to_targets(text, targets)
+        out = send_feishu_text_chunked(text, targets)
+        if excel_attached:
+            file_out = send_feishu_file_to_targets(excel_file_key, targets)
+            out["file"] = file_out
+            out["excel_attached"] = True
+            out["excel_file_name"] = excel_file_name
         out["shop_ids"] = shops
+        out["link_count"] = len(detail_rows)
+        if excel_error:
+            out["excel_error"] = excel_error
+        if int(out.get("sent") or 0) <= 0 and not out.get("skipped"):
+            print(
+                "[oversell] 飞书推送未发出: "
+                f"targets={len(targets)} unmatched={out.get('unmatched') or _DIR_CACHE.get('last_unmatched')} "
+                f"admin_missing={_DIR_CACHE.get('last_admin_cc_missing')}"
+            )
         return out
     except Exception as exc:
         print(f"[oversell] 飞书推送异常: {exc}")
@@ -1426,7 +2145,11 @@ def _write_sku_links_inventory_excel(
     ws_sum = wb.active
     ws_sum.title = "摘要"
     header_font = Font(bold=True)
-    action_label = "批量设库存" if action_code == "bulk_set" else "手动改库存"
+    action_label = {
+        "bulk_set": "批量设库存",
+        "manual_one": "手动改库存",
+        "replenish": "待补货推送",
+    }.get(action_code, "手动改库存")
     ws_sum.append(["项目", "值"])
     for c in ws_sum[1]:
         c.font = header_font
@@ -1456,37 +2179,42 @@ def _write_sku_links_inventory_excel(
         "SKU ID",
         "改前库存",
         "改后库存",
-        "结果",
-        "备注",
     ]
+    if action_code == "replenish":
+        headers.append("增量")
+    headers.extend(["结果", "备注"])
     ws.append(headers)
     for c in ws[1]:
         c.font = header_font
     for r in rows:
-        ok = r.get("ok")
-        skipped = r.get("skipped")
-        if skipped:
-            status = "跳过"
-        elif ok is False:
-            status = "失败"
-        elif ok is True:
-            status = "成功"
+        rs = str(r.get("result_status") or "").strip()
+        if rs:
+            status = rs
         else:
-            status = "—"
-        ws.append(
-            [
-                r.get("local_sku"),
-                r.get("seller_sku"),
-                r.get("shop_id"),
-                r.get("shop_name"),
-                r.get("product_id"),
-                r.get("sku_id"),
-                r.get("qty_before"),
-                r.get("qty_after"),
-                status,
-                r.get("error") or "",
-            ]
-        )
+            ok = r.get("ok")
+            skipped = r.get("skipped")
+            if skipped:
+                status = "跳过"
+            elif ok is False:
+                status = "失败"
+            elif ok is True:
+                status = "成功"
+            else:
+                status = "—"
+        row_cells = [
+            r.get("local_sku"),
+            r.get("seller_sku"),
+            r.get("shop_id"),
+            r.get("shop_name"),
+            r.get("product_id"),
+            r.get("sku_id"),
+            r.get("qty_before"),
+            r.get("qty_after"),
+        ]
+        if action_code == "replenish":
+            row_cells.append(r.get("delta"))
+        row_cells.extend([status, r.get("error") or ""])
+        ws.append(row_cells)
 
     for sheet in (ws_sum, ws):
         for col in range(1, sheet.max_column + 1):
@@ -1501,23 +2229,42 @@ def _write_sku_links_inventory_excel(
     wb.save(path)
 
 
+def _feishu_im_file_type(file_name: str) -> str:
+    ext = Path(str(file_name or "")).suffix.lower()
+    mapping = {
+        ".opus": "opus",
+        ".mp4": "mp4",
+        ".pdf": "pdf",
+        ".doc": "doc",
+        ".docx": "doc",
+        ".xls": "xls",
+        ".xlsx": "xls",
+        ".ppt": "ppt",
+        ".pptx": "ppt",
+    }
+    return mapping.get(ext, "stream")
+
+
 def upload_feishu_im_file(path: Path, *, file_name: str) -> str:
     """上传文件到飞书 IM，返回 file_key。"""
     token = get_tenant_access_token()
     if not token:
         raise RuntimeError("empty_feishu_token")
     headers = {"Authorization": f"Bearer {token}"}
+    file_type = _feishu_im_file_type(file_name)
     with path.open("rb") as fh:
         resp = requests.post(
             "https://open.feishu.cn/open-apis/im/v1/files",
             headers=headers,
-            data={"file_type": "stream", "file_name": file_name},
+            data={"file_type": file_type, "file_name": file_name},
             files={"file": (file_name, fh)},
             timeout=120,
         )
     data = resp.json() if resp.content else {}
     if int(data.get("code") or 0) != 0:
-        raise RuntimeError(data.get("msg") or data)
+        raise RuntimeError(
+            f"飞书上传文件失败 code={data.get('code')} msg={data.get('msg') or data}"
+        )
     file_key = str((data.get("data") or {}).get("file_key") or "").strip()
     if not file_key:
         raise RuntimeError("empty_file_key")
@@ -1669,8 +2416,10 @@ def build_sku_links_inventory_notify_text(
     x = dict(extra or {})
     if x.get("rejected_cross_community_count"):
         lines.append(f"跨共同体剔除: {x['rejected_cross_community_count']} 条")
-    if x.get("combo_forced_zero_count"):
-        lines.append(f"组合缺货强制设0: {x['combo_forced_zero_count']} 条")
+    if x.get("combo_skipped_count"):
+        lines.append(f"组合成员缺货跳过: {x['combo_skipped_count']} 条")
+    if x.get("team_skipped_count"):
+        lines.append(f"非当前团队店铺跳过: {x['team_skipped_count']} 条")
     if x.get("incomplete_count"):
         lines.append(f"缺 ID 跳过: {x['incomplete_count']} 条")
     if note:
@@ -1679,6 +2428,40 @@ def build_sku_links_inventory_notify_text(
         lines.append(f"失败原因: {str(error).strip()[:400]}")
     lines.append("请到门户 SKU 链接页 / 库存调整日志核对详情。")
     return "\n".join(lines)
+
+
+def _sku_links_notify_dedupe_key(
+    *,
+    action_code: str,
+    local_sku: str,
+    quantity: int | None,
+    created_by: str,
+    updates: list[dict[str, Any]] | None,
+) -> str:
+    sku = str(local_sku or "").strip().upper()
+    who = str(created_by or "").strip().casefold()
+    qty = int(quantity) if quantity is not None else -1
+    if action_code == "manual_one" and updates:
+        u = updates[0] if isinstance(updates[0], dict) else {}
+        link = "|".join(
+            str(u.get(k) or "").strip()
+            for k in ("shop_id", "product_id", "sku_id")
+        )
+        return f"sku_links_notify:{action_code}:{link}:{qty}:{who}"
+    return f"sku_links_notify:{action_code}:{sku}:{qty}:{who}"
+
+
+def _consume_sku_links_notify_dedupe(key: str) -> bool:
+    """若近期已发过相同通知则返回 True（本次应跳过）。"""
+    from django.core.cache import cache
+
+    ttl = int(getattr(cfg, "FEISHU_SKU_LINKS_NOTIFY_DEDUPE_SEC", 120) or 120)
+    if ttl <= 0:
+        return False
+    if cache.get(key):
+        return True
+    cache.set(key, 1, timeout=ttl)
+    return False
 
 
 def notify_sku_links_inventory_action(
@@ -1700,6 +2483,20 @@ def notify_sku_links_inventory_action(
         return {"ok": True, "skipped": "dry_run", "sent": 0}
     if action_code not in ("manual_one", "bulk_set"):
         return {"ok": True, "skipped": "action", "sent": 0}
+
+    dedupe_key = _sku_links_notify_dedupe_key(
+        action_code=action_code,
+        local_sku=local_sku,
+        quantity=quantity,
+        created_by=created_by,
+        updates=updates,
+    )
+    if _consume_sku_links_notify_dedupe(dedupe_key):
+        print(
+            f"[oversell] SKU链接飞书通知去重跳过 "
+            f"({action_code} {local_sku or '-'} qty={quantity})"
+        )
+        return {"ok": True, "skipped": "dedupe", "sent": 0, "dedupe_key": dedupe_key}
 
     rows = _build_sku_links_detail_rows(
         updates,
@@ -1723,6 +2520,35 @@ def notify_sku_links_inventory_action(
         "seller_sku_count": len({r.get("seller_sku") for r in rows if r.get("seller_sku")}),
     }
 
+    excel_file_key = ""
+    excel_file_name = ""
+    excel_error = ""
+    if use_excel and rows and str(getattr(cfg, "FEISHU_APP_ID", "") or "").strip():
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        sku_part = (local_sku or "multi")[:32].replace("/", "_")
+        excel_file_name = f"库存调整_{action_code}_{sku_part}_{ts}.xlsx"
+        tmp_path = Path(tempfile.gettempdir()) / excel_file_name
+        try:
+            _write_sku_links_inventory_excel(
+                tmp_path,
+                action_code=action_code,
+                local_sku=local_sku,
+                quantity=quantity,
+                created_by=created_by,
+                rows=rows,
+                summary=summary,
+            )
+            excel_file_key = upload_feishu_im_file(tmp_path, file_name=excel_file_name)
+        except Exception as exc:
+            excel_error = str(exc)
+            print(f"[oversell] SKU链接库存 Excel 附件准备/上传失败: {exc}")
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    excel_attached = bool(excel_file_key)
     text = build_sku_links_inventory_notify_text(
         action_code=action_code,
         local_sku=local_sku,
@@ -1734,45 +2560,44 @@ def notify_sku_links_inventory_action(
         note=note,
         error=error,
         extra=extra,
-        include_link_lines=not use_excel,
+        include_link_lines=not excel_attached,
     )
+    if use_excel and not excel_attached:
+        if excel_error:
+            text += f"\nExcel 附件未发送: {excel_error[:300]}"
+        else:
+            text += "\nExcel 附件未发送: 未配置飞书应用或生成失败"
+        if rows:
+            text += "\n（已改为文本链接明细，见上方【链接明细】）"
 
     out: dict[str, Any] = {
         "action_code": action_code,
         "link_count": len(rows),
         "excel": use_excel,
+        "excel_attached": excel_attached,
     }
+    if excel_error:
+        out["excel_error"] = excel_error
     try:
         targets = resolve_feishu_targets(shops)
         text_out = send_feishu_text_chunked(text, targets)
         out.update(text_out)
 
-        if use_excel and rows and str(getattr(cfg, "FEISHU_APP_ID", "") or "").strip():
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            sku_part = (local_sku or "multi")[:32].replace("/", "_")
-            file_name = f"库存调整_{action_code}_{sku_part}_{ts}.xlsx"
-            tmp_path = Path(tempfile.gettempdir()) / file_name
-            try:
-                _write_sku_links_inventory_excel(
-                    tmp_path,
-                    action_code=action_code,
-                    local_sku=local_sku,
-                    quantity=quantity,
-                    created_by=created_by,
-                    rows=rows,
-                    summary=summary,
+        if excel_attached:
+            file_out = send_feishu_file_to_targets(excel_file_key, targets)
+            out["file"] = file_out
+            out["file_name"] = excel_file_name
+            if not file_out.get("ok", True):
+                out["ok"] = False
+                err_txt = "；".join(file_out.get("errors") or [])[:400]
+                print(f"[oversell] SKU链接库存 Excel 消息发送失败: {err_txt}")
+                follow = (
+                    f"【SKU链接·{('批量设库存' if action_code == 'bulk_set' else '手动改库存')}】"
+                    f"Excel 文件消息发送失败，请查收上一条文本明细。"
                 )
-                file_key = upload_feishu_im_file(tmp_path, file_name=file_name)
-                file_out = send_feishu_file_to_targets(file_key, targets)
-                out["file"] = file_out
-                out["file_name"] = file_name
-                if not file_out.get("ok", True):
-                    out["ok"] = False
-            finally:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except Exception:
-                    pass
+                if err_txt:
+                    follow += f"\n原因: {err_txt}"
+                send_feishu_text_chunked(follow, targets)
         out["shop_ids"] = shops
         return out
     except Exception as exc:

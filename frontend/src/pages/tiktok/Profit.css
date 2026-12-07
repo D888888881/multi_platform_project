@@ -37,6 +37,44 @@
   font-size: 14px;
 }
 
+.banner-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: rgba(0, 122, 255, 0.1);
+  color: #0040a8;
+  padding: 14px 18px;
+  border-radius: 12px;
+  margin: 16px 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.detail-loading-banner {
+  margin-top: 0;
+}
+
+.banner-loading-spinner {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border: 2px solid rgba(0, 64, 168, 0.25);
+  border-top-color: #0040a8;
+  border-radius: 50%;
+  animation: profit-spin 0.75s linear infinite;
+}
+
+@keyframes profit-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.profit-pane-list[hidden],
+.profit-pane-detail[hidden] {
+  display: none !important;
+}
+
 .filters-panel {
   margin: 20px 0 8px;
   padding: 16px 18px;

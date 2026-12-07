@@ -2,11 +2,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Pagination from '../../components/Pagination.vue'
+import DateRangePicker from '../../components/DateRangePicker.vue'
 import { api, ApiRequestError, type PortalMessageItem } from '../../api/client'
 import { useAuth } from '../../stores/auth'
 import { useMessages } from '../../stores/messages'
 import { useShop } from '../../stores/shop'
-import { formatBeijingTime } from '../../time'
+import { beijingToday, formatBeijingTime } from '../../time'
 
 type ListingRow = {
   shop_id?: string
@@ -53,12 +54,14 @@ const typeFilter = ref('')
 const categoryFilter = ref('')
 const start = ref('')
 const end = ref('')
+const bjToday = ref(beijingToday())
 const localSku = ref('')
 const localSkuDraft = ref('')
 
 const loading = ref(true)
 const actingId = ref<number | null>(null)
 const refreshingId = ref<number | null>(null)
+const clearAllBusy = ref(false)
 const adjustProgress = ref<{
   messageId: number
   jobId: number
@@ -101,6 +104,33 @@ let listTimer: ReturnType<typeof setInterval> | null = null
 const needsActionCount = computed(
   () => counts.value.pending + counts.value.unread,
 )
+
+async function onClearAllMessages() {
+  if (!isSuperAdmin.value) return
+  const n = needsActionCount.value
+  if (n <= 0) {
+    okMsg.value = '当前没有待处理消息'
+    return
+  }
+  const okConfirm = window.confirm(
+    `确定将可见范围内 ${n} 条待处理消息（待执行 / 未读 / 失败可重试）全部标为已忽略？\n` +
+      '已执行记录不会改动。此操作不可撤销。',
+  )
+  if (!okConfirm) return
+  clearAllBusy.value = true
+  error.value = null
+  okMsg.value = null
+  try {
+    const data = await api.messagesClearAll({ scope: 'actionable' })
+    okMsg.value = `已清空 ${data.dismissed ?? 0} 条待处理消息`
+    page.value = 1
+    await Promise.all([loadList(true), refreshUnread()])
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '清空失败'
+  } finally {
+    clearAllBusy.value = false
+  }
+}
 
 async function loadList(silent = false) {
   if (!silent) loading.value = true
@@ -368,6 +398,12 @@ function typeLabel(t: string) {
   return t === 'command' ? '执行' : '提醒'
 }
 
+function isPartialExecSuccess(m: PortalMessageItem) {
+  if (m.exec_partial_success) return true
+  const er = execResultOf(m)
+  return er?.partial_success === true
+}
+
 function statusLabel(s: string) {
   const map: Record<string, string> = {
     unread: '未读',
@@ -378,6 +414,11 @@ function statusLabel(s: string) {
     failed: '执行失败',
   }
   return map[s] || s
+}
+
+function messageStatusLabel(m: PortalMessageItem) {
+  if (isPartialExecSuccess(m) && m.status === 'executed') return '部分成功'
+  return statusLabel(m.status)
 }
 
 function categoryLabel(c: string) {
@@ -678,6 +719,7 @@ function applyRouteQuery() {
 }
 
 onMounted(async () => {
+  bjToday.value = beijingToday()
   applyRouteQuery()
   await Promise.all([loadShops().catch(() => undefined), loadList()])
   listTimer = setInterval(() => {
@@ -837,14 +879,14 @@ onUnmounted(() => {
             <option value="dismissed">已忽略</option>
           </select>
         </label>
-        <label class="field">
-          <span>开始</span>
-          <input v-model="start" type="date" :max="end || undefined" />
-        </label>
-        <label class="field">
-          <span>结束</span>
-          <input v-model="end" type="date" :min="start || undefined" />
-        </label>
+        <DateRangePicker
+          v-model:start="start"
+          v-model:end="end"
+          label="日期"
+          :max="bjToday"
+          calendar-tz="beijing"
+          clearable
+        />
         <button
           v-if="start || end"
           type="button"
@@ -857,6 +899,16 @@ onUnmounted(() => {
           {{ needsActionCount }} 条待处理 · 列表按优先级排序
           <template v-if="localSku"> · 已筛 SKU「{{ localSku }}」</template>
         </span>
+        <button
+          v-if="isSuperAdmin"
+          type="button"
+          class="btn btn-sm btn-ghost-solid btn-clear-all"
+          :disabled="clearAllBusy || loading || needsActionCount === 0"
+          title="将待执行、未读、失败可重试的消息全部标为已忽略"
+          @click="onClearAllMessages"
+        >
+          {{ clearAllBusy ? '清空中…' : '一键清空待处理' }}
+        </button>
       </div>
     </section>
 
@@ -919,8 +971,14 @@ onUnmounted(() => {
                     {{ typeLabel(m.msg_type) }}
                   </span>
                   <span class="cat-pill">{{ categoryLabel(m.category) }}</span>
-                  <span class="st-pill" :class="`st-${m.status}`">
-                    {{ statusLabel(m.status) }}
+                  <span
+                    class="st-pill"
+                    :class="[
+                      `st-${m.status}`,
+                      isPartialExecSuccess(m) && m.status === 'executed' ? 'st-partial' : '',
+                    ]"
+                  >
+                    {{ messageStatusLabel(m) }}
                   </span>
                 </div>
                 <div
@@ -984,6 +1042,14 @@ onUnmounted(() => {
                 role="alert"
               >
                 执行失败：{{ execError(m) }}
+              </div>
+              <div
+                v-else-if="isPartialExecSuccess(m) && m.status === 'executed'"
+                class="banner-warn exec-err"
+                role="status"
+              >
+                部分成功：绝大多数链接已调整；未成功项请见明细或 Excel。
+                <span v-if="execError(m)">失败原因：{{ execError(m) }}</span>
               </div>
               <div
                 v-else-if="zeroPlan(m)?.warning"

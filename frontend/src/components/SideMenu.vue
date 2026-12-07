@@ -12,6 +12,7 @@ import {
 } from '../stores/platform'
 import { useTabs } from '../stores/tabs'
 import MenuGroupIcon from './MenuGroupIcon.vue'
+import { FINANCE_BLOCKED_MENU_KEYS, tiktokEntryPath } from '../utils/financeAccess'
 
 const router = useRouter()
 const route = useRoute()
@@ -19,38 +20,29 @@ const { menuItems, homePath, platformLabel, platform } = usePlatform()
 const { clearTabs } = useTabs()
 const { hasUnread, badgeText } = useMessages()
 const { hasPendingShopBinds, shopBadgeText } = useNotifications()
-const { isSuperAdmin, isFinance } = useAuth()
+const { isSuperAdmin, isPlatformAdmin, isFinance } = useAuth()
 
-/** 财务可见的叶子菜单 key（分组容器 key 仅用于过滤整组） */
-const FINANCE_MENU_KEYS = new Set([
-  'group-overview',
-  'leaderboard',
-  'shops',
-  'group-inventory',
-  'oversell',
-  'supply',
-  'oversell-skus',
-  'sku-360',
-  'messages',
-  'stockout-logs',
-  'adjustment-logs',
-  'group-fulfillment',
-  'outbound',
-  'profit',
-  'config',
-  'profit-config',
-  'operator-performance-config',
-  'mapping-rules',
-  'seller-sku-maps',
-])
+const isFinanceOnly = computed(
+  () => isFinance.value && !isSuperAdmin.value && platform.value === 'tiktok',
+)
 
 function filterLeaf(item: MenuItem): MenuItem | null {
-  if (item.key === 'home' && !isSuperAdmin.value) return null
-  if (isSuperAdmin.value) return item
-  if (isFinance.value && platform.value === 'tiktok') {
-    return FINANCE_MENU_KEYS.has(item.key) ? item : null
+  if (
+    item.key === 'shop-finance' &&
+    !isSuperAdmin.value &&
+    !isFinance.value
+  ) {
+    return null
   }
+  if (isFinanceOnly.value && FINANCE_BLOCKED_MENU_KEYS.has(item.key)) {
+    return null
+  }
+  if (item.key === 'home' && !isPlatformAdmin.value && !isFinance.value) return null
+  if (isPlatformAdmin.value || isFinanceOnly.value) return item
+  if (item.key === 'supply') return null
+  if (item.key === 'operator-performance-config') return null
   if (item.key === 'profit-config') return null
+  if (item.key === 'zero-whitelist-config') return null
   return item
 }
 
@@ -62,9 +54,6 @@ function filterMenu(items: MenuItem[]): MenuItem[] {
         .map(filterLeaf)
         .filter((x): x is MenuItem => !!x)
       if (!children.length) continue
-      if (isFinance.value && platform.value === 'tiktok' && !FINANCE_MENU_KEYS.has(item.key)) {
-        continue
-      }
       out.push({ ...item, children })
       continue
     }
@@ -77,8 +66,8 @@ function filterMenu(items: MenuItem[]): MenuItem[] {
 const visibleMenu = computed(() => filterMenu(menuItems.value))
 
 const effectiveHomePath = computed(() => {
-  if (platform.value === 'tiktok' && !isSuperAdmin.value) {
-    return '/app/tiktok/leaderboard'
+  if (platform.value === 'tiktok') {
+    return tiktokEntryPath(isPlatformAdmin.value, isFinance.value)
   }
   return homePath.value
 })
@@ -120,7 +109,7 @@ function goHome() {
 <template>
   <aside class="sidebar">
     <div class="brand" @click="goSelect" title="平台选择">
-      <span class="brand-mark">A</span>
+      <img class="brand-logo" src="/brand-logo.png" alt="Alfonso" />
       <div class="brand-meta">
         <span class="brand-text">Alfonso</span>
         <span class="brand-plat">{{ platformLabel }}</span>
@@ -189,11 +178,13 @@ function goHome() {
 }
 
 .brand {
-  height: var(--header-h);
+  height: 80px;
+  min-height: 80px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 16px;
+  gap: 12px;
+  padding: 0 17px;
   cursor: pointer;
   border-bottom: 1px solid var(--border);
   background: transparent;
@@ -204,34 +195,31 @@ function goHome() {
   background: rgba(0, 0, 0, 0.02);
 }
 
-.brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: #1d1d1f;
-  color: #f5f5f7;
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-  font-size: 13px;
+.brand-logo {
+  height: 42px;
+  width: auto;
+  max-width: 72px;
+  object-fit: contain;
   flex-shrink: 0;
+  display: block;
 }
 
 .brand-meta {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  line-height: 1.2;
+  line-height: 1.25;
 }
 
 .brand-text {
-  font-size: 15px;
+  font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.02em;
 }
 
 .brand-plat {
-  font-size: 11px;
+  font-size: 15px;
+  font-weight: 500;
   color: var(--text-secondary);
 }
 

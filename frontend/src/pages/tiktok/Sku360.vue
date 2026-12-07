@@ -198,49 +198,13 @@ onMounted(() => {
   padding: 20px 24px 40px;
 }
 .hero {
-  position: relative;
-  overflow: hidden;
-  border-radius: 20px;
-  padding: 22px;
   margin-bottom: 14px;
-  background:
-    radial-gradient(ellipse 80% 120% at 100% -20%, rgba(88, 86, 214, 0.12), transparent 55%),
-    linear-gradient(165deg, #fbfbfd 0%, #eef2f7 100%);
-  border: 1px solid var(--board-line);
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-.hero-glow {
-  position: absolute;
-  inset: auto -18% -45% auto;
-  width: 240px;
-  height: 240px;
-  background: radial-gradient(circle, rgba(88, 86, 214, 0.1), transparent 70%);
-  pointer-events: none;
 }
 .hero-copy { position: relative; z-index: 1; }
-.eyebrow {
-  margin: 0 0 4px;
-  font-size: 11px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--board-soft);
-}
-.hero h1 {
-  margin: 0 0 6px;
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  font-family: ui-monospace, monospace;
-}
-.hero-desc { margin: 0; font-size: 13px; color: var(--board-soft); }
+.hero-desc { margin: 0; font-size: 12px; }
 .hero-sub {
   margin: 0 0 4px;
-  font-size: 15px;
-  color: #1d1d1f;
+  font-size: 14px;
 }
 .product-tag {
   display: inline-block;

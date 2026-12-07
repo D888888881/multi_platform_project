@@ -13,6 +13,40 @@ def _setup_django() -> None:
     django.setup()
 
 
+_combo_alias_cache: Any = None
+
+
+def _combo_alias_index():
+    """组合库存判定用别名索引（懒加载，与 ComboBundleIndex 缓存同 TTL 失效）。"""
+    global _combo_alias_cache
+    if _combo_alias_cache is None:
+        from .sku_links import _AliasIndex
+
+        _combo_alias_cache = _AliasIndex()
+    return _combo_alias_cache
+
+
+def clear_combo_alias_cache() -> None:
+    global _combo_alias_cache
+    _combo_alias_cache = None
+
+
+def _combo_part_avail(part: str, avail_map: dict[str, int]) -> int:
+    """
+    组合成员有效库存：同共同体成员库存合并，不单看该 local_sku 行快照。
+    例：R001-1-1RZ 自身为 0，但 AFS-R001-1-1RZ 有货 → 仍视为有货。
+    """
+    p = str(part or "").strip()
+    if not p:
+        return 0
+    return int(_combo_alias_index().community_avail(p, avail_map) or 0)
+
+
+def _combo_parts_avails(parts: list[str], avail_map: dict[str, int]) -> dict[str, int]:
+    alias = _combo_alias_index()
+    return {p: int(alias.community_avail(p, avail_map) or 0) for p in parts}
+
+
 class KnownLocalSkuIndex:
     """别名成员 ∪ 库存快照 SKU，避免组合解析逐条 exists()。"""
 
@@ -112,15 +146,17 @@ def combo_link_status(
     parts = resolve_combo_local_parts(seller)
     if len(parts) < 2:
         return {"is_combo_seller": False}
-    avails = {p: int(stock_map.get(p, 0)) for p in parts}
+    avails = _combo_parts_avails(parts, stock_map)
     bundle_avail = min(avails.values()) if avails else 0
     bottleneck = (
         min(avails, key=lambda m: (avails[m], m.lower())) if avails else ""
     )
+    alias = _combo_alias_index()
     return {
         "is_combo_seller": True,
         "combo_local_parts": parts,
         "combo_member_avails": avails,
+        "combo_member_communities": {p: alias.members(p) for p in parts},
         "combo_bundle_avail": bundle_avail,
         "combo_bottleneck": bottleneck,
         "combo_blocked": bundle_avail <= 0,
@@ -164,6 +200,39 @@ def apply_combo_rules_to_plan(
             kept_ok.append(enriched)
     enriched_zero = [enrich_link_with_combo_meta(r, stock_map) for r in to_zero]
     return kept_ok, enriched_zero, moved
+
+
+def combo_member_replenish_ok(
+    seller_sku: str,
+    avail_map: dict[str, int],
+    *,
+    min_stock_exclusive: int = 0,
+) -> dict[str, Any]:
+    """
+    组合卖家 SKU（含 A+B 平铺）：全部成员库存须 > min_stock_exclusive 才允许补货。
+    非组合链接恒为 combo_replenish_ok=True。
+    min_stock_exclusive=0 → 成员 avail>0；=5 → 成员蓝舸库存>5。
+    """
+    parts = resolve_combo_local_parts(seller_sku)
+    if len(parts) < 2:
+        return {"is_combo_seller": False, "combo_replenish_ok": True}
+    avails = _combo_parts_avails(parts, avail_map)
+    bundle_avail = min(avails.values()) if avails else 0
+    bottleneck = (
+        min(avails, key=lambda m: (avails[m], m.lower())) if avails else ""
+    )
+    ok = bundle_avail > int(min_stock_exclusive or 0)
+    alias = _combo_alias_index()
+    return {
+        "is_combo_seller": True,
+        "combo_local_parts": parts,
+        "combo_member_avails": avails,
+        "combo_member_communities": {p: alias.members(p) for p in parts},
+        "combo_bundle_avail": bundle_avail,
+        "combo_bottleneck": bottleneck,
+        "combo_replenish_ok": ok,
+        "combo_blocked": not ok,
+    }
 
 
 def combo_quantity_for_link(
@@ -216,6 +285,7 @@ class ComboBundleIndex:
         cls._cached = None
         cls._cached_at = 0.0
         KnownLocalSkuIndex.clear_cache()
+        clear_combo_alias_cache()
 
     def _ingest_seller(
         self, seller: str, *, known: KnownLocalSkuIndex | None = None
@@ -287,13 +357,15 @@ class ComboBundleIndex:
             b = self.bundles.get(key)
             if not b:
                 continue
-            avails = {m: int(stock_map.get(m, 0)) for m in b.members}
+            avails = _combo_parts_avails(list(b.members), stock_map)
             bundle_avail = min(avails.values()) if avails else 0
             bottleneck = min(avails, key=lambda m: (avails[m], m.lower()))
+            alias = _combo_alias_index()
             out.append(
                 {
                     "members": list(b.members),
                     "member_avails": avails,
+                    "member_communities": {m: alias.members(m) for m in b.members},
                     "bundle_avail": bundle_avail,
                     "bottleneck": bottleneck,
                     "seller_examples": list(b.seller_examples),

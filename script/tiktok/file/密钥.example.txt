@@ -5,5 +5,6 @@ OpenSecret：your_open_secret
 # Open API 的 Token 不能用于门户；过期后需重新登录网页复制
 PortalToken：your_portal_x_token
 
-# 可选；不填则从 Open API 库存记录自动推断
+# 可选；门户库龄 /api/age/query 必填（可从 customer.langex.ltd 订单 JSON 的 entityId 复制）
+# Open API 出库不依赖此项（filter 无效，已按 pack.code 日期客户端筛选）
 EntityId：your_entity_id

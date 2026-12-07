@@ -1,0 +1,12 @@
+; Merge into MySQL 8.0 my.ini [mysqld], then restart MySQL80 service.
+; Example: C:\ProgramData\MySQL\MySQL Server 8.0\my.ini
+;
+; Binlog prefix MY-bin (log_bin=MY) — skip log_bin line if already set.
+
+[mysqld]
+log_bin=MY
+
+; Keep binlog 3 days only (259200 seconds). Default is often 2592000 (30 days).
+binlog_expire_logs_seconds=259200
+
+; max_binlog_size=1073741824

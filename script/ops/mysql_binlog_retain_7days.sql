@@ -1,0 +1,1 @@
+-- Deprecated: use mysql_binlog_retain_3days.sql

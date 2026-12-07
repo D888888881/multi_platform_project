@@ -7,6 +7,7 @@ import Pagination from '../../components/Pagination.vue'
 import ProfitDetailDrawer from '../../components/ProfitDetailDrawer.vue'
 import {
   api,
+  type LeaderboardHourlyOrders,
   type LeaderboardOperatorOption,
   type LeaderboardRow,
 } from '../../api/client'
@@ -39,6 +40,9 @@ let visHandler: (() => void) | null = null
 
 const profitDetailOpen = ref(false)
 const profitDetailShopId = ref('')
+
+const hourlyOrders = ref<LeaderboardHourlyOrders | null>(null)
+const hourlyLoading = ref(false)
 
 const metricLabel = computed(() => {
   if (rankMetric.value === 'today_sales') return '销售额'
@@ -97,7 +101,197 @@ async function load(silent = false) {
   } finally {
     if (!soft) loading.value = false
   }
+  void loadHourlyOrders()
 }
+
+async function loadHourlyOrders() {
+  hourlyLoading.value = true
+  try {
+    hourlyOrders.value = await api.leaderboardHourlyOrders({
+      date: date.value,
+      operator_user_id: operatorFilter.value || undefined,
+    })
+  } catch {
+    hourlyOrders.value = null
+  } finally {
+    hourlyLoading.value = false
+  }
+}
+
+const hourlyPeakLabel = computed(() => {
+  const h = hourlyOrders.value
+  if (h?.peak_hour == null) return '—'
+  return `${String(h.peak_hour).padStart(2, '0')}:00`
+})
+
+const hourlyMinLabel = computed(() => {
+  const h = hourlyOrders.value
+  if (h?.min_hour == null) return '—'
+  return `${String(h.min_hour).padStart(2, '0')}:00`
+})
+
+const hourlyChartOption = computed((): EChartsCoreOption => {
+  const data = hourlyOrders.value
+  if (!data?.hours?.length) return {}
+
+  const peakHour = data.peak_hour
+  const minHour = data.min_hour
+  const showMinMark = minHour != null && minHour !== peakHour
+
+  return {
+    animationDuration: 420,
+    animationEasing: 'cubicOut',
+    grid: { left: 52, right: 20, top: 52, bottom: 40 },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow' },
+      backgroundColor: 'rgba(255,255,255,0.98)',
+      borderColor: 'rgba(0,0,0,0.08)',
+      borderWidth: 1,
+      padding: [10, 14],
+      textStyle: { color: '#1d1d1f', fontSize: 12 },
+      formatter: (params: unknown) => {
+        const rows = Array.isArray(params) ? params : [params]
+        const row = rows[0] as { axisValue?: string; data?: { value?: number; meta?: string } }
+        const val = Number(row?.data?.value ?? 0)
+        const pct = data.tracked_orders
+          ? ((val / data.tracked_orders) * 100).toFixed(1)
+          : '0.0'
+        return [
+          `<strong>${row?.axisValue ?? ''}</strong>`,
+          `订单 <b>${val.toLocaleString()}</b> 单`,
+          `占已解析时段 <b>${pct}%</b>`,
+        ].join('<br/>')
+      },
+    },
+    xAxis: {
+      type: 'category',
+      data: data.hours.map((h) => h.label),
+      axisLabel: {
+        color: '#86868b',
+        fontSize: 10,
+        interval: 1,
+        rotate: 0,
+      },
+      axisLine: { lineStyle: { color: 'rgba(0,0,0,0.08)' } },
+      axisTick: { show: false },
+    },
+    yAxis: {
+      type: 'value',
+      name: '订单数',
+      nameTextStyle: { color: '#86868b', fontSize: 11, padding: [0, 0, 0, 4] },
+      axisLabel: { color: '#86868b', fontSize: 10 },
+      splitLine: { lineStyle: { color: 'rgba(0,0,0,0.06)', type: 'dashed' } },
+    },
+    series: [
+      {
+        name: '订单',
+        type: 'bar',
+        barMaxWidth: 22,
+        data: data.hours.map((h) => {
+          const isPeak = h.hour === peakHour
+          const isMin = showMinMark && h.hour === minHour
+          let color: string | object = {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: '#7eb8e8' },
+              { offset: 1, color: '#4a90c4' },
+            ],
+          }
+          if (isPeak) {
+            color = {
+              type: 'linear',
+              x: 0,
+              y: 0,
+              x2: 0,
+              y2: 1,
+              colorStops: [
+                { offset: 0, color: '#ff6b5a' },
+                { offset: 1, color: '#ff3b30' },
+              ],
+            }
+          } else if (isMin) {
+            color = {
+              type: 'linear',
+              x: 0,
+              y: 0,
+              x2: 0,
+              y2: 1,
+              colorStops: [
+                { offset: 0, color: '#7eb0ff' },
+                { offset: 1, color: '#007aff' },
+              ],
+            }
+          }
+          return {
+            value: h.orders,
+            itemStyle: {
+              color,
+              borderRadius: [4, 4, 0, 0],
+              shadowBlur: isPeak || isMin ? 10 : 0,
+              shadowColor: isPeak
+                ? 'rgba(255,59,48,0.35)'
+                : isMin
+                  ? 'rgba(0,122,255,0.35)'
+                  : 'transparent',
+            },
+            label: {
+              show: isPeak || isMin,
+              position: 'top',
+              distance: 4,
+              fontSize: 10,
+              fontWeight: 700,
+              color: isPeak ? '#ff3b30' : '#007aff',
+              formatter: isPeak ? '峰值' : '低谷',
+            },
+          }
+        }),
+        markPoint: {
+          symbol: 'pin',
+          symbolSize: 42,
+          label: {
+            formatter: (p: { name?: string; value?: number }) =>
+              `${p.name}\n${Number(p.value ?? 0).toLocaleString()}单`,
+            fontSize: 10,
+            fontWeight: 650,
+            color: '#fff',
+            lineHeight: 14,
+          },
+          data: [
+            ...(peakHour != null
+              ? [
+                  {
+                    name: '峰值',
+                    coord: [peakHour, data.peak_orders],
+                    value: data.peak_orders,
+                    itemStyle: { color: '#ff3b30' },
+                  },
+                ]
+              : []),
+            ...(showMinMark && minHour != null
+              ? [
+                  {
+                    name: '低谷',
+                    coord: [minHour, data.min_orders],
+                    value: data.min_orders,
+                    itemStyle: { color: '#007aff' },
+                  },
+                ]
+              : []),
+          ],
+        },
+        emphasis: {
+          focus: 'series',
+          itemStyle: { opacity: 0.92 },
+        },
+      },
+    ],
+  }
+})
 
 const podium = computed(() => {
   const field = rankMetric.value
@@ -558,6 +752,11 @@ function fmt(n: number, digits = 2) {
   })
 }
 
+function fmtPct(n: number | null | undefined) {
+  if (n == null || Number.isNaN(Number(n))) return '—'
+  return `${Number(n).toFixed(2)}%`
+}
+
 function startPolling() {
   pollTimer = setInterval(() => void load(true), POLL_MS)
   visHandler = () => {
@@ -764,7 +963,53 @@ watch([operatorItems, shopItems, date, rankMetric, operatorFilter], setupChartIn
       </div>
     </section>
 
-    <section class="panel fade-up fade-up-d4">
+    <section class="panel hourly-panel fade-up fade-up-d4" :class="{ 'is-loading': hourlyLoading }">
+      <div class="panel-head">
+        <div>
+          <h2>时段订单分布</h2>
+          <p class="muted tiny">
+            业务日 {{ hourlyOrders?.date || date }} · {{ hourlyOrders?.timezone_label || '墨西哥城 (MX)' }} · 24 小时
+          </p>
+        </div>
+        <div v-if="hourlyOrders" class="hourly-badges">
+          <span class="hourly-badge peak">
+            <em>峰值</em>
+            {{ hourlyPeakLabel }}
+            <strong>{{ hourlyOrders.peak_orders.toLocaleString() }}</strong> 单
+          </span>
+          <span
+            v-if="hourlyOrders.min_hour != null && hourlyOrders.min_hour !== hourlyOrders.peak_hour"
+            class="hourly-badge min"
+          >
+            <em>低谷</em>
+            {{ hourlyMinLabel }}
+            <strong>{{ hourlyOrders.min_orders.toLocaleString() }}</strong> 单
+          </span>
+          <span class="hourly-badge total">
+            <em>合计</em>
+            <strong>{{ hourlyOrders.total_orders.toLocaleString() }}</strong> 单
+          </span>
+        </div>
+      </div>
+      <div class="hourly-body">
+        <div class="hourly-chart-wrap">
+          <EChart
+            v-if="hourlyOrders && hourlyOrders.tracked_orders > 0"
+            :key="`hourly-${date}-${operatorFilter}-${hourlyOrders.date}`"
+            :option="hourlyChartOption"
+            height="300px"
+          />
+          <p v-else-if="!hourlyLoading" class="empty muted hourly-empty">
+            暂无时段分布数据（需当日有效订单且含支付时间）
+          </p>
+        </div>
+        <p v-if="hourlyOrders && hourlyOrders.untracked_orders > 0" class="hourly-foot muted tiny">
+          {{ hourlyOrders.untracked_orders.toLocaleString() }} 单缺少可解析支付时间，未计入柱状图
+        </p>
+      </div>
+    </section>
+
+    <section class="panel fade-up fade-up-d5">
       <div class="panel-head">
         <div>
           <h2>榜单明细</h2>
@@ -837,13 +1082,15 @@ watch([operatorItems, shopItems, date, rankMetric, operatorFilter], setupChartIn
               <th>销售额</th>
               <th>毛利</th>
               <th>毛利率</th>
+              <th>退货率</th>
+              <th>ROI</th>
               <th>订单</th>
               <th>客单价</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="!loading && sortedDetailRows.length === 0">
-              <td colspan="12" class="muted">
+              <td colspan="11" class="muted">
                 {{
                   shopQuery.trim() && detailDim === 'shop'
                     ? '没有匹配的店铺，请调整关键词'
@@ -898,6 +1145,8 @@ watch([operatorItems, shopItems, date, rankMetric, operatorFilter], setupChartIn
               <td class="num">{{ fmt(r.today_sales) }}</td>
               <td class="num">{{ fmt(r.today_profit) }}</td>
               <td class="num">{{ fmt(r.profit_rate) }}%</td>
+              <td class="num">{{ fmtPct(r.refund_rate) }}</td>
+              <td class="num">{{ fmtPct(r.roi) }}</td>
               <td class="num">{{ r.today_orders }}</td>
               <td class="num">{{ fmt(r.avg_order_sales) }}</td>
             </tr>
@@ -1658,6 +1907,9 @@ watch([operatorItems, shopItems, date, rankMetric, operatorFilter], setupChartIn
 .fade-up-d4 {
   animation-delay: 0.24s;
 }
+.fade-up-d5 {
+  animation-delay: 0.3s;
+}
 
 @media (max-width: 980px) {
   .kpi-strip {
@@ -1681,5 +1933,78 @@ watch([operatorItems, shopItems, date, rankMetric, operatorFilter], setupChartIn
   .kpi-strip {
     grid-template-columns: 1fr 1fr;
   }
+}
+
+.hourly-panel.is-loading {
+  opacity: 0.72;
+}
+.hourly-panel .panel-head {
+  background: linear-gradient(180deg, rgba(0, 113, 227, 0.05) 0%, #fbfbfd 72%, #fff 100%);
+}
+.hourly-body {
+  padding: 12px 16px 14px;
+}
+.hourly-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hourly-badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid transparent;
+}
+.hourly-badge em {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 650;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: #fff;
+}
+.hourly-badge strong {
+  font-weight: 750;
+}
+.hourly-badge.peak {
+  background: rgba(255, 59, 48, 0.08);
+  border-color: rgba(255, 59, 48, 0.18);
+  color: #c9342a;
+}
+.hourly-badge.peak em {
+  background: #ff3b30;
+}
+.hourly-badge.min {
+  background: rgba(0, 122, 255, 0.08);
+  border-color: rgba(0, 122, 255, 0.18);
+  color: #0066d6;
+}
+.hourly-badge.min em {
+  background: #007aff;
+}
+.hourly-badge.total {
+  background: rgba(0, 0, 0, 0.04);
+  border-color: rgba(0, 0, 0, 0.08);
+  color: var(--board-ink);
+}
+.hourly-badge.total em {
+  background: #636366;
+}
+.hourly-chart-wrap {
+  min-height: 300px;
+}
+.hourly-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  margin: 0;
+}
+.hourly-foot {
+  margin: 8px 0 0;
 }
 </style>

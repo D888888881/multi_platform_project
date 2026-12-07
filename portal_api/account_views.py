@@ -7,7 +7,7 @@ import json
 from datetime import date, timedelta
 
 from django.contrib.auth import authenticate, get_user_model, login, logout
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, F, Max, Q, Sum
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods
@@ -16,10 +16,16 @@ from accounts.authz import (
     can_view_all_shops,
     is_finance,
     is_super_admin,
+    is_team_admin,
     require_login,
+    require_operator_performance_config_admin,
     require_super_admin,
     require_super_or_finance,
     serialize_user,
+    team_label,
+    overview_visible_shop_ids,
+    team_member_user_ids,
+    user_team,
     visible_shop_ids,
 )
 from accounts.captcha_util import create_captcha, verify_captcha
@@ -42,6 +48,8 @@ User = get_user_model()
 
 # 未付款：保留订单行，但不计入销售额 / 毛利
 UNPAID_STATUSES = ("UNPAID", "ON_HOLD", "待付款", "挂起")
+CANCELLED_STATUSES = ("CANCELLED", "已取消")
+INACTIVE_ORDER_STATUSES = CANCELLED_STATUSES + UNPAID_STATUSES
 # OrderLine 未映射 / 出库未匹配：ProfitOrder 仍写入，聚合时排除
 PROFIT_CALC_VERSION_UNMAPPED = "v1-unmapped"
 PROFIT_CALC_VERSION_NO_OUTBOUND = "v1-no-outbound"
@@ -148,6 +156,21 @@ def _is_unpaid_status(status: str | None) -> bool:
     if s in UNPAID_STATUSES:
         return True
     return s.upper() in {"UNPAID", "ON_HOLD"}
+
+
+def _is_inactive_order_status(status: str | None) -> bool:
+    s = str(status or "").strip()
+    if not s:
+        return False
+    if s in INACTIVE_ORDER_STATUSES:
+        return True
+    return s.upper() in {"CANCELLED", "UNPAID", "ON_HOLD"}
+
+
+def _profit_detail_active_only(request) -> bool:
+    """毛利明细默认仅有效单；include_inactive=1 时含取消/未付。"""
+    raw = (request.GET.get("include_inactive") or "").strip().lower()
+    return raw not in ("1", "true", "yes")
 
 
 def _sum_sales_excl_unpaid():
@@ -409,6 +432,29 @@ def _paginate_list(items: list, page: int, page_size: int) -> tuple[list, int]:
     page_size = max(1, min(int(page_size or 50), 200))
     start_idx = (page - 1) * page_size
     return items[start_idx : start_idx + page_size], total
+
+
+def _parse_list_page(request, *, default_page_size: int = 20) -> tuple[int, int]:
+    try:
+        page = max(int(request.GET.get("page") or 1), 1)
+    except ValueError:
+        page = 1
+    try:
+        page_size = min(
+            max(int(request.GET.get("page_size") or default_page_size), 1), 100
+        )
+    except ValueError:
+        page_size = default_page_size
+    return page, page_size
+
+
+def _list_page_response(items: list, *, page: int, page_size: int, total: int) -> dict:
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
 
 
 def _build_product_dimension_stats(
@@ -763,6 +809,7 @@ def auth_register(request):
     email = str(data.get("email") or "").strip().lower()
     display_name = str(data.get("display_name") or "").strip() or username
     operator_type = str(data.get("operator_type") or OperatorProfile.TYPE_GENERAL)
+    team = str(data.get("team") or "").strip()
     email_code = str(data.get("email_code") or "").strip()
     captcha_key = str(data.get("captcha_key") or "")
     captcha_code = str(data.get("captcha_code") or "")
@@ -785,6 +832,16 @@ def auth_register(request):
     if User.objects.filter(email__iexact=email).exists():
         return fail("邮箱已注册")
 
+    team_required = operator_type in (
+        OperatorProfile.TYPE_SHOP,
+        OperatorProfile.TYPE_GENERAL,
+    )
+    if team_required:
+        if team not in (OperatorProfile.TEAM_HONGGE, OperatorProfile.TEAM_LIPING):
+            return fail("请选择所属团队（TikTok团队 / 多平台团队）")
+    else:
+        team = ""
+
     # 财务类型：角色为 finance；其余为运营
     if operator_type == OperatorProfile.TYPE_FINANCE:
         role = OperatorProfile.ROLE_FINANCE
@@ -804,6 +861,7 @@ def auth_register(request):
         user=user,
         role=role,
         operator_type=operator_type,
+        team=team,
         status=OperatorProfile.ST_PENDING,
         display_name=display_name,
         updated_at=timezone.now(),
@@ -933,12 +991,15 @@ def auth_profile_update(request):
 
 @require_GET
 @require_super_admin
-def auth_pending_registrations(_request):
+def auth_pending_registrations(request):
+    page, page_size = _parse_list_page(request)
     qs = (
         OperatorProfile.objects.filter(status=OperatorProfile.ST_PENDING)
         .select_related("user")
         .order_by("id")
     )
+    total = qs.count()
+    offset = (page - 1) * page_size
     items = [
         {
             "user_id": p.user_id,
@@ -951,31 +1012,32 @@ def auth_pending_registrations(_request):
             ),
             "role": p.role,
             "role_label": dict(OperatorProfile.ROLE_CHOICES).get(p.role, ""),
+            "team": p.team or "",
+            "team_label": p.team_label(),
             "created_at": p.created_at.isoformat() if p.created_at else None,
         }
-        for p in qs
+        for p in qs[offset : offset + page_size]
     ]
-    return ok({"items": items, "total": len(items)})
+    return ok(_list_page_response(items, page=page, page_size=page_size, total=total))
 
 
 @require_GET
 @require_super_admin
 def auth_registration_history(request):
     """注册审批记录（已通过 / 已拒绝）。"""
-    try:
-        limit = min(max(int(request.GET.get("limit") or 50), 1), 200)
-    except ValueError:
-        return fail("limit must be an integer", status=400)
+    page, page_size = _parse_list_page(request)
     qs = (
         OperatorProfile.objects.filter(
             status__in=(OperatorProfile.ST_APPROVED, OperatorProfile.ST_REJECTED)
         )
         .exclude(reviewed_at__isnull=True)
         .select_related("user", "reviewed_by")
-        .order_by("-reviewed_at", "-id")[:limit]
+        .order_by("-reviewed_at", "-id")
     )
+    total = qs.count()
+    offset = (page - 1) * page_size
     items = []
-    for p in qs:
+    for p in qs[offset : offset + page_size]:
         reviewer = p.reviewed_by
         items.append(
             {
@@ -998,20 +1060,23 @@ def auth_registration_history(request):
                 "created_at": p.created_at.isoformat() if p.created_at else None,
             }
         )
-    return ok({"items": items, "total": len(items)})
+    return ok(_list_page_response(items, page=page, page_size=page_size, total=total))
 
 
 @require_GET
 @require_super_admin
-def auth_users_list(_request):
-    """用户管理列表（超管）。"""
+def auth_users_list(request):
+    """用户管理列表（超管）；待审批注册请走注册审批页，此处默认不含 pending。"""
+    page, page_size = _parse_list_page(request)
     qs = (
         OperatorProfile.objects.select_related("user")
-        .all()
+        .exclude(status=OperatorProfile.ST_PENDING)
         .order_by("-created_at", "id")
     )
+    total = qs.count()
+    offset = (page - 1) * page_size
     items = []
-    for p in qs:
+    for p in qs[offset : offset + page_size]:
         u = p.user
         shop_ids = list(
             ShopAssignment.objects.filter(user=u).values_list("shop_id", flat=True)
@@ -1032,13 +1097,16 @@ def auth_users_list(_request):
                 "status_label": dict(OperatorProfile.STATUS_CHOICES).get(p.status, ""),
                 "is_active": bool(u.is_active),
                 "is_super_admin": bool(p.is_super_admin),
+                "is_team_admin": bool(p.is_team_admin),
+                "team": p.team or "",
+                "team_label": p.team_label(),
                 "shop_ids": [str(x) for x in shop_ids],
                 "shop_count": len(shop_ids),
                 "created_at": p.created_at.isoformat() if p.created_at else None,
                 "last_login": u.last_login.isoformat() if u.last_login else None,
             }
         )
-    return ok({"items": items, "total": len(items)})
+    return ok(_list_page_response(items, page=page, page_size=page_size, total=total))
 
 
 @csrf_exempt
@@ -1101,6 +1169,56 @@ def auth_user_delete(request, user_id: int):
     username = profile.user.username
     profile.user.delete()
     return ok({"deleted": True, "user_id": user_id, "username": username})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_super_admin
+def auth_user_set_role(request, user_id: int):
+    """超管分配角色：运营 / 团队管理员 / 财务（不可改超级管理员）。"""
+    data = _body(request)
+    role = str(data.get("role") or "").strip()
+    team = str(data.get("team") or "").strip()
+    valid_roles = {
+        OperatorProfile.ROLE_OPERATOR,
+        OperatorProfile.ROLE_TEAM_ADMIN,
+        OperatorProfile.ROLE_FINANCE,
+    }
+    if role not in valid_roles:
+        return fail("role 须为 operator / team_admin / finance", status=400)
+    if user_id == request.user.id:
+        return fail("不能修改自己的角色", status=400)
+
+    profile = (
+        OperatorProfile.objects.select_related("user").filter(user_id=user_id).first()
+    )
+    if profile is None:
+        return fail("用户不存在", status=404)
+    if profile.is_super_admin:
+        return fail("不能修改超级管理员角色", status=400)
+
+    if role == OperatorProfile.ROLE_TEAM_ADMIN:
+        if team not in (OperatorProfile.TEAM_HONGGE, OperatorProfile.TEAM_LIPING):
+            return fail("团队管理员须指定 team（hongge / liping）", status=400)
+        profile.team = team
+    elif role == OperatorProfile.ROLE_OPERATOR:
+        if team in (OperatorProfile.TEAM_HONGGE, OperatorProfile.TEAM_LIPING):
+            profile.team = team
+    else:
+        profile.team = ""
+
+    profile.role = role
+    profile.updated_at = timezone.now()
+    profile.save(update_fields=["role", "team", "updated_at"])
+    return ok(
+        {
+            "user_id": user_id,
+            "role": profile.role,
+            "role_label": dict(OperatorProfile.ROLE_CHOICES).get(profile.role, ""),
+            "team": profile.team or "",
+            "team_label": profile.team_label(),
+        }
+    )
 
 
 @csrf_exempt
@@ -1271,8 +1389,8 @@ def shops_manage_list(request):
             "is_super_admin": is_super_admin(request.user),
             "can_edit_finance_fields": can_edit,
             "team_options": [
-                {"value": Shop.TEAM_HONGGE, "label": "红哥团队"},
-                {"value": Shop.TEAM_LIPING, "label": "李平团队"},
+                {"value": Shop.TEAM_HONGGE, "label": "TikTok团队"},
+                {"value": Shop.TEAM_LIPING, "label": "多平台团队"},
             ],
         }
     )
@@ -1483,7 +1601,7 @@ def shops_bind_review(request, request_id: int):
 @require_http_methods(["POST"])
 @require_super_admin
 def shops_admin_assign(request):
-    """超管主动分配店铺给运营。"""
+    """超管主动分配店铺给运营或团队管理员。"""
     data = _body(request)
     shop_id = str(data.get("shop_id") or "").strip()
     user_id = data.get("user_id")
@@ -1498,7 +1616,17 @@ def shops_admin_assign(request):
         return fail("用户不存在", status=404)
     profile = getattr(user, "operator_profile", None)
     if profile is None or profile.status != OperatorProfile.ST_APPROVED:
-        return fail("只能分配给已审批通过的运营")
+        return fail("只能分配给已审批通过的用户")
+    if profile.role not in (
+        OperatorProfile.ROLE_OPERATOR,
+        OperatorProfile.ROLE_TEAM_ADMIN,
+    ):
+        return fail("只能分配给运营或团队管理员")
+    if profile.role == OperatorProfile.ROLE_TEAM_ADMIN:
+        shop_team = str(shop.team or "").strip()
+        admin_team = str(profile.team or "").strip()
+        if shop_team and admin_team and shop_team != admin_team:
+            return fail("该店铺不属于该团队管理员的团队")
 
     # 取消相关 pending；若店已绑定他人则先解绑再分配
     ShopBindRequest.objects.filter(
@@ -1541,7 +1669,10 @@ def shops_operators_list(_request):
     qs = (
         OperatorProfile.objects.filter(
             status=OperatorProfile.ST_APPROVED,
-            role=OperatorProfile.ROLE_OPERATOR,
+            role__in=(
+                OperatorProfile.ROLE_OPERATOR,
+                OperatorProfile.ROLE_TEAM_ADMIN,
+            ),
         )
         .select_related("user")
         .order_by("user__username")
@@ -1560,6 +1691,10 @@ def shops_operators_list(_request):
                 "username": p.user.username,
                 "display_name": p.display_name or p.user.username,
                 "operator_type": p.operator_type,
+                "role": p.role,
+                "role_label": dict(OperatorProfile.ROLE_CHOICES).get(p.role, ""),
+                "team": p.team or "",
+                "team_label": p.team_label(),
                 "shop_ids": shop_ids,
                 "shop_id": shop_ids[0] if shop_ids else None,
             }
@@ -1612,6 +1747,10 @@ def _shop_day_stats_batch(shop_ids: list[str], day: str) -> dict[str, dict]:
         "orders": 0,
         "sales": 0.0,
         "profit": 0.0,
+        "refund": 0.0,
+        "sales_value": 0.0,
+        "refund_rate": None,
+        "roi": None,
         "profit_ready": False,
         "sales_source": "none",
     }
@@ -1636,6 +1775,10 @@ def _shop_day_stats_batch(shop_ids: list[str], day: str) -> dict[str, dict]:
         .annotate(
             sales=_sum_sales_excl_unpaid(),
             profit=_sum_profit_excl_unpaid(),
+            refund=_sum_refund_excl_unpaid(),
+            sales_value=_sum_field_excl_unpaid(
+                F("purchase_cost_total") + F("headway_cost_total")
+            ),
             orders=Count("id"),
         )
     ):
@@ -1644,10 +1787,18 @@ def _shop_day_stats_batch(shop_ids: list[str], day: str) -> dict[str, dict]:
             continue
         profit_rows = int(row["orders"] or 0)
         if profit_rows > 0:
+            sales = float(row["sales"] or 0)
+            profit = float(row["profit"] or 0)
+            refund = float(row["refund"] or 0)
+            sales_value = float(row["sales_value"] or 0)
             out[sid].update(
                 {
-                    "sales": float(row["sales"] or 0),
-                    "profit": float(row["profit"] or 0),
+                    "sales": sales,
+                    "profit": profit,
+                    "refund": refund,
+                    "sales_value": sales_value,
+                    "refund_rate": _pct_ratio(refund, sales),
+                    "roi": _pct_ratio(profit, sales_value),
                     "profit_ready": True,
                     "sales_source": "profit",
                 }
@@ -1738,6 +1889,9 @@ def _daily_trend_for_shops(shop_ids: list[str], start: str, end: str) -> list[di
                     "profit": 0.0,
                     "orders": 0,
                     "sales_value": 0.0,
+                    "refund": 0.0,
+                    "profit_rate": None,
+                    "refund_rate": None,
                     "roi": None,
                 }
             )
@@ -1761,6 +1915,7 @@ def _daily_trend_for_shops(shop_ids: list[str], start: str, end: str) -> list[di
         .annotate(
             sales=_sum_sales_excl_unpaid(),
             profit=_sum_profit_excl_unpaid(),
+            refund=_sum_refund_excl_unpaid(),
             sales_value=_sum_field_excl_unpaid(sales_value_expr),
             orders=Count("id"),
         )
@@ -1775,6 +1930,7 @@ def _daily_trend_for_shops(shop_ids: list[str], start: str, end: str) -> list[di
             continue
         sales = round(float(row["sales"] or 0), 2)
         profit = round(float(row["profit"] or 0), 2)
+        refund = round(float(row["refund"] or 0), 2)
         sales_value = round(float(row["sales_value"] or 0), 2)
         by_day[d] = {
             "date": d,
@@ -1782,6 +1938,9 @@ def _daily_trend_for_shops(shop_ids: list[str], start: str, end: str) -> list[di
             "profit": profit,
             "orders": int(row["orders"] or 0),
             "sales_value": sales_value,
+            "refund": refund,
+            "profit_rate": _pct_ratio(profit, sales),
+            "refund_rate": _pct_ratio(refund, sales),
             "roi": _pct_ratio(profit, sales_value),
         }
 
@@ -1798,6 +1957,9 @@ def _daily_trend_for_shops(shop_ids: list[str], start: str, end: str) -> list[di
                     "profit": 0.0,
                     "orders": 0,
                     "sales_value": 0.0,
+                    "refund": 0.0,
+                    "profit_rate": None,
+                    "refund_rate": None,
                     "roi": None,
                 },
             )
@@ -1823,7 +1985,7 @@ def home_shop_stats(request):
 
     start_7 = (biz_d - timedelta(days=6)).isoformat()
     start_30 = (biz_d - timedelta(days=29)).isoformat()
-    shop_ids = visible_shop_ids(request.user)
+    shop_ids = overview_visible_shop_ids(request.user)
     shops_qs = Shop.objects.filter(enabled=True)
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
@@ -1871,6 +2033,8 @@ def home_shop_stats(request):
                 "d7_orders": int(profit_7.get("orders") or 0),
                 "d7_sales": round(float(profit_7.get("sales") or 0), 2),
                 "d7_profit": round(float(profit_7.get("profit") or 0), 2),
+                "refund_rate": today_stats.get("refund_rate"),
+                "roi": today_stats.get("roi"),
             }
         )
 
@@ -1991,24 +2155,31 @@ def _aggregate_trend_points(
                 "profit": 0.0,
                 "orders": 0,
                 "sales_value": 0.0,
+                "refund": 0.0,
             }
             order.append(key)
         buckets[key]["sales"] += float(p.get("sales") or 0)
         buckets[key]["profit"] += float(p.get("profit") or 0)
         buckets[key]["orders"] += int(p.get("orders") or 0)
         buckets[key]["sales_value"] += float(p.get("sales_value") or 0)
+        buckets[key]["refund"] += float(p.get("refund") or 0)
     out: list[dict] = []
     for key in sorted(order):
         row = buckets[key]
         profit = round(row["profit"], 2)
+        sales = round(row["sales"], 2)
+        refund = round(row["refund"], 2)
         sales_value = round(row["sales_value"], 2)
         out.append(
             {
                 "date": row["date"],
-                "sales": round(row["sales"], 2),
+                "sales": sales,
                 "profit": profit,
                 "orders": row["orders"],
                 "sales_value": sales_value,
+                "refund": refund,
+                "profit_rate": _pct_ratio(profit, sales),
+                "refund_rate": _pct_ratio(refund, sales),
                 "roi": _pct_ratio(profit, sales_value),
             }
         )
@@ -2020,18 +2191,99 @@ def _trend_totals(points: list[dict]) -> dict:
     profit = round(sum(float(p.get("profit") or 0) for p in points), 2)
     orders = sum(int(p.get("orders") or 0) for p in points)
     sales_value = round(sum(float(p.get("sales_value") or 0) for p in points), 2)
+    refund = round(sum(float(p.get("refund") or 0) for p in points), 2)
     profit_rate = round(profit / sales * 100, 1) if sales > 0 else None
+    refund_rate = round(refund / sales * 100, 1) if sales > 0 else None
     avg_order_sales = round(sales / orders, 2) if orders else 0.0
     roi = _pct_ratio(profit, sales_value)
+    day_count = max(1, len(points))
     return {
         "sales": sales,
         "profit": profit,
         "orders": orders,
         "sales_value": sales_value,
+        "refund": refund,
         "profit_rate": profit_rate,
+        "refund_rate": refund_rate,
         "avg_order_sales": avg_order_sales,
         "roi": roi,
+        "day_count": day_count,
     }
+
+
+def _trend_daily_averages(points: list[dict], totals: dict) -> dict:
+    """区间日均：金额/单量按天数均分；率类按有点的日简单平均。"""
+    day_count = max(1, int(totals.get("day_count") or len(points) or 1))
+
+    def _avg_rate(key: str) -> float | None:
+        vals = [
+            float(p[key])
+            for p in points
+            if p.get(key) is not None and str(p.get(key) or "") != ""
+        ]
+        if not vals:
+            return totals.get(key)
+        return round(sum(vals) / len(vals), 1)
+
+    avg_order_vals = [
+        round(float(p.get("sales") or 0) / int(p.get("orders") or 1), 2)
+        for p in points
+        if int(p.get("orders") or 0) > 0
+    ]
+    return {
+        "sales": round(float(totals.get("sales") or 0) / day_count, 2),
+        "profit": round(float(totals.get("profit") or 0) / day_count, 2),
+        "orders": round(float(totals.get("orders") or 0) / day_count, 1),
+        "refund": round(float(totals.get("refund") or 0) / day_count, 2),
+        "profit_rate": _avg_rate("profit_rate"),
+        "refund_rate": _avg_rate("refund_rate"),
+        "roi": _avg_rate("roi"),
+        "avg_order_sales": (
+            round(sum(avg_order_vals) / len(avg_order_vals), 2)
+            if avg_order_vals
+            else totals.get("avg_order_sales")
+        ),
+        "day_count": day_count,
+    }
+
+
+def _apply_live_mexico_today(
+    daily: list[dict], visible_ids: list[str], mexico_today: str
+) -> None:
+    """将 daily 中「今天」一点替换为与首页 KPI 一致的实时汇总。"""
+    if not daily:
+        return
+    day_stats = _shop_day_stats_batch(visible_ids, mexico_today)
+    live_sales = sum(float((day_stats.get(sid) or {}).get("sales") or 0) for sid in visible_ids)
+    live_profit = sum(float((day_stats.get(sid) or {}).get("profit") or 0) for sid in visible_ids)
+    live_orders = sum(int((day_stats.get(sid) or {}).get("orders") or 0) for sid in visible_ids)
+    for p in daily:
+        if str(p.get("date") or "")[:10] == mexico_today:
+            p["sales"] = round(live_sales, 2)
+            p["profit"] = round(live_profit, 2)
+            p["orders"] = live_orders
+            from django.db.models import F
+
+            sv_row = ProfitOrder.objects.filter(
+                shop_id__in=visible_ids, create_date=mexico_today
+            ).aggregate(
+                sales_value=_sum_field_excl_unpaid(
+                    F("purchase_cost_total") + F("headway_cost_total")
+                ),
+                refund=_sum_refund_excl_unpaid(),
+            )
+            live_sv = round(float(sv_row.get("sales_value") or 0), 2)
+            live_refund = round(float(sv_row.get("refund") or 0), 2)
+            p["sales_value"] = live_sv
+            p["refund"] = live_refund
+            p["profit_rate"] = _pct_ratio(live_profit, live_sales)
+            p["refund_rate"] = _pct_ratio(live_refund, live_sales)
+            p["roi"] = _pct_ratio(live_profit, live_sv)
+            break
+
+
+def _month_start_iso(day_iso: str) -> str:
+    return f"{str(day_iso)[:7]}-01"
 
 
 def _month_bounds(period_month: str) -> tuple[str, str]:
@@ -2100,39 +2352,33 @@ def home_performance_trend(request):
     if granularity not in {"day", "week", "month"}:
         granularity = "day"
 
-    shop_ids = visible_shop_ids(request.user)
+    shop_ids = overview_visible_shop_ids(request.user)
     shops_qs = Shop.objects.filter(enabled=True)
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
     visible_ids = [s.shop_id for s in shops_qs]
 
     daily = _daily_trend_for_shops(visible_ids, start, end)
-    if end == mexico_today and daily:
-        day_stats = _shop_day_stats_batch(visible_ids, mexico_today)
-        live_sales = sum(float((day_stats.get(sid) or {}).get("sales") or 0) for sid in visible_ids)
-        live_profit = sum(float((day_stats.get(sid) or {}).get("profit") or 0) for sid in visible_ids)
-        live_orders = sum(int((day_stats.get(sid) or {}).get("orders") or 0) for sid in visible_ids)
-        for p in daily:
-            if str(p.get("date") or "")[:10] == mexico_today:
-                p["sales"] = round(live_sales, 2)
-                p["profit"] = round(live_profit, 2)
-                p["orders"] = live_orders
-                from django.db.models import F
-
-                sv_row = ProfitOrder.objects.filter(
-                    shop_id__in=visible_ids, create_date=mexico_today
-                ).aggregate(
-                    sales_value=_sum_field_excl_unpaid(
-                        F("purchase_cost_total") + F("headway_cost_total")
-                    )
-                )
-                live_sv = round(float(sv_row.get("sales_value") or 0), 2)
-                p["sales_value"] = live_sv
-                p["roi"] = _pct_ratio(live_profit, live_sv)
-                break
+    if end == mexico_today:
+        _apply_live_mexico_today(daily, visible_ids, mexico_today)
 
     points = _aggregate_trend_points(daily, granularity)
     totals = _trend_totals(points)
+    daily_avg = _trend_daily_averages(points, totals)
+    daily_avg_basis = "range"
+    daily_avg_range = {"start": start, "end": end}
+
+    # 单天视图：日均展示该日所在自然月 MTD 日均（避免与当日/单日总量重复）
+    if start == end:
+        month_start = _month_start_iso(end)
+        mtd_daily = _daily_trend_for_shops(visible_ids, month_start, end)
+        if end == mexico_today:
+            _apply_live_mexico_today(mtd_daily, visible_ids, mexico_today)
+        mtd_points = _aggregate_trend_points(mtd_daily, "day")
+        mtd_totals = _trend_totals(mtd_points)
+        daily_avg = _trend_daily_averages(mtd_points, mtd_totals)
+        daily_avg_basis = "month_mtd"
+        daily_avg_range = {"start": month_start, "end": end}
 
     span_days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
     prev_end = date.fromisoformat(start) - timedelta(days=1)
@@ -2158,6 +2404,13 @@ def home_performance_trend(request):
             return None
         return _delta_pct(float(cur), float(prev))
 
+    def _delta_pct_abs_base(cur: float, prev: float) -> float | None:
+        """退款等可能为负：分母取绝对值。"""
+        base = abs(float(prev))
+        if base <= 0:
+            return None
+        return round((float(cur) - float(prev)) / base * 100, 1)
+
     compare = {
         "sales_change_pct": _delta_pct(totals["sales"], prev_totals["sales"]),
         "profit_change_pct": _delta_pct(totals["profit"], prev_totals["profit"]),
@@ -2166,6 +2419,17 @@ def home_performance_trend(request):
             totals.get("profit_rate"), prev_totals.get("profit_rate")
         ),
         "roi_change_pct": _delta_pct_optional(totals.get("roi"), prev_totals.get("roi")),
+        "avg_order_sales_change_pct": _delta_pct(
+            float(totals.get("avg_order_sales") or 0),
+            float(prev_totals.get("avg_order_sales") or 0),
+        ),
+        "refund_change_pct": _delta_pct_abs_base(
+            float(totals.get("refund") or 0),
+            float(prev_totals.get("refund") or 0),
+        ),
+        "refund_rate_change_pp": _delta_pp(
+            totals.get("refund_rate"), prev_totals.get("refund_rate")
+        ),
     }
 
     wow_end_d = date.fromisoformat(end) - timedelta(days=7)
@@ -2185,6 +2449,17 @@ def home_performance_trend(request):
             totals.get("profit_rate"), wow_totals.get("profit_rate")
         ),
         "roi_change_pct": _delta_pct_optional(totals.get("roi"), wow_totals.get("roi")),
+        "avg_order_sales_change_pct": _delta_pct(
+            float(totals.get("avg_order_sales") or 0),
+            float(wow_totals.get("avg_order_sales") or 0),
+        ),
+        "refund_change_pct": _delta_pct_abs_base(
+            float(totals.get("refund") or 0),
+            float(wow_totals.get("refund") or 0),
+        ),
+        "refund_rate_change_pp": _delta_pp(
+            totals.get("refund_rate"), wow_totals.get("refund_rate")
+        ),
         "ref_start": wow_start_d.isoformat(),
         "ref_end": wow_end_d.isoformat(),
     }
@@ -2197,6 +2472,9 @@ def home_performance_trend(request):
             "mexico_today": mexico_today,
             "points": points,
             "totals": totals,
+            "daily_avg": daily_avg,
+            "daily_avg_basis": daily_avg_basis,
+            "daily_avg_range": daily_avg_range,
             "compare": compare,
             "compare_wow": compare_wow,
         }
@@ -2222,7 +2500,7 @@ def home_operator_performance(request):
     if range_end < month_start:
         range_end = month_start
 
-    shop_ids = visible_shop_ids(request.user)
+    shop_ids = overview_visible_shop_ids(request.user)
     shops_qs = Shop.objects.filter(enabled=True)
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
@@ -2234,7 +2512,23 @@ def home_operator_performance(request):
         for t in OperatorPerformanceTarget.objects.filter(period_month=period)
     }
 
-    all_uids = set(actual_map.keys()) | set(targets.keys())
+    mine_only = str(request.GET.get("mine") or "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    scoped_ids = None if mine_only else team_member_user_ids(request.user)
+
+    if mine_only:
+        self_id = int(getattr(request.user, "id", 0) or 0)
+        all_uids = {self_id} if self_id else set()
+    elif scoped_ids is not None:
+        all_uids = (
+            {uid for uid in set(actual_map.keys()) | set(targets.keys()) if uid in scoped_ids}
+            | scoped_ids
+        )
+    else:
+        all_uids = set(actual_map.keys()) | set(targets.keys())
     items = []
     for uid in all_uids:
         actual = actual_map.get(uid) or {}
@@ -2280,38 +2574,41 @@ def home_operator_performance(request):
 
     items.sort(key=lambda x: (-(x["actual_sales"] or 0), x["display_name"] or ""))
 
-    return ok(
-        {
-            "period": period,
-            "range_start": month_start,
-            "range_end": range_end,
-            "mexico_today": mexico_today,
-            "items": items,
-        }
-    )
+    payload = {
+        "period": period,
+        "range_start": month_start,
+        "range_end": range_end,
+        "mexico_today": mexico_today,
+        "items": items,
+    }
+    if is_team_admin(request.user):
+        team = user_team(request.user)
+        payload["team"] = team
+        payload["team_label"] = team_label(team) if team else ""
+    return ok(payload)
 
 
-@csrf_exempt
-@require_http_methods(["GET", "POST"])
-@require_super_or_finance
-def operator_performance_config(request):
-    """运营业绩目标配置（超管 / 财务）。"""
-    mexico_today = _mexico_today_str()
-    if request.method == "GET":
-        period = (request.GET.get("period") or mexico_today[:7]).strip()
-        if len(period) != 7:
-            period = mexico_today[:7]
-        targets = {
-            int(t.user_id): t
-            for t in OperatorPerformanceTarget.objects.filter(period_month=period)
-        }
-        ops = []
+def _operator_performance_config_items(
+    period: str,
+    member_ids: set[int] | None,
+    *,
+    include_admin_user_id: int | None = None,
+) -> list[dict]:
+    targets = {
+        int(t.user_id): t
+        for t in OperatorPerformanceTarget.objects.filter(period_month=period)
+    }
+    ops: list[dict] = []
+    seen: set[int] = set()
+
+    if member_ids is None:
         for asg in ShopAssignment.objects.select_related(
             "user", "user__operator_profile"
         ).order_by("user_id"):
             uid = int(asg.user_id)
-            if any(o["user_id"] == uid for o in ops):
+            if uid in seen:
                 continue
+            seen.add(uid)
             profile = getattr(asg.user, "operator_profile", None)
             tgt = targets.get(uid)
             ops.append(
@@ -2320,14 +2617,99 @@ def operator_performance_config(request):
                     "username": asg.user.username,
                     "display_name": (profile.display_name if profile else "")
                     or asg.user.username,
+                    "team": (profile.team if profile else "") or "",
+                    "team_label": profile.team_label() if profile else "",
                     "target_sales": float(tgt.target_sales) if tgt else 0,
                     "target_profit": float(tgt.target_profit) if tgt else 0,
                     "target_orders": int(tgt.target_orders) if tgt else 0,
                     "note": tgt.note if tgt else "",
                 }
             )
-        ops.sort(key=lambda x: (x["display_name"] or x["username"]).lower())
-        return ok({"period": period, "items": ops})
+    else:
+        profiles = (
+            OperatorProfile.objects.filter(
+                user_id__in=member_ids,
+                role=OperatorProfile.ROLE_OPERATOR,
+                status=OperatorProfile.ST_APPROVED,
+            )
+            .select_related("user")
+            .order_by("user_id")
+        )
+        for profile in profiles:
+            uid = int(profile.user_id)
+            if uid in seen:
+                continue
+            seen.add(uid)
+            user_obj = profile.user
+            tgt = targets.get(uid)
+            ops.append(
+                {
+                    "user_id": uid,
+                    "username": user_obj.username,
+                    "display_name": profile.display_name or user_obj.username,
+                    "team": profile.team or "",
+                    "team_label": profile.team_label(),
+                    "target_sales": float(tgt.target_sales) if tgt else 0,
+                    "target_profit": float(tgt.target_profit) if tgt else 0,
+                    "target_orders": int(tgt.target_orders) if tgt else 0,
+                    "note": tgt.note if tgt else "",
+                }
+            )
+
+        admin_uid = int(include_admin_user_id or 0)
+        if admin_uid and admin_uid in member_ids and admin_uid not in seen:
+            seen.add(admin_uid)
+            user_obj = User.objects.filter(pk=admin_uid).select_related(
+                "operator_profile"
+            ).first()
+            if user_obj:
+                profile = getattr(user_obj, "operator_profile", None)
+                tgt = targets.get(admin_uid)
+                ops.append(
+                    {
+                        "user_id": admin_uid,
+                        "username": user_obj.username,
+                        "display_name": (profile.display_name if profile else "")
+                        or user_obj.username,
+                        "team": (profile.team if profile else "") or "",
+                        "team_label": profile.team_label() if profile else "",
+                        "target_sales": float(tgt.target_sales) if tgt else 0,
+                        "target_profit": float(tgt.target_profit) if tgt else 0,
+                        "target_orders": int(tgt.target_orders) if tgt else 0,
+                        "note": tgt.note if tgt else "",
+                    }
+                )
+
+    ops.sort(key=lambda x: (x["display_name"] or x["username"]).lower())
+    return ops
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+@require_operator_performance_config_admin
+def operator_performance_config(request):
+    """运营业绩目标配置（超管 / 财务 / 团队管理员）。"""
+    mexico_today = _mexico_today_str()
+    member_ids = team_member_user_ids(request.user)
+    if request.method == "GET":
+        period = (request.GET.get("period") or mexico_today[:7]).strip()
+        if len(period) != 7:
+            period = mexico_today[:7]
+        admin_uid = (
+            int(request.user.id)
+            if member_ids is not None and is_team_admin(request.user)
+            else None
+        )
+        ops = _operator_performance_config_items(
+            period, member_ids, include_admin_user_id=admin_uid
+        )
+        payload: dict = {"period": period, "items": ops}
+        if member_ids is not None:
+            team = user_team(request.user)
+            payload["team"] = team
+            payload["team_label"] = team_label(team) if team else ""
+            payload["scoped"] = True
+        return ok(payload)
 
     try:
         body = json.loads(request.body.decode() or "{}")
@@ -2355,6 +2737,8 @@ def operator_performance_config(request):
         except (TypeError, ValueError):
             target_orders = 0
         note = str(row.get("note") or "")[:255]
+        if member_ids is not None and uid not in member_ids:
+            return fail(f"无权配置用户 {uid} 的业绩目标", status=403)
         if target_sales <= 0 and target_profit <= 0 and target_orders <= 0:
             OperatorPerformanceTarget.objects.filter(
                 user_id=uid, period_month=period
@@ -2394,7 +2778,7 @@ def home_product_dimension_stats(request):
     except ValueError:
         return fail("page_size must be an integer", status=400)
 
-    shop_ids = visible_shop_ids(request.user)
+    shop_ids = overview_visible_shop_ids(request.user)
     shops_qs = Shop.objects.filter(enabled=True)
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
@@ -2657,7 +3041,7 @@ def home_product_structure_charts(request):
     except ValueError:
         top_n = 10
 
-    shop_ids = visible_shop_ids(request.user)
+    shop_ids = overview_visible_shop_ids(request.user)
     shops_qs = Shop.objects.filter(enabled=True)
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
@@ -2936,7 +3320,7 @@ def home_order_geo_distribution(request):
     start, end, mexico_today = _parse_home_date_range(request)
     metric = (request.GET.get("metric") or "orders").strip().lower()
 
-    shop_ids = visible_shop_ids(request.user)
+    shop_ids = overview_visible_shop_ids(request.user)
     shops_qs = Shop.objects.filter(enabled=True)
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
@@ -2968,7 +3352,7 @@ def home_order_profit_breakdown(request):
 
     start, end, mexico_today = _parse_home_date_range(request)
 
-    shop_ids = visible_shop_ids(request.user)
+    shop_ids = overview_visible_shop_ids(request.user)
     shops_qs = Shop.objects.filter(enabled=True)
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
@@ -3223,12 +3607,14 @@ def home_profit_detail(request):
     except ValueError:
         return fail("page_size must be an integer", status=400)
 
-    cancelled = ("CANCELLED", "已取消")
-    visible = visible_shop_ids(request.user)
+    active_only = _profit_detail_active_only(request)
+    visible = overview_visible_shop_ids(request.user)
 
     ol = OrderLine.objects.filter(
         create_date__gte=start, create_date__lte=end
-    ).exclude(status__in=cancelled)
+    )
+    if active_only:
+        ol = ol.exclude(status__in=INACTIVE_ORDER_STATUSES)
     if visible is not None:
         ol = ol.filter(shop_id__in=visible)
     if shop_id:
@@ -3391,7 +3777,6 @@ def home_profit_detail(request):
                     create_date__gte=start,
                     create_date__lte=end,
                 )
-                .exclude(status__in=cancelled)
                 .order_by("shop_id", "order_id", "line_key")
             )
             line_by_order: dict[tuple[str, str], OrderLine] = {}
@@ -3463,7 +3848,6 @@ def home_profit_detail(request):
                     create_date__gte=start,
                     create_date__lte=end,
                 )
-                .exclude(status__in=cancelled)
                 .order_by("shop_id", "order_id", "line_key")
             )
             line_by_key: dict[tuple[str, str], OrderLine] = {}
@@ -3530,9 +3914,10 @@ def home_profit_detail(request):
                         "create_date": create_date,
                         "sales": round(sales_v, 2),
                         "gross_profit": round(profit_v, 2),
-                        "tracking_id": tracking,
+                        "tracking_id": tracking or "",
                         "profit_ready": profit_ready,
                         "profit_skip_reason": profit_skip_reason,
+                        "is_inactive": _is_inactive_order_status(status),
                     }
                 )
 
@@ -3548,12 +3933,149 @@ def home_profit_detail(request):
             "seller_sku": seller_sku,
             "local_sku": local_sku,
             "profit_skip": profit_skip_filter,
+            "include_inactive": not active_only,
             "page": page,
             "page_size": page_size,
             "total": total,
             "total_pages": total_pages,
             "summary": summary,
             "items": items,
+        }
+    )
+
+
+def _parse_mexico_local_hour(ts: str) -> int | None:
+    """从 paid_at / create_time 解析墨西哥本地小时 0–23。"""
+    raw = (ts or "").strip()
+    if not raw:
+        return None
+    if " " in raw:
+        time_part = raw.split(" ", 1)[1]
+    elif "T" in raw:
+        time_part = raw.split("T", 1)[1].replace("Z", "")
+    else:
+        return None
+    try:
+        hour = int(time_part.split(":")[0])
+        if 0 <= hour <= 23:
+            return hour
+    except (TypeError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _build_hourly_order_distribution(shop_ids: list[str], day: str) -> dict:
+    """业务日 24 小时订单分布（墨西哥本地时区，按 order_id 去重）。"""
+    cancelled = ("CANCELLED", "已取消")
+    ids = [str(s) for s in shop_ids if s]
+    counts = [0] * 24
+    empty = {
+        "timezone": "America/Mexico_City",
+        "timezone_label": "墨西哥城 (MX)",
+        "total_orders": 0,
+        "tracked_orders": 0,
+        "untracked_orders": 0,
+        "hours": [
+            {"hour": h, "label": f"{h:02d}:00", "orders": 0} for h in range(24)
+        ],
+        "peak_hour": None,
+        "peak_orders": 0,
+        "min_hour": None,
+        "min_orders": 0,
+    }
+    if not ids:
+        return empty
+
+    order_ts: dict[str, str] = {}
+    for row in (
+        OrderLine.objects.filter(shop_id__in=ids, create_date=day)
+        .exclude(status__in=cancelled)
+        .values("order_id")
+        .annotate(paid_at=Max("paid_at"))
+    ):
+        oid = str(row.get("order_id") or "")
+        if oid:
+            order_ts[oid] = str(row.get("paid_at") or "")
+
+    missing = [oid for oid, ts in order_ts.items() if _parse_mexico_local_hour(ts) is None]
+    if missing:
+        for row in (
+            ProfitOrder.objects.filter(
+                shop_id__in=ids, create_date=day, order_id__in=missing
+            )
+            .values("order_id", "create_time")
+            .iterator(chunk_size=500)
+        ):
+            oid = str(row.get("order_id") or "")
+            if oid in order_ts and _parse_mexico_local_hour(order_ts[oid]) is None:
+                order_ts[oid] = str(row.get("create_time") or "")
+
+    tracked = 0
+    untracked = 0
+    for ts in order_ts.values():
+        hour = _parse_mexico_local_hour(ts)
+        if hour is None:
+            untracked += 1
+            continue
+        counts[hour] += 1
+        tracked += 1
+
+    peak_hour: int | None = None
+    min_hour: int | None = None
+    peak_orders = 0
+    min_orders = 0
+    if any(counts):
+        peak_hour = max(range(24), key=lambda h: counts[h])
+        peak_orders = counts[peak_hour]
+        min_orders = min(counts)
+        min_hour = min(h for h in range(24) if counts[h] == min_orders)
+
+    return {
+        "timezone": "America/Mexico_City",
+        "timezone_label": "墨西哥城 (MX)",
+        "total_orders": tracked + untracked,
+        "tracked_orders": tracked,
+        "untracked_orders": untracked,
+        "hours": [
+            {"hour": h, "label": f"{h:02d}:00", "orders": counts[h]} for h in range(24)
+        ],
+        "peak_hour": peak_hour,
+        "peak_orders": peak_orders,
+        "min_hour": min_hour,
+        "min_orders": min_orders,
+    }
+
+
+@require_GET
+@require_login
+def leaderboard_hourly_orders(request):
+    """今日榜单：业务日 24 小时订单分布（与榜单同范围：全平台绑定店，可筛运营）。"""
+    mexico_today = _mexico_today_str()
+    raw_date = (request.GET.get("date") or "").strip()
+    day = raw_date or mexico_today
+    if day > mexico_today:
+        day = mexico_today
+
+    raw_op = (request.GET.get("operator_user_id") or request.GET.get("user_id") or "").strip()
+    filter_uid: int | None = None
+    if raw_op:
+        try:
+            filter_uid = int(raw_op)
+        except ValueError:
+            return fail("operator_user_id must be an integer", status=400)
+
+    assignments = ShopAssignment.objects.all()
+    if filter_uid is not None:
+        assignments = assignments.filter(user_id=filter_uid)
+    shop_ids = list({str(a.shop_id) for a in assignments})
+
+    payload = _build_hourly_order_distribution(shop_ids, day)
+    return ok(
+        {
+            "date": day,
+            "mexico_today": mexico_today,
+            "operator_user_id": filter_uid,
+            **payload,
         }
     )
 
@@ -3621,6 +4143,8 @@ def leaderboard_today(request):
         sales = float(day_stats.get("sales") or 0)
         profit = float(day_stats.get("profit") or 0)
         orders = int(day_stats.get("orders") or 0)
+        refund = float(day_stats.get("refund") or 0)
+        sales_value = float(day_stats.get("sales_value") or 0)
         if sales <= 0 and abs(profit) <= 1e-9:
             # 筛选用运营仍收集
             profile = getattr(asg.user, "operator_profile", None)
@@ -3655,6 +4179,10 @@ def leaderboard_today(request):
                 "today_orders": orders,
                 "avg_order_sales": avg_order_sales,
                 "profit_rate": round((profit / sales * 100) if sales else 0.0, 2),
+                "refund_rate": day_stats.get("refund_rate"),
+                "roi": day_stats.get("roi"),
+                "refund": round(refund, 2),
+                "sales_value": round(sales_value, 2),
                 "profit_ready": bool(day_stats.get("profit_ready")),
             }
         )
@@ -3686,6 +4214,10 @@ def leaderboard_today(request):
                 "today_orders": 0,
                 "avg_order_sales": 0.0,
                 "profit_rate": 0.0,
+                "refund_rate": None,
+                "roi": None,
+                "refund": 0.0,
+                "sales_value": 0.0,
                 "profit_ready": True,
             }
         agg = by_op[uid]
@@ -3693,6 +4225,8 @@ def leaderboard_today(request):
         agg["today_sales"] = round(agg["today_sales"] + float(row["today_sales"]), 2)
         agg["today_profit"] = round(agg["today_profit"] + float(row["today_profit"]), 2)
         agg["today_orders"] += int(row["today_orders"])
+        agg["refund"] = round(agg["refund"] + float(row.get("refund") or 0), 2)
+        agg["sales_value"] = round(agg["sales_value"] + float(row.get("sales_value") or 0), 2)
         agg["profit_ready"] = agg["profit_ready"] and bool(row.get("profit_ready"))
 
     operator_items = []
@@ -3702,6 +4236,8 @@ def leaderboard_today(request):
         orders = int(agg["today_orders"])
         agg["avg_order_sales"] = round(sales / orders, 2) if orders else 0.0
         agg["profit_rate"] = round((profit / sales * 100) if sales else 0.0, 2)
+        agg["refund_rate"] = _pct_ratio(float(agg.get("refund") or 0), sales)
+        agg["roi"] = _pct_ratio(profit, float(agg.get("sales_value") or 0))
         operator_items.append(agg)
 
     reverse = sort.startswith("-")

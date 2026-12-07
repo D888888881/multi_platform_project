@@ -22,6 +22,52 @@ from . import config as cfg
 from .metrics import daily_avg
 
 LISTING_LOOKBACK_DAYS = 30
+# SKU 链接页单 SKU 人工调零：共同体合计库存 ≤ 此值时可操作
+ZERO_ONE_COMMUNITY_AVAIL_MAX = 10
+
+
+def inventory_adjust_terminal_ok(result: dict[str, Any] | None) -> bool:
+    """调库存是否视为门户「已执行」（含部分成功：绝大多数链接已改、仅少数 API 硬失败）。"""
+    r = result or {}
+    return bool(r.get("ok")) or bool(r.get("partial_success"))
+
+
+def community_allows_manual_zero_one(
+    community_avail: int,
+    *,
+    max_avail: int | None = None,
+    local_sku: str | None = None,
+    alias: Any | None = None,
+) -> bool:
+    if local_sku:
+        from .manual_zero_whitelist import is_manual_zero_whitelisted
+
+        if is_manual_zero_whitelisted(local_sku, alias):
+            return True
+    cap = ZERO_ONE_COMMUNITY_AVAIL_MAX if max_avail is None else int(max_avail)
+    return int(community_avail or 0) <= cap
+
+
+def manual_zero_one_block_reason(
+    community_avail: int,
+    *,
+    max_avail: int | None = None,
+    local_sku: str | None = None,
+    alias: Any | None = None,
+) -> str | None:
+    if community_allows_manual_zero_one(
+        community_avail,
+        max_avail=max_avail,
+        local_sku=local_sku,
+        alias=alias,
+    ):
+        return None
+    cap = ZERO_ONE_COMMUNITY_AVAIL_MAX if max_avail is None else int(max_avail)
+    av = int(community_avail or 0)
+    return (
+        f"共同体库存合计 avail={av}>{cap}，已拒绝调零"
+        f"（仅当 avail≤{cap} 时可操作）。"
+    )
 
 # 占位/无效 ID，一律视为缺 ID，不发 TikTok 请求
 _INVALID_LISTING_ID_TOKENS = frozenset(
@@ -442,6 +488,13 @@ def _humanize_inventory_error(err: str | None) -> str:
             "商品当前状态不可改库存（常见：冻结 FREEZE / 平台下架 / 已删除）。"
             "已跳过该链接；请在卖家中心恢复为上架(ACTIVATE)后再处理。"
         )
+    low = raw.lower()
+    if "minimum allowed open stock" in low:
+        return (
+            "TikTok 拒绝：改后可售库存会低于平台允许的最小值"
+            "（常见：待发货占用、活动锁库存、渠道最小库存）。"
+            "请在卖家中心查看该规格占用/活动，或暂不将该链接调零。"
+        )
     return raw or "未知错误"
 
 
@@ -495,12 +548,81 @@ def _inventory_items_for_update(
     return [{"quantity": qty}]
 
 
+def _dedupe_inventory_skus(skus: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """同一商品内按 sku_id 去重，避免一次请求里重复 id 导致整单失败。"""
+    merged: dict[str, dict[str, Any]] = {}
+    for s in skus:
+        sid = str(s.get("id") or "").strip()
+        if not sid:
+            continue
+        merged[sid] = {"id": sid, "quantity": int(s.get("quantity") or 0)}
+    return list(merged.values())
+
+
+def _partial_inventory_failures(resp: dict[str, Any] | None) -> list[str]:
+    """code=0 时仍可能带部分 SKU 失败，不能把整单当成全部写成功。"""
+    if not isinstance(resp, dict):
+        return []
+    data = resp.get("data")
+    if not isinstance(data, dict):
+        return []
+    msgs: list[str] = []
+    for key in ("errors", "failed_skus", "failed_sku_list", "sku_errors"):
+        rows = data.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            code = row.get("code")
+            msg = str(row.get("message") or row.get("error") or row.get("detail") or "").strip()
+            if code in (None, 0, "0") and not msg:
+                continue
+            sid = str(row.get("sku_id") or row.get("id") or "").strip()
+            msgs.append(f"{sid}: {msg or '更新失败'}" if sid else (msg or "更新失败"))
+    return msgs
+
+
+def _inventory_call_result(
+    sh: str,
+    pid: str,
+    skus: list[dict[str, Any]],
+    *,
+    ok: bool,
+    skipped: bool = False,
+    error: str = "",
+    error_raw: str = "",
+    product_status: str = "",
+    response_code: Any = None,
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "shop_id": sh,
+        "product_id": pid,
+        "skus": [s["id"] for s in skus],
+        "quantities": [s.get("quantity", 0) for s in skus],
+        "ok": ok,
+        "skipped": skipped,
+    }
+    if error:
+        row["error"] = error
+    if error_raw:
+        row["error_raw"] = error_raw
+    if product_status:
+        row["product_status"] = product_status
+    if response_code is not None:
+        row["response_code"] = response_code
+    return row
+
+
 def _update_one_product_for_shop(
     sh: str,
     pid: str,
     skus: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """单店单商品：get_product 校验状态 + inventory/update（线程内独立 client）。"""
+    """单店单商品：get_product 校验状态 + inventory/update（线程内独立 client）。
+
+    详情拉不到时不写库存。否则会漏掉仓库，接口仍返回成功，链接看起来没调到 0。
+    """
     from django.db import close_old_connections
 
     from tiktok_open_api_client import TikTokOpenAPIClient, TikTokOpenAPIError
@@ -508,36 +630,60 @@ def _update_one_product_for_shop(
     from .listing_status import is_onsale_product_status
 
     close_old_connections()
-    sku_by_id: dict[str, dict[str, Any]] = {}
-    product_status = ""
+    skus = _dedupe_inventory_skus(skus)
     try:
         try:
             client = TikTokOpenAPIClient.from_shop(sh)
         except Exception:
             client = TikTokOpenAPIClient()
         client.ensure_ready()
+        sku_by_id: dict[str, dict[str, Any]] = {}
+        product_status = ""
         try:
             detail = client.get_product(pid)
-            data = detail.get("data") if isinstance(detail, dict) else None
-            if isinstance(data, dict):
-                product_status = str(data.get("status") or "").strip()
-                for s in data.get("skus") or []:
-                    if isinstance(s, dict) and s.get("id") is not None:
-                        sku_by_id[str(s.get("id"))] = s
-        except Exception:
-            sku_by_id = {}
+        except Exception as exc:
+            return _inventory_call_result(
+                sh,
+                pid,
+                skus,
+                ok=False,
+                error=f"拉取商品详情失败，未改库存: {exc}",
+                error_raw=str(exc),
+            )
+        data = detail.get("data") if isinstance(detail, dict) else None
+        if isinstance(data, dict):
+            product_status = str(data.get("status") or "").strip()
+            for s in data.get("skus") or []:
+                if isinstance(s, dict) and s.get("id") is not None:
+                    sku_by_id[str(s.get("id"))] = s
 
         if product_status and not is_onsale_product_status(product_status):
-            return {
-                "shop_id": sh,
-                "product_id": pid,
-                "skus": [s["id"] for s in skus],
-                "quantities": [s.get("quantity", 0) for s in skus],
-                "ok": False,
-                "skipped": True,
-                "error": f"非在售状态({product_status})，已跳过调库存",
-                "product_status": product_status,
-            }
+            return _inventory_call_result(
+                sh,
+                pid,
+                skus,
+                ok=False,
+                skipped=True,
+                error=f"非在售状态({product_status})，已跳过调库存",
+                product_status=product_status,
+            )
+        if not sku_by_id:
+            return _inventory_call_result(
+                sh,
+                pid,
+                skus,
+                ok=False,
+                error="商品详情没有 SKU，未改库存",
+            )
+        missing = [s["id"] for s in skus if str(s["id"]) not in sku_by_id]
+        if missing:
+            return _inventory_call_result(
+                sh,
+                pid,
+                skus,
+                ok=False,
+                error="商品详情中未找到 SKU，未改库存: " + ",".join(missing[:8]),
+            )
 
         payload_skus = [
             {
@@ -551,40 +697,47 @@ def _update_one_product_for_shop(
         ]
         try:
             resp = client.update_product_inventory(pid, payload_skus)
-            return {
-                "shop_id": sh,
-                "product_id": pid,
-                "skus": [s["id"] for s in payload_skus],
-                "quantities": [s.get("quantity", 0) for s in skus],
-                "response_code": resp.get("code"),
-                "ok": True,
-            }
+            partial = _partial_inventory_failures(resp if isinstance(resp, dict) else None)
+            if partial:
+                return _inventory_call_result(
+                    sh,
+                    pid,
+                    skus,
+                    ok=False,
+                    error="部分 SKU 未改成功: " + "; ".join(partial[:6]),
+                    response_code=(resp or {}).get("code") if isinstance(resp, dict) else None,
+                )
+            return _inventory_call_result(
+                sh,
+                pid,
+                skus,
+                ok=True,
+                response_code=resp.get("code") if isinstance(resp, dict) else None,
+            )
         except TikTokOpenAPIError as e:
             err = str(e)
             skip = _is_skippable_inventory_error(err)
-            return {
-                "shop_id": sh,
-                "product_id": pid,
-                "skus": [s["id"] for s in payload_skus],
-                "quantities": [s.get("quantity", 0) for s in skus],
-                "ok": False,
-                "skipped": skip,
-                "error": _humanize_inventory_error(err) if skip else err,
-                "error_raw": err,
-            }
+            return _inventory_call_result(
+                sh,
+                pid,
+                skus,
+                ok=False,
+                skipped=skip,
+                error=_humanize_inventory_error(err) if skip else err,
+                error_raw=err,
+            )
         except Exception as e:
             err = str(e)
             skip = _is_skippable_inventory_error(err)
-            return {
-                "shop_id": sh,
-                "product_id": pid,
-                "skus": [s["id"] for s in payload_skus],
-                "quantities": [s.get("quantity", 0) for s in skus],
-                "ok": False,
-                "skipped": skip,
-                "error": _humanize_inventory_error(err) if skip else err,
-                "error_raw": err,
-            }
+            return _inventory_call_result(
+                sh,
+                pid,
+                skus,
+                ok=False,
+                skipped=skip,
+                error=_humanize_inventory_error(err) if skip else err,
+                error_raw=err,
+            )
     finally:
         close_old_connections()
 
@@ -595,6 +748,7 @@ def _apply_inventory_updates(
     dry_run: bool,
     progress_callback=None,
     shop_workers: int | None = None,
+    product_workers_per_shop: int | None = None,
     log_meta: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """
@@ -626,12 +780,14 @@ def _apply_inventory_updates(
                 }
             )
             continue
-        by_shop_product[(sh, pid)].append(
-            {
-                "id": sid,
-                "quantity": int(u.get("quantity") or 0),
-            }
-        )
+        qty = int(u.get("quantity") or 0)
+        bucket = by_shop_product[(sh, pid)]
+        for existing in bucket:
+            if existing["id"] == sid:
+                existing["quantity"] = qty
+                break
+        else:
+            bucket.append({"id": sid, "quantity": qty})
 
     def _emit(done: int, total: int, message: str, shop_id: str = "") -> None:
         if not progress_callback:
@@ -694,11 +850,17 @@ def _apply_inventory_updates(
     workers = max(1, min(workers, len(shops)))
 
     def _one_shop(sh: str) -> list[dict[str, Any]]:
+        from django.db import close_old_connections
+
+        close_old_connections()
         products = list(by_shop[sh])
         if not products:
             return []
-        per_shop = max(1, int(getattr(cfg, "INVENTORY_PRODUCT_WORKERS_PER_SHOP", 4) or 4))
-        per_shop = min(per_shop, len(products))
+        if product_workers_per_shop is not None and int(product_workers_per_shop) > 0:
+            per_shop = int(product_workers_per_shop)
+        else:
+            per_shop = max(1, int(getattr(cfg, "INVENTORY_PRODUCT_WORKERS_PER_SHOP", 4) or 4))
+        per_shop = min(max(1, per_shop), len(products))
         if per_shop <= 1:
             return [
                 _update_one_product_for_shop(sh, pid, skus) for pid, skus in products
@@ -725,6 +887,7 @@ def _apply_inventory_updates(
                             "error": str(exc),
                         }
                     )
+        close_old_connections()
         return out
 
     _emit(0, len(shops), f"按店并发写库存 0/{len(shops)}（并发={workers}）")
@@ -754,6 +917,26 @@ def _apply_inventory_updates(
                 f"写库存店铺 {done_shops}/{len(shops)}：{sh}",
                 sh,
             )
+
+    # 并发下详情/写库存偶发失败时，串行再补一轮，避免少数链接漏调后又被缓存成 0。
+    failed_at: dict[tuple[str, str], int] = {}
+    for idx, row in enumerate(api_results):
+        if row.get("ok") is False and not row.get("skipped") and row.get("product_id"):
+            failed_at[(str(row.get("shop_id") or ""), str(row.get("product_id") or ""))] = idx
+    if failed_at:
+        import time
+
+        _emit(0, len(failed_at), f"补调失败链接 0/{len(failed_at)}")
+        done_retry = 0
+        for (sh, pid), idx in failed_at.items():
+            skus = next((s for p, s in by_shop.get(sh, []) if p == pid), [])
+            if not skus:
+                continue
+            time.sleep(0.3)
+            api_results[idx] = _update_one_product_for_shop(sh, pid, skus)
+            done_retry += 1
+            _emit(done_retry, len(failed_at), f"补调失败链接 {done_retry}/{len(failed_at)}", sh)
+
     _finalize_logs()
     return api_results
 
@@ -929,11 +1112,21 @@ def execute_allocate_and_zero(
             stockout_meta = {"ok": False, "error": str(exc)}
             note += f"；断货标记失败: {exc}"
 
+    partial_success = ok_n > 0 and len(hard_failed) > 0
+    err_text = (
+        "; ".join(
+            _humanize_inventory_error(str(f.get("error") or "")) for f in hard_failed
+        )
+        if hard_failed
+        else None
+    )
     return {
         "ok": len(hard_failed) == 0,
-        "error": (
-            "; ".join(str(f.get("error")) for f in hard_failed) if hard_failed else None
-        ),
+        "partial_success": partial_success,
+        "success_api_count": ok_n,
+        "failed_api_count": len(hard_failed),
+        "skipped_api_count": len(skipped),
+        "error": err_text,
         "warning": (
             "; ".join(
                 f"{s.get('shop_id')}/{s.get('product_id')}: {s.get('error')}"

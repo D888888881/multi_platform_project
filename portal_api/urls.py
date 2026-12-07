@@ -40,6 +40,11 @@ urlpatterns = [
         account_views.auth_user_delete,
         name="auth_user_delete",
     ),
+    path(
+        "auth/users/<int:user_id>/set_role/",
+        account_views.auth_user_set_role,
+        name="auth_user_set_role",
+    ),
     # shop manage / bind
     path("tiktok/shops/manage/", account_views.shops_manage_list, name="shops_manage_list"),
     path(
@@ -115,6 +120,11 @@ urlpatterns = [
     ),
     path("tiktok/leaderboard/today/", account_views.leaderboard_today, name="leaderboard_today"),
     path(
+        "tiktok/leaderboard/hourly_orders/",
+        account_views.leaderboard_hourly_orders,
+        name="leaderboard_hourly_orders",
+    ),
+    path(
         "tiktok/leaderboard/insights/",
         tianyan_views.leaderboard_insights,
         name="leaderboard_insights",
@@ -142,6 +152,31 @@ urlpatterns = [
         "tiktok/oversell/metrics/stockout/",
         views.oversell_metrics_stockout,
         name="oversell_metrics_stockout",
+    ),
+    path(
+        "tiktok/oversell/stock-zero/list/",
+        views.oversell_stock_zero_list,
+        name="oversell_stock_zero_list",
+    ),
+    path(
+        "tiktok/oversell/stock-zero/detail/",
+        views.oversell_stock_zero_detail,
+        name="oversell_stock_zero_detail",
+    ),
+    path(
+        "tiktok/oversell/stock-zero/mark-seen/",
+        views.oversell_stock_zero_mark_seen,
+        name="oversell_stock_zero_mark_seen",
+    ),
+    path(
+        "tiktok/oversell/stock-zero/detect/",
+        views.oversell_stock_zero_detect,
+        name="oversell_stock_zero_detect",
+    ),
+    path(
+        "tiktok/oversell/stock-zero/zero-one/",
+        views.oversell_stock_zero_zero_one,
+        name="oversell_stock_zero_zero_one",
     ),
     path(
         "tiktok/oversell/stockout/logs/",
@@ -193,6 +228,11 @@ urlpatterns = [
         name="oversell_pending_replenish_list",
     ),
     path(
+        "tiktok/oversell/pending_replenish/history/",
+        views.oversell_pending_replenish_history,
+        name="oversell_pending_replenish_history",
+    ),
+    path(
         "tiktok/oversell/pending_replenish/detail/",
         views.oversell_pending_replenish_detail,
         name="oversell_pending_replenish_detail",
@@ -223,7 +263,22 @@ urlpatterns = [
         views.oversell_feishu_directory_refresh,
         name="oversell_feishu_directory_refresh",
     ),
+    path(
+        "tiktok/oversell/manual-zero-whitelist/",
+        views.oversell_manual_zero_whitelist,
+        name="oversell_manual_zero_whitelist",
+    ),
+    path(
+        "tiktok/oversell/manual-zero-whitelist/update/",
+        views.oversell_manual_zero_whitelist_update,
+        name="oversell_manual_zero_whitelist_update",
+    ),
     path("tiktok/oversell/sku-links/", views.oversell_sku_links, name="oversell_sku_links"),
+    path(
+        "tiktok/oversell/sku-links/missing-shops/",
+        views.oversell_sku_links_missing_shops,
+        name="oversell_sku_links_missing_shops",
+    ),
     path(
         "tiktok/oversell/sku-links/detail/",
         views.oversell_sku_links_detail,
@@ -319,6 +374,71 @@ urlpatterns = [
         views.oversell_pending_add_inv_job_cancel,
         name="oversell_pending_add_inv_job_cancel",
     ),
+    path(
+        "tiktok/finance/overview/",
+        views.tiktok_finance_overview,
+        name="tiktok_finance_overview",
+    ),
+    path(
+        "tiktok/finance/payments/",
+        views.tiktok_finance_payments,
+        name="tiktok_finance_payments",
+    ),
+    path(
+        "tiktok/finance/export/",
+        views.tiktok_finance_export,
+        name="tiktok_finance_export",
+    ),
+    path(
+        "tiktok/finance/unsettled/summary/",
+        views.tiktok_finance_unsettled_summary,
+        name="tiktok_finance_unsettled_summary",
+    ),
+    path(
+        "tiktok/finance/unsettled/detail/",
+        views.tiktok_finance_unsettled_detail,
+        name="tiktok_finance_unsettled_detail",
+    ),
+    path(
+        "tiktok/finance/unsettled/export/",
+        views.tiktok_finance_unsettled_export,
+        name="tiktok_finance_unsettled_export",
+    ),
+    path(
+        "tiktok/finance/settlement/jobs/",
+        views.tiktok_finance_settlement_jobs,
+        name="tiktok_finance_settlement_jobs",
+    ),
+    path(
+        "tiktok/finance/settlement/jobs/active/",
+        views.tiktok_finance_settlement_job_active,
+        name="tiktok_finance_settlement_job_active",
+    ),
+    path(
+        "tiktok/finance/settlement/jobs/create/",
+        views.tiktok_finance_settlement_jobs_create,
+        name="tiktok_finance_settlement_jobs_create",
+    ),
+    path(
+        "tiktok/finance/settlement/jobs/<int:job_id>/",
+        views.tiktok_finance_settlement_job_detail,
+        name="tiktok_finance_settlement_job_detail",
+    ),
+    path(
+        "tiktok/finance/settlement/jobs/<int:job_id>/preview/",
+        views.tiktok_finance_settlement_job_preview,
+        name="tiktok_finance_settlement_job_preview",
+    ),
+    path(
+        "tiktok/finance/settlement/jobs/<int:job_id>/download/",
+        views.tiktok_finance_settlement_job_download,
+        name="tiktok_finance_settlement_job_download",
+    ),
+    path(
+        "tiktok/finance/settlement/jobs/<int:job_id>/cancel/",
+        views.tiktok_finance_settlement_job_cancel,
+        name="tiktok_finance_settlement_job_cancel",
+    ),
     path("tiktok/profit/summary/", views.profit_summary, name="profit_summary"),
     path("tiktok/profit/orders/", views.profit_orders, name="profit_orders"),
     path("tiktok/profit/recompute/", views.profit_recompute, name="profit_recompute"),
@@ -336,6 +456,11 @@ urlpatterns = [
         "tiktok/profit/jobs/<int:job_id>/cancel/",
         views.profit_job_cancel,
         name="profit_job_cancel",
+    ),
+    path(
+        "tiktok/profit/jobs/<int:job_id>/export_merged/",
+        views.profit_job_export_merged,
+        name="profit_job_export_merged",
     ),
     path("tiktok/profit/formula/", views.profit_formula, name="profit_formula"),
     path(
@@ -402,6 +527,11 @@ urlpatterns = [
         name="profit_runs_export_merge",
     ),
     path(
+        "tiktok/profit/runs/merged/",
+        views.profit_run_merged_detail,
+        name="profit_run_merged_detail",
+    ),
+    path(
         "tiktok/profit/runs/<int:run_id>/",
         views.profit_run_detail,
         name="profit_run_detail",
@@ -412,6 +542,11 @@ urlpatterns = [
         name="profit_run_export",
     ),
     path("tiktok/messages/", views.messages_list, name="messages_list"),
+    path(
+        "tiktok/messages/clear_all/",
+        views.messages_clear_all,
+        name="messages_clear_all",
+    ),
     path(
         "tiktok/messages/unread_count/",
         views.messages_unread_count,

@@ -4,6 +4,7 @@ import Pagination from '../../components/Pagination.vue'
 import { api, type ShopManageRow } from '../../api/client'
 import { useAuth } from '../../stores/auth'
 import { useNotifications } from '../../stores/notifications'
+import { TEAM_OPTIONS } from '../../utils/teamOptions'
 
 const POLL_MS = 8_000
 
@@ -22,10 +23,7 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const msg = ref<string | null>(null)
 const canEditFinance = ref(false)
-const teamOptions = ref<Array<{ value: string; label: string }>>([
-  { value: 'hongge', label: '红哥团队' },
-  { value: 'liping', label: '李平团队' },
-])
+const teamOptions = ref<Array<{ value: string; label: string }>>([...TEAM_OPTIONS])
 const operators = ref<
   Array<{
     user_id: number
@@ -209,7 +207,7 @@ async function review(row: ShopManageRow, approve: boolean) {
 async function adminAssign(row: ShopManageRow) {
   const uid = assignUserId.value[row.shop_id]
   if (!uid) {
-    error.value = '请选择运营'
+    error.value = '请选择运营或团队管理员'
     return
   }
   try {
@@ -455,13 +453,19 @@ onUnmounted(() => {
                 </button>
                 <div class="assign">
                   <select v-model="assignUserId[row.shop_id]">
-                    <option value="">选择运营</option>
+                    <option value="">选择运营 / 团队管理员</option>
                     <option
                       v-for="op in operators"
                       :key="op.user_id"
                       :value="op.user_id"
                     >
                       {{ op.display_name }} ({{ op.username }}){{
+                        op.role === 'team_admin'
+                          ? op.team_label
+                            ? ` · ${op.team_label}`
+                            : ' · 团队管理员'
+                          : ''
+                      }}{{
                         op.shop_ids?.length ? ` · ${op.shop_ids.length}店` : ''
                       }}
                     </option>

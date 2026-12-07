@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
+import DateRangePicker from '../../components/DateRangePicker.vue'
 import Pagination from '../../components/Pagination.vue'
 import {
   api,
@@ -11,12 +12,18 @@ import {
   type SkuLinkGroup,
   type SkuLinkItem,
   type SkuLinkUnmapped,
+  type SkuMissingShopsResult,
   type ZeroSimulateResult,
   type ZeroSimulateSkuItem,
 } from '../../api/client'
 import { useAuth } from '../../stores/auth'
+import { mexicoToday } from '../../time'
+import { SKU_LINKS_TEAM_OPTIONS } from '../../utils/teamOptions'
 
-const { isSuperAdmin } = useAuth()
+const { isSuperAdmin, canViewAllShops, teamFilterLocked, userTeam } = useAuth()
+const showTeamFilter = computed(
+  () => canViewAllShops.value || teamFilterLocked.value,
+)
 
 const items = ref<SkuLinkGroup[]>([])
 const page = ref(1)
@@ -24,12 +31,21 @@ const pageSize = ref(20)
 const total = ref(0)
 const qDraft = ref('')
 const q = ref('')
+const skuBatchDraft = ref('')
+const skuBatch = ref<string[]>([])
+const batchSearchOpen = ref(false)
 const productIdDraft = ref('')
 const productId = ref('')
+/** 库存缓存筛选：'' | never | cached | stale_24h | stale_7d | custom */
+const invCacheFilter = ref('')
+const invFetchedStart = ref('')
+const invFetchedEnd = ref('')
+const invCacheMaxDate = computed(() => mexicoToday())
 const unmappedLinks = ref<SkuLinkUnmapped[]>([])
 const availZeroOnly = ref(false)
 /** local_sku | -listing_count | listing_count */
 const sortBy = ref('local_sku')
+const teamFilter = ref('')
 const loading = ref(true)
 const error = ref<string | null>(null)
 const actionMsg = ref<string | null>(null)
@@ -50,12 +66,32 @@ const showBackTop = ref(false)
 
 /** 单次请求链接数，避免 POST 过大；后端已无 200 条上限 */
 const REFRESH_CHUNK = 350
+/** 共同体库存 ≤ 此值时可点单 SKU 一键调零 */
+const ZERO_ONE_AVAIL_MAX = 10
+
+const TEAM_OPTIONS = SKU_LINKS_TEAM_OPTIONS
+
+function teamFilterLabel() {
+  return TEAM_OPTIONS.find((o) => o.value === teamFilter.value)?.label || '全部店铺'
+}
 
 const zeroSimOpen = ref(false)
 const zeroSimInput = ref('')
 const zeroSimLoading = ref(false)
 const zeroSimResult = ref<ZeroSimulateResult | null>(null)
 const zeroSimExpanded = ref<Record<string, boolean>>({})
+
+const missingShopsOpen = ref(false)
+const missingShopsSku = ref('')
+const missingShopsSkuDraft = ref('')
+const missingShopsTeam = ref('')
+const missingShopsLoading = ref(false)
+const missingShopsError = ref<string | null>(null)
+const missingShopsResult = ref<SkuMissingShopsResult | null>(null)
+let missingShopsReqSeq = 0
+
+/** 单 SKU 调零：链接勾选（linkKey → 是否选中） */
+const zeroLinkSelected = ref<Record<string, boolean>>({})
 
 const pendingAddInvOpen = ref(false)
 const pendingAddInvItems = ref<PendingAddInvSkuItem[]>([])
@@ -160,6 +196,66 @@ function openZeroSimModal() {
 
 function closeZeroSimModal() {
   zeroSimOpen.value = false
+}
+
+function missingShopsButtonDisabled(g: SkuLinkGroup) {
+  const avail = g.community_avail ?? g.avail
+  return avail <= 0
+}
+
+async function loadMissingShops(localSku?: string) {
+  const sku = String(localSku || missingShopsSkuDraft.value || missingShopsSku.value || '').trim()
+  if (!sku) {
+    missingShopsError.value = '请输入本地 SKU'
+    return
+  }
+  const seq = ++missingShopsReqSeq
+  missingShopsLoading.value = true
+  missingShopsError.value = null
+  try {
+    const data = await api.oversellSkuLinksMissingShops(sku, {
+      team: missingShopsTeam.value || undefined,
+    })
+    if (seq !== missingShopsReqSeq) return
+    missingShopsResult.value = data
+    missingShopsSku.value = data.local_sku || sku
+    missingShopsSkuDraft.value = missingShopsSku.value
+    if (data.team_filter_locked && data.team) {
+      missingShopsTeam.value = data.team
+    }
+  } catch (e) {
+    if (seq !== missingShopsReqSeq) return
+    missingShopsResult.value = null
+    missingShopsError.value = e instanceof Error ? e.message : '查询未上架店铺失败'
+  } finally {
+    if (seq === missingShopsReqSeq) missingShopsLoading.value = false
+  }
+}
+
+function openMissingShopsModal(g: SkuLinkGroup) {
+  if (missingShopsButtonDisabled(g)) return
+  missingShopsOpen.value = true
+  missingShopsSku.value = g.local_sku
+  missingShopsSkuDraft.value = g.local_sku
+  missingShopsTeam.value = teamFilter.value
+  missingShopsResult.value = null
+  missingShopsError.value = null
+  void loadMissingShops(g.local_sku)
+}
+
+function closeMissingShopsModal() {
+  missingShopsOpen.value = false
+  missingShopsReqSeq += 1
+  missingShopsLoading.value = false
+}
+
+function onMissingShopsTeamChange() {
+  if (!missingShopsSku.value && !missingShopsSkuDraft.value.trim()) return
+  void loadMissingShops(missingShopsSkuDraft.value.trim() || missingShopsSku.value)
+}
+
+function submitMissingShopsSkuSearch() {
+  void loadMissingShops(missingShopsSkuDraft.value.trim())
 }
 
 function clearPendingAddInvListForRescan() {
@@ -491,12 +587,17 @@ async function applyPendingAddInvBulkSet(
   item: PendingAddInvSkuItem,
   opts?: { reloadAfter?: boolean },
 ) {
+  if (pendingAddInvBulkBusy.value || bulkSetBusy.value) {
+    return { ok: false as const, error: '该 SKU 加库存任务进行中，请勿重复提交' }
+  }
   const qty = pendingAddInvQtyFor(item)
   pendingAddInvBulkBusy.value = item.local_sku
+  bulkSetBusy.value = item.local_sku
   try {
     const res = await api.oversellSkuLinksBulkSetInventory({
       local_sku: item.local_sku,
       quantity: qty,
+      source: 'pending_add_inv',
     })
     actionMsg.value =
       res.note ||
@@ -513,6 +614,9 @@ async function applyPendingAddInvBulkSet(
   } finally {
     if (pendingAddInvBulkBusy.value === item.local_sku) {
       pendingAddInvBulkBusy.value = null
+    }
+    if (bulkSetBusy.value === item.local_sku) {
+      bulkSetBusy.value = null
     }
   }
 }
@@ -646,6 +750,65 @@ function linkKey(g: SkuLinkGroup, lk: SkuLinkItem) {
   return `${g.local_sku}|${lk.shop_id}|${lk.product_id}|${lk.sku_id}`
 }
 
+function isZeroLinkOperable(lk: SkuLinkItem) {
+  return !!(lk.shop_id && lk.product_id && lk.sku_id)
+}
+
+function canZeroSku(g: SkuLinkGroup) {
+  if (g.manual_zero_whitelisted) return true
+  return (g.avail ?? 0) <= ZERO_ONE_AVAIL_MAX
+}
+
+function zeroSkuDisabledReason(g: SkuLinkGroup) {
+  if (!canZeroSku(g)) {
+    return `共同体库存>${ZERO_ONE_AVAIL_MAX}，禁止调零（可在系统配置加入白名单）`
+  }
+  if (!g.links_loaded) return '请先展开并加载链接'
+  const n = selectedZeroLinks(g).length
+  if (n <= 0) return '请至少勾选一条可操作的链接'
+  return ''
+}
+
+function initZeroLinkSelection(g: SkuLinkGroup) {
+  const next = { ...zeroLinkSelected.value }
+  for (const lk of g.links) {
+    if (!isZeroLinkOperable(lk)) continue
+    next[linkKey(g, lk)] = true
+  }
+  zeroLinkSelected.value = next
+}
+
+function selectedZeroLinks(g: SkuLinkGroup) {
+  return g.links.filter(
+    (lk) => isZeroLinkOperable(lk) && zeroLinkSelected.value[linkKey(g, lk)] !== false,
+  )
+}
+
+function allZeroLinksSelected(g: SkuLinkGroup) {
+  const operable = g.links.filter(isZeroLinkOperable)
+  return (
+    operable.length > 0 &&
+    operable.every((lk) => zeroLinkSelected.value[linkKey(g, lk)] !== false)
+  )
+}
+
+function toggleAllZeroLinks(g: SkuLinkGroup, checked: boolean) {
+  const next = { ...zeroLinkSelected.value }
+  for (const lk of g.links) {
+    if (!isZeroLinkOperable(lk)) continue
+    next[linkKey(g, lk)] = checked
+  }
+  zeroLinkSelected.value = next
+}
+
+function toggleZeroLink(g: SkuLinkGroup, lk: SkuLinkItem) {
+  const k = linkKey(g, lk)
+  zeroLinkSelected.value = {
+    ...zeroLinkSelected.value,
+    [k]: !zeroLinkSelected.value[k],
+  }
+}
+
 function fmtNum(n: number | null | undefined, d = 2) {
   if (n == null || Number.isNaN(Number(n))) return '—'
   return Number(n).toFixed(d)
@@ -675,6 +838,59 @@ function fmtFetchedAt(iso: string | null | undefined) {
   } catch {
     return iso
   }
+}
+
+function parseSkuBatchInput(raw: string): string[] {
+  const parts = raw.split(/[,;\n\r\t]+/)
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const p of parts) {
+    const s = p.trim()
+    if (!s) continue
+    const key = s.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(s)
+    if (out.length >= 200) break
+  }
+  return out
+}
+
+function invCacheFilterLabel(mode = invCacheFilter.value) {
+  const map: Record<string, string> = {
+    never: '从未缓存',
+    cached: '已有缓存',
+    stale_24h: '超过 24h 未刷新',
+    stale_7d: '超过 7 天未刷新',
+  }
+  if (mode === 'custom') {
+    const start = invFetchedStart.value.trim()
+    const end = invFetchedEnd.value.trim()
+    if (start && end) {
+      return start === end ? `缓存 ${start}` : `缓存 ${start} ~ ${end}`
+    }
+    return '自定义日期'
+  }
+  return map[mode] || ''
+}
+
+function buildInvCacheApiParams() {
+  const mode = invCacheFilter.value
+  if (!mode) return {}
+  if (mode === 'never') return { inv_cache: 'never' as const }
+  if (mode === 'cached') return { inv_cache: 'cached' as const }
+  if (mode === 'stale_24h') return { inv_stale_hours: 24 }
+  if (mode === 'stale_7d') return { inv_stale_hours: 168 }
+  if (mode === 'custom') {
+    const start = invFetchedStart.value.trim()
+    const end = invFetchedEnd.value.trim()
+    if (!start && !end) return {}
+    return {
+      inv_fetched_start: start || undefined,
+      inv_fetched_end: end || undefined,
+    }
+  }
+  return {}
 }
 
 const copyHint = ref<string | null>(null)
@@ -726,7 +942,9 @@ async function loadList(silent = false) {
   error.value = null
   try {
     if (productId.value) {
-      const data = await api.oversellSkuLinksByProduct(productId.value)
+      const data = await api.oversellSkuLinksByProduct(productId.value, {
+        team: teamFilter.value || undefined,
+      })
       items.value = data.items
       unmappedLinks.value = data.unmapped || []
       total.value = data.total
@@ -741,10 +959,13 @@ async function loadList(silent = false) {
     unmappedLinks.value = []
     const data = await api.oversellSkuLinks({
       q: q.value || undefined,
+      skus: skuBatch.value.length ? skuBatch.value : undefined,
       avail_zero: availZeroOnly.value || undefined,
       page: page.value,
       page_size: pageSize.value,
       sort: sortBy.value || undefined,
+      team: teamFilter.value || undefined,
+      ...buildInvCacheApiParams(),
     })
     items.value = data.items
     total.value = data.total
@@ -763,9 +984,71 @@ function search() {
   productId.value = ''
   productIdDraft.value = ''
   unmappedLinks.value = []
+  skuBatch.value = []
+  skuBatchDraft.value = ''
+  batchSearchOpen.value = false
+  invCacheFilter.value = ''
+  invFetchedStart.value = ''
+  invFetchedEnd.value = ''
   q.value = qDraft.value.trim()
   page.value = 1
   void loadList()
+}
+
+function searchBatch() {
+  const parsed = parseSkuBatchInput(skuBatchDraft.value)
+  if (!parsed.length) {
+    clearBatchSearch()
+    return
+  }
+  productId.value = ''
+  productIdDraft.value = ''
+  unmappedLinks.value = []
+  q.value = ''
+  qDraft.value = ''
+  skuBatch.value = parsed
+  page.value = 1
+  void loadList()
+}
+
+function clearBatchSearch() {
+  skuBatch.value = []
+  skuBatchDraft.value = ''
+  batchSearchOpen.value = false
+  page.value = 1
+  void loadList()
+}
+
+function applyInvCacheFilter() {
+  if (invCacheFilter.value !== 'custom') {
+    invFetchedStart.value = ''
+    invFetchedEnd.value = ''
+  }
+  page.value = 1
+  void loadList()
+}
+
+function onInvCacheRangeChange(range: { start: string; end: string }) {
+  invFetchedStart.value = range.start
+  invFetchedEnd.value = range.end
+  if (!range.start && !range.end) {
+    if (invCacheFilter.value === 'custom') {
+      invCacheFilter.value = ''
+    }
+    page.value = 1
+    void loadList()
+    return
+  }
+  invCacheFilter.value = 'custom'
+  page.value = 1
+  void loadList()
+}
+
+function clearInvCacheFilter() {
+  invCacheFilter.value = ''
+  invFetchedStart.value = ''
+  invFetchedEnd.value = ''
+  page.value = 1
 }
 
 function searchProductId() {
@@ -776,6 +1059,9 @@ function searchProductId() {
   }
   q.value = ''
   qDraft.value = ''
+  skuBatch.value = []
+  skuBatchDraft.value = ''
+  batchSearchOpen.value = false
   productId.value = pid
   page.value = 1
   void loadList()
@@ -806,7 +1092,9 @@ async function loadLinksForSku(g: SkuLinkGroup) {
   linksLoading.value = { ...linksLoading.value, [g.local_sku]: true }
   error.value = null
   try {
-    const detail = await api.oversellSkuLinksDetail(g.local_sku)
+    const detail = await api.oversellSkuLinksDetail(g.local_sku, {
+      team: teamFilter.value || undefined,
+    })
     g.links = detail.links || []
     g.listing_count = detail.listing_count
     g.avail = detail.avail
@@ -816,6 +1104,7 @@ async function loadLinksForSku(g: SkuLinkGroup) {
     g.inventory_fetched_at = detail.inventory_fetched_at
     g.links_loaded = true
     syncEditQty([g])
+    initZeroLinkSelection(g)
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载链接失败'
   } finally {
@@ -902,42 +1191,48 @@ async function refreshInventoryForSku(
 
 async function onBulkSetInventory(g: SkuLinkGroup, ev?: Event) {
   ev?.stopPropagation()
-  if (!canEdit.value || !isSuperAdmin.value) return
+  if (!canEdit.value) return
+  if (bulkSetBusy.value || pendingAddInvBulkBusy.value) {
+    error.value = '加库存任务进行中，请勿重复点击'
+    return
+  }
   const qty = Number(bulkQtyDraft.value[g.local_sku])
   if (!Number.isFinite(qty) || qty < 0) {
     error.value = '请输入 ≥0 的整数库存'
     return
   }
-  let preview: Awaited<ReturnType<typeof api.oversellSkuLinksPlanPreview>> | null = null
-  try {
-    preview = await api.oversellSkuLinksPlanPreview({
-      local_sku: g.local_sku,
-      mode: 'bulk_set',
-      quantity: Math.round(qty),
-    })
-  } catch {
-    preview = null
-  }
-  const operable = preview?.operable_count
-  const rejected = preview?.rejected_cross_community_count ?? 0
-  const incomplete = preview?.incomplete_count ?? 0
-  const countHint =
-    operable != null
-      ? `可操作 ${operable} 条` +
-        (rejected > 0 ? `，共同体剔除 ${rejected} 条` : '') +
-        (incomplete > 0 ? `，缺 ID ${incomplete} 条` : '')
-      : '（预览失败，将按服务端再次校验）'
-  const okConfirm = window.confirm(
-    `确认将本地 SKU「${g.local_sku}」下在售可解析链接\n虚拟库存统一设为 ${Math.round(qty)}？\n${countHint}\n（将真实调用 TikTok API）`,
-  )
-  if (!okConfirm) return
   bulkSetBusy.value = g.local_sku
-  error.value = null
-  actionMsg.value = null
   try {
+    let preview: Awaited<ReturnType<typeof api.oversellSkuLinksPlanPreview>> | null = null
+    try {
+      preview = await api.oversellSkuLinksPlanPreview({
+        local_sku: g.local_sku,
+        mode: 'bulk_set',
+        quantity: Math.round(qty),
+        team: teamFilter.value || undefined,
+      })
+    } catch {
+      preview = null
+    }
+    const operable = preview?.operable_count
+    const rejected = preview?.rejected_cross_community_count ?? 0
+    const incomplete = preview?.incomplete_count ?? 0
+    const countHint =
+      operable != null
+        ? `可操作 ${operable} 条` +
+          (rejected > 0 ? `，共同体剔除 ${rejected} 条` : '') +
+          (incomplete > 0 ? `，缺 ID ${incomplete} 条` : '')
+        : '（预览失败，将按服务端再次校验）'
+    const okConfirm = window.confirm(
+      `确认将本地 SKU「${g.local_sku}」下【${teamFilterLabel()}】在售可解析链接\n虚拟库存统一设为 ${Math.round(qty)}？\n${countHint}\n（将真实调用 TikTok API）`,
+    )
+    if (!okConfirm) return
+    error.value = null
+    actionMsg.value = null
     const res = await api.oversellSkuLinksBulkSetInventory({
       local_sku: g.local_sku,
       quantity: Math.round(qty),
+      team: teamFilter.value || undefined,
     })
     actionMsg.value =
       res.note ||
@@ -957,7 +1252,7 @@ async function onBulkSetInventory(g: SkuLinkGroup, ev?: Event) {
 }
 
 async function onUpdateOne(g: SkuLinkGroup, lk: SkuLinkItem) {
-  if (!canEdit.value || !isSuperAdmin.value) return
+  if (!canEdit.value) return
   const k = linkKey(g, lk)
   const qty = Number(editQty.value[k])
   if (!Number.isFinite(qty) || qty < 0) {
@@ -1084,9 +1379,17 @@ async function resumeActiveZeroJob() {
 
 async function onZeroOne(g: SkuLinkGroup, ev?: Event) {
   ev?.stopPropagation()
-  if (!canEdit.value || !isSuperAdmin.value) return
-  if ((g.avail ?? 0) > 0) {
-    error.value = '该共同体库存合计 > 0，已禁止调零（避免误伤同组仍有货的 SKU）'
+  if (!canEdit.value) return
+  if (!canZeroSku(g)) {
+    error.value = `该共同体库存合计>${ZERO_ONE_AVAIL_MAX}，已禁止调零（白名单 SKU 除外）`
+    return
+  }
+  if (!g.links_loaded) {
+    await loadLinksForSku(g)
+  }
+  const picked = selectedZeroLinks(g)
+  if (!picked.length) {
+    error.value = '请至少勾选一条含完整商品/规格 ID 的链接'
     return
   }
   let preview: Awaited<ReturnType<typeof api.oversellSkuLinksPlanPreview>> | null = null
@@ -1098,19 +1401,19 @@ async function onZeroOne(g: SkuLinkGroup, ev?: Event) {
   } catch {
     preview = null
   }
-  const operable = preview?.operable_count
   const rejected = preview?.rejected_cross_community_count ?? 0
   const incomplete = preview?.incomplete_count ?? 0
   const countHint =
-    operable != null
-      ? `可操作调零 ${operable} 条` +
-        (rejected > 0 ? `，共同体剔除 ${rejected} 条` : '') +
-        (incomplete > 0 ? `，缺 ID 跳过 ${incomplete} 条` : '')
-      : ''
+    `已勾选 ${picked.length} 条` +
+    (rejected > 0 ? `，共同体剔除 ${rejected} 条（未勾选的不含在内）` : '') +
+    (incomplete > 0 ? `，缺 ID 不可选 ${incomplete} 条` : '')
+  const whitelistHint = g.manual_zero_whitelisted
+    ? '该 SKU 已在调零白名单，不受库存上限约束。'
+    : `仅当共同体合计 avail≤${ZERO_ONE_AVAIL_MAX} 时才会执行。`
   const okConfirm = window.confirm(
-    `确认将本地 SKU「${g.local_sku}」共同体下全部可解析链接的虚拟库存调为 0？\n` +
-      (countHint ? `${countHint}\n` : '') +
-      `仅当共同体合计 avail≤0 时才会执行。任务在后台异步跑。`,
+    `确认将本地 SKU「${g.local_sku}」下已勾选的 ${picked.length} 条链接虚拟库存调为 0？\n` +
+      `${countHint}\n` +
+      `${whitelistHint}任务在后台异步跑。`,
   )
   if (!okConfirm) return
   zeroOneBusy.value = g.local_sku
@@ -1119,7 +1422,14 @@ async function onZeroOne(g: SkuLinkGroup, ev?: Event) {
   actionMsg.value = null
   zeroProgress.value = { pct: 0, text: '已提交…' }
   try {
-    const r = await api.oversellSkuLinksZeroOne(g.local_sku)
+    const r = await api.oversellSkuLinksZeroOne(
+      g.local_sku,
+      picked.map((lk) => ({
+        shop_id: lk.shop_id,
+        product_id: lk.product_id,
+        sku_id: lk.sku_id,
+      })),
+    )
     if (r.async && r.job_id) {
       zeroProgress.value = {
         pct: Number(r.job?.progress_pct || 0),
@@ -1170,14 +1480,31 @@ async function onZeroEmpty() {
   }
 }
 
-watch([page, pageSize, availZeroOnly, sortBy], (curr, prev) => {
-  if (productId.value) return
-  // 排序/筛选项变化时回到第 1 页（避免双请求：先改 page 再由 page watch 触发）
+watch(invCacheFilter, (curr, prev) => {
+  if (prev === undefined) return
+  if (curr === 'custom') {
+    if (prev && prev !== 'custom') {
+      invFetchedStart.value = ''
+      invFetchedEnd.value = ''
+      page.value = 1
+      void loadList()
+    }
+    return
+  }
+  applyInvCacheFilter()
+})
+
+watch([page, pageSize, availZeroOnly, sortBy, teamFilter], (curr, prev) => {
   if (prev) {
-    const [, , prevZero, prevSort] = prev
-    const [, , currZero, currSort] = curr
-    if (prevZero !== currZero || prevSort !== currSort) {
-      if (page.value !== 1) {
+    const [, , prevZero, prevSort, prevTeam] = prev
+    const [, , currZero, currSort, currTeam] = curr
+    if (prevZero !== currZero || prevSort !== currSort || prevTeam !== currTeam) {
+      for (const g of items.value) {
+        g.links_loaded = false
+        g.links = []
+      }
+      expanded.value = {}
+      if (!productId.value && page.value !== 1) {
         page.value = 1
         return
       }
@@ -1187,7 +1514,11 @@ watch([page, pageSize, availZeroOnly, sortBy], (curr, prev) => {
 })
 
 onMounted(() => {
-  void loadList()
+  if (teamFilterLocked.value && userTeam.value) {
+    teamFilter.value = userTeam.value
+  } else {
+    void loadList()
+  }
   void resumeActiveZeroJob()
   window.addEventListener('scroll', onPageScroll, { passive: true })
 })
@@ -1257,10 +1588,22 @@ onUnmounted(() => {
           type="search"
           placeholder="搜索本地 SKU"
           aria-label="搜索本地 SKU"
-          :disabled="!!productId"
+          :disabled="!!productId || !!skuBatch.length"
         />
-        <button type="submit" class="btn btn-sm btn-primary" :disabled="!!productId">
+        <button
+          type="submit"
+          class="btn btn-sm btn-primary"
+          :disabled="!!productId || !!skuBatch.length"
+        >
           搜索
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm btn-ghost-solid"
+          :disabled="!!productId"
+          @click="batchSearchOpen = !batchSearchOpen"
+        >
+          {{ batchSearchOpen ? '收起批量' : '批量 SKU' }}
         </button>
       </form>
       <form class="search-row product-search" @submit.prevent="searchProductId">
@@ -1281,6 +1624,18 @@ onUnmounted(() => {
           清除
         </button>
       </form>
+      <label v-if="showTeamFilter" class="sort-field">
+        <span>店铺团队</span>
+        <select
+          v-model="teamFilter"
+          aria-label="店铺团队筛选"
+          :disabled="teamFilterLocked"
+        >
+          <option v-for="o in TEAM_OPTIONS" :key="o.value || 'all'" :value="o.value">
+            {{ o.label }}
+          </option>
+        </select>
+      </label>
       <label class="sort-field">
         <span>排序</span>
         <select v-model="sortBy" aria-label="排序方式" :disabled="!!productId">
@@ -1294,11 +1649,77 @@ onUnmounted(() => {
         <input v-model="availZeroOnly" type="checkbox" :disabled="!!productId" />
         仅看共同体库存 ≤ 0
       </label>
+      <label class="sort-field inv-cache-field">
+        <span>库存缓存</span>
+        <select
+          v-model="invCacheFilter"
+          aria-label="库存缓存时间筛选"
+          :disabled="!!productId"
+        >
+          <option value="">全部</option>
+          <option value="never">从未缓存</option>
+          <option value="cached">已有缓存</option>
+          <option value="stale_24h">超过 24h 未刷新</option>
+          <option value="stale_7d">超过 7 天未刷新</option>
+          <option value="custom">自定义日期…</option>
+        </select>
+      </label>
+      <DateRangePicker
+        v-if="invCacheFilter === 'custom'"
+        v-model:start="invFetchedStart"
+        v-model:end="invFetchedEnd"
+        class="inv-cache-range"
+        placeholder="点击选择开始与结束日期"
+        :max="invCacheMaxDate"
+        compact
+        clearable
+        :disabled="!!productId"
+        @change="onInvCacheRangeChange"
+      />
+      <button
+        v-else-if="invCacheFilter"
+        type="button"
+        class="btn btn-sm btn-ghost-solid inv-cache-clear"
+        :disabled="!!productId"
+        @click="clearInvCacheFilter"
+      >
+        清除缓存筛选
+      </button>
       <span v-if="productId" class="muted small product-hint">
         商品 <span class="mono">{{ productId }}</span> → {{ total }} 条结果
         <template v-if="items.length">（{{ items.length }} 个本地 SKU）</template>
       </span>
-      <span v-else class="muted small">共 {{ total }} 个 SKU</span>
+      <span v-else class="muted small">
+        共 {{ total }} 个 SKU
+        <template v-if="teamFilter">（{{ teamFilterLabel() }}）</template>
+        <template v-if="skuBatch.length"> · 批量 {{ skuBatch.length }} 个</template>
+        <template v-if="invCacheFilter"> · {{ invCacheFilterLabel() }}</template>
+      </span>
+    </section>
+
+    <section v-if="batchSearchOpen && !productId" class="panel batch-search-panel fade-up">
+      <p class="muted small batch-search-hint">
+        每行一个 SKU，也支持逗号/分号分隔；最多 200 个，精确匹配本地 SKU。
+      </p>
+      <form class="batch-search-form" @submit.prevent="searchBatch">
+        <textarea
+          v-model="skuBatchDraft"
+          rows="5"
+          placeholder="粘贴 SKU 列表&#10;例如：&#10;ABC-001&#10;ABC-002"
+          aria-label="批量 SKU"
+        />
+        <div class="batch-search-actions">
+          <button type="submit" class="btn btn-sm btn-primary">批量搜索</button>
+          <button
+            v-if="skuBatch.length"
+            type="button"
+            class="btn btn-sm btn-ghost-solid"
+            @click="clearBatchSearch"
+          >
+            清除（当前 {{ skuBatch.length }} 个）
+          </button>
+        </div>
+      </form>
     </section>
 
     <p v-if="loading" class="muted">加载中…</p>
@@ -1368,6 +1789,9 @@ onUnmounted(() => {
                   复制
                 </button>
               </div>
+              <span v-if="g.manual_zero_whitelisted" class="pill whitelist-pill" title="已加入调零白名单，不受库存上限约束">
+                调零白名单
+              </span>
               <span v-if="g.sales_tag" class="pill">{{ g.sales_tag }}</span>
               <span
                 v-for="src in g.match_sources || []"
@@ -1385,8 +1809,14 @@ onUnmounted(() => {
                 >
                   （本SKU {{ g.self_avail }}）
                 </template>
-                · 日销 V {{ fmtNum(g.v) }} · 可卖天 {{ fmtNum(g.days_left, 1) }}</span
-              >
+                · 日销 V {{ fmtNum(g.v) }} · 可卖天 {{ fmtNum(g.days_left, 1) }}
+                <template v-if="g.inventory_fetched_at">
+                  · 库存缓存时间：{{ fmtFetchedAt(g.inventory_fetched_at) }}
+                </template>
+                <template v-else>
+                  · <span class="inv-cache-missing">暂无库存缓存</span>
+                </template>
+              </span>
               <span
                 v-if="(g.community_members?.length || 0) > 1"
                 class="muted small mono community-hint"
@@ -1417,6 +1847,19 @@ onUnmounted(() => {
               {{ refreshBtnLabel(g.local_sku) }}
             </button>
             <button
+              type="button"
+              class="btn btn-sm btn-ghost-solid"
+              :disabled="missingShopsButtonDisabled(g)"
+              :title="
+                (g.community_avail ?? g.avail) <= 0
+                  ? '库存为 0，无需检查未上架店铺'
+                  : '查看尚未上架该 SKU 的绑定店铺'
+              "
+              @click="openMissingShopsModal(g)"
+            >
+              未上架店铺
+            </button>
+            <button
               v-if="expanded[g.local_sku]"
               type="button"
               class="btn btn-sm btn-ghost-solid"
@@ -1425,7 +1868,7 @@ onUnmounted(() => {
             >
               收起
             </button>
-            <div v-if="isSuperAdmin" class="bulk-set-row">
+            <div v-if="canEdit" class="bulk-set-row">
               <input
                 v-model.number="bulkQtyDraft[g.local_sku]"
                 type="number"
@@ -1451,11 +1894,16 @@ onUnmounted(() => {
               </button>
             </div>
             <button
-              v-if="isSuperAdmin"
+              v-if="canEdit"
               type="button"
               class="btn btn-sm btn-primary"
-              :disabled="zeroOneBusy === g.local_sku || zeroBusy || g.avail > 0"
-              :title="g.avail > 0 ? '共同体库存>0，禁止调零' : '将本共同体可解析链接调零'"
+              :disabled="
+                zeroOneBusy === g.local_sku ||
+                zeroBusy ||
+                !canZeroSku(g) ||
+                (g.links_loaded && selectedZeroLinks(g).length === 0)
+              "
+              :title="zeroSkuDisabledReason(g) || '将已勾选链接虚拟库存调零'"
               @click="onZeroOne(g, $event)"
             >
               {{
@@ -1481,9 +1929,21 @@ onUnmounted(() => {
             暂无线上库存缓存，请点「刷新库存」拉取并保存。
           </p>
           <div v-if="g.links_loaded" class="table-wrap">
+            <p v-if="canEdit && canZeroSku(g)" class="muted small zero-link-hint">
+              已选 {{ selectedZeroLinks(g).length }} / {{ g.links.filter(isZeroLinkOperable).length }} 条可调零链接
+            </p>
             <table>
               <thead>
                 <tr>
+                  <th v-if="canEdit && canZeroSku(g)" class="col-check">
+                    <input
+                      type="checkbox"
+                      :checked="allZeroLinksSelected(g)"
+                      :disabled="!g.links.filter(isZeroLinkOperable).length"
+                      title="全选/取消全选"
+                      @change="toggleAllZeroLinks(g, ($event.target as HTMLInputElement).checked)"
+                    />
+                  </th>
                   <th>店铺</th>
                   <th>卖家 SKU</th>
                   <th>来源</th>
@@ -1492,14 +1952,23 @@ onUnmounted(() => {
                   <th class="num">链接日销</th>
                   <th class="num">近7天</th>
                   <th class="num">线上库存</th>
-                  <th v-if="isSuperAdmin">改库存</th>
+                  <th v-if="canEdit">改库存</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-if="!g.links.length">
-                  <td :colspan="isSuperAdmin ? 9 : 8" class="muted">无关联链接</td>
+                  <td :colspan="canEdit ? (canZeroSku(g) ? 10 : 9) : 8" class="muted">无关联链接</td>
                 </tr>
                 <tr v-for="lk in g.links" :key="linkKey(g, lk)">
+                  <td v-if="canEdit && canZeroSku(g)" class="col-check">
+                    <input
+                      v-if="isZeroLinkOperable(lk)"
+                      type="checkbox"
+                      :checked="zeroLinkSelected[linkKey(g, lk)] !== false"
+                      @change="toggleZeroLink(g, lk)"
+                    />
+                    <span v-else class="muted" title="缺商品/规格 ID，无法调零">—</span>
+                  </td>
                   <td class="mono">{{ lk.shop_id || '—' }}</td>
                   <td class="mono">
                     {{ lk.seller_sku || '—' }}
@@ -1527,7 +1996,7 @@ onUnmounted(() => {
                     >
                     <span v-else class="muted">未缓存</span>
                   </td>
-                  <td v-if="isSuperAdmin" class="edit-cell">
+                  <td v-if="canEdit" class="edit-cell">
                     <input
                       v-model.number="editQty[linkKey(g, lk)]"
                       type="number"
@@ -1691,6 +2160,121 @@ onUnmounted(() => {
     </div>
 
     <div
+      v-if="missingShopsOpen"
+      class="zero-sim-mask"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="missing-shops-title"
+      @click.self="closeMissingShopsModal"
+    >
+      <div class="zero-sim-modal missing-shops-modal">
+        <header class="zero-sim-head">
+          <div>
+            <h2 id="missing-shops-title">未上架店铺</h2>
+            <p class="muted">
+              对比系统已绑定 TikTok 店与商品目录在售匹配结果；不调用 TikTok 实时接口。库存为 0 的 SKU 无需检查。
+            </p>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost-solid" @click="closeMissingShopsModal">
+            关闭
+          </button>
+        </header>
+
+        <div class="zero-sim-body">
+          <div class="missing-shops-toolbar">
+            <label class="missing-shops-field">
+              <span>本地 SKU</span>
+              <input
+                v-model="missingShopsSkuDraft"
+                type="search"
+                class="missing-shops-input mono"
+                placeholder="输入 SKU 后回车或查询"
+                spellcheck="false"
+                @keydown.enter.prevent="submitMissingShopsSkuSearch"
+              />
+            </label>
+            <label v-if="showTeamFilter" class="missing-shops-field">
+              <span>店铺团队</span>
+              <select
+                v-model="missingShopsTeam"
+                :disabled="teamFilterLocked"
+                @change="onMissingShopsTeamChange"
+              >
+                <option
+                  v-for="o in TEAM_OPTIONS"
+                  :key="o.value || 'all'"
+                  :value="o.value"
+                >
+                  {{ o.label }}
+                </option>
+              </select>
+            </label>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="missingShopsLoading || !missingShopsSkuDraft.trim()"
+              @click="submitMissingShopsSkuSearch"
+            >
+              {{ missingShopsLoading ? '查询中…' : '查询' }}
+            </button>
+          </div>
+
+          <div v-if="missingShopsError" class="banner-error" role="alert">
+            {{ missingShopsError }}
+          </div>
+
+          <div v-if="missingShopsResult" class="missing-shops-summary">
+            <span class="mono">{{ missingShopsResult.local_sku }}</span>
+            <span>绑定 {{ missingShopsResult.bound_shop_count }}</span>
+            <span>已上架 {{ missingShopsResult.listed_shop_count }}</span>
+            <span :class="{ danger: missingShopsResult.missing_shop_count > 0 }">
+              未上架 {{ missingShopsResult.missing_shop_count }}
+            </span>
+            <span>共同体库存 {{ missingShopsResult.community_avail }}</span>
+            <span v-if="missingShopsResult.days_left != null">
+              可卖天 {{ Number(missingShopsResult.days_left).toFixed(1) }}
+            </span>
+            <span v-if="missingShopsResult.reason" class="missing-shops-reason">
+              原因口径：{{ missingShopsResult.reason }}
+            </span>
+            <span v-if="!missingShopsResult.actionable" class="muted">
+              库存为 0，列表仅供参考
+            </span>
+          </div>
+
+          <div v-if="missingShopsResult" class="zero-sim-table-wrap">
+            <table
+              v-if="missingShopsResult.missing_shops.length"
+              class="zero-sim-table missing-shops-table"
+            >
+              <thead>
+                <tr>
+                  <th>店铺</th>
+                  <th>店名</th>
+                  <th>团队</th>
+                  <th>未上架原因</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in missingShopsResult.missing_shops"
+                  :key="row.shop_id"
+                >
+                  <td class="mono small">{{ row.shop_id }}</td>
+                  <td class="small">{{ row.shop_name || '—' }}</td>
+                  <td class="small">{{ row.team_label || '—' }}</td>
+                  <td class="small">{{ row.reason }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="muted">该 SKU 在当前筛选范围内已覆盖全部绑定店铺。</p>
+          </div>
+          <p v-else-if="missingShopsLoading" class="muted">加载中…</p>
+        </div>
+      </div>
+    </div>
+
+    <div
       v-if="pendingAddInvOpen"
       class="zero-sim-mask"
       role="dialog"
@@ -1703,7 +2287,7 @@ onUnmounted(() => {
           <div>
             <h2 id="pending-add-inv-title">待加库存链接清单</h2>
             <p class="muted">
-              仅处理<strong>蓝舸库存 &gt;5</strong> 的 SKU：点击「加载」会<strong>全量刷新</strong> TikTok 线上库存并重新生成清单（替换当前列表；蓝舸 ≤5 的 SKU 不纳入清单）。
+              仅处理<strong>蓝舸库存 &gt;5</strong> 的 SKU：点击「加载」会<strong>全量刷新</strong> TikTok 线上库存并重新生成清单。组合卖家 SKU（如 A+B）须<strong>全部成员本地 SKU 均有货（蓝舸&gt;5）</strong>才会补货，否则只补该本地 SKU 的单卖链接。
             </p>
           </div>
           <button type="button" class="btn btn-sm btn-ghost-solid" @click="closePendingAddInvModal">
@@ -2042,8 +2626,13 @@ onUnmounted(() => {
                     <td class="num">{{ lk.suggested_add_qty }}</td>
                     <td class="small muted">
                       <span v-if="!lk.operable">共同体剔除</span>
-                      <span v-else-if="lk.combo_blocked">组合缺货</span>
-                      <span v-else-if="lk.is_combo_seller">组合</span>
+                      <span v-else-if="lk.combo_blocked && lk.is_combo_seller">
+                        组合成员缺货
+                        <template v-if="lk.combo_bottleneck">
+                          （瓶颈 {{ lk.combo_bottleneck }}）
+                        </template>
+                      </span>
+                      <span v-else-if="lk.is_combo_seller">组合可补</span>
                     </td>
                   </tr>
                 </tbody>

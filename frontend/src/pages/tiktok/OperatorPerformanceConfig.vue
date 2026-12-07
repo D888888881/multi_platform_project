@@ -4,8 +4,17 @@ import { api, type OperatorPerformanceConfigRow } from '../../api/client'
 import { useAuth } from '../../stores/auth'
 import { mexicoToday } from '../../time'
 
-const { isSuperAdmin, isFinance } = useAuth()
-const allowed = computed(() => isSuperAdmin.value || isFinance.value)
+const { isSuperAdmin, isTeamAdmin, currentUser } = useAuth()
+const allowed = computed(() => isSuperAdmin.value || isTeamAdmin.value)
+const scopeHint = computed(() => {
+  if (isTeamAdmin.value && currentUser.value?.team_label) {
+    return `当前为「${currentUser.value.team_label}」团队运营，仅可配置本团队成员目标。`
+  }
+  if (isSuperAdmin.value) {
+    return '可配置全部已绑定店铺运营的目标。'
+  }
+  return ''
+})
 
 const loading = ref(false)
 const saving = ref(false)
@@ -65,7 +74,10 @@ onMounted(() => { void load() })
       <div>
         <p class="eyebrow">TikTok · Targets</p>
         <h1>运营业绩配置</h1>
-        <p class="hero-desc muted">按自然月设置各运营的销售 / 毛利 / 订单目标，总览大盘展示完成进度。</p>
+        <p class="hero-desc muted">
+          按自然月设置各运营的销售 / 毛利 / 订单目标，总览大盘展示完成进度。
+          <span v-if="scopeHint">{{ scopeHint }}</span>
+        </p>
       </div>
       <div class="head-tools" v-if="allowed">
         <label>
@@ -78,7 +90,9 @@ onMounted(() => { void load() })
       </div>
     </header>
 
-    <p v-if="!allowed" class="banner-warn">仅超级管理员与财务可编辑运营业绩目标。若您已是超管仍报 403，请重新登录后再试。</p>
+    <p v-if="!allowed" class="banner-warn">
+      仅超级管理员、财务或团队管理员可编辑运营业绩目标。若权限已变更，请重新登录后再试。
+    </p>
     <p v-if="error" class="banner-err">{{ error }}</p>
     <p v-if="msg" class="banner-ok">{{ msg }}</p>
 

@@ -427,6 +427,11 @@ def scan_pending_add_inventory(
     }
     excluded_low_stock_skus = len(stocked_canons) - len(stocked_canons_set)
 
+    from .combo_bundle import combo_member_replenish_ok
+    from .db import langex_avail_map
+
+    langex_map = langex_avail_map()
+
     if not stocked_canons_set:
         return {
             "items": [],
@@ -520,6 +525,11 @@ def scan_pending_add_inventory(
             lk
             for lk in links
             if (lk["shop_id"], lk["product_id"], lk["sku_id"]) in zero_keys
+            and combo_member_replenish_ok(
+                str(lk.get("seller_sku") or ""),
+                langex_map,
+                min_stock_exclusive=skip_langex_max,
+            ).get("combo_replenish_ok", True)
         ]
         if not zero_links:
             continue
@@ -591,7 +601,8 @@ def pending_add_inv_detail(local_sku: str) -> dict[str, Any]:
     """单个 SKU 的待加库存链接明细（含建议加库存数量）。"""
     _setup_django()
     from oversell_app.models import ShopListingSku, StockSnapshot
-    from .combo_bundle import combo_quantity_for_link
+    from .combo_bundle import combo_member_replenish_ok
+    from .db import langex_avail_map
 
     sku = str(local_sku or "").strip()
     if not sku:
@@ -618,7 +629,7 @@ def pending_add_inv_detail(local_sku: str) -> dict[str, Any]:
             "links": [],
             "excluded_reason": f"蓝舸库存 ≤{skip_langex_max}，不纳入待加库存清单",
         }
-    stock_map = stock_avail_map()
+    langex_map = langex_avail_map()
 
     raw_links: list[dict] = []
     candidate_keys: set[tuple[str, str, str]] = set()
@@ -677,10 +688,14 @@ def pending_add_inv_detail(local_sku: str) -> dict[str, Any]:
     links_out: list[dict] = []
     for link in raw_links:
         key = (link["shop_id"], link["product_id"], link["sku_id"])
-        suggested, combo_st = combo_quantity_for_link(
+        combo_st = combo_member_replenish_ok(
             str(link.get("seller_sku") or ""),
-            stock_map,
-            desired_qty=max(1, langex_avail) if langex_avail > 0 else 0,
+            langex_map,
+            min_stock_exclusive=skip_langex_max,
+        )
+        can_replenish = combo_st.get("combo_replenish_ok", True)
+        suggested = (
+            max(1, langex_avail) if langex_avail > 0 and can_replenish else 0
         )
         links_out.append(
             {
@@ -691,6 +706,10 @@ def pending_add_inv_detail(local_sku: str) -> dict[str, Any]:
                 "suggested_add_qty": suggested,
                 "combo_blocked": bool(combo_st.get("combo_blocked")),
                 "is_combo_seller": bool(combo_st.get("is_combo_seller")),
+                "combo_local_parts": combo_st.get("combo_local_parts") or [],
+                "combo_member_avails": combo_st.get("combo_member_avails") or {},
+                "combo_bottleneck": combo_st.get("combo_bottleneck") or "",
+                "replenishable": can_replenish and key in operable_set,
                 "operable": key in operable_set,
             }
         )
@@ -707,7 +726,7 @@ def pending_add_inv_detail(local_sku: str) -> dict[str, Any]:
         "local_sku": canon,
         "langex_avail": langex_avail,
         "link_count": len(links_out),
-        "operable_count": sum(1 for x in links_out if x.get("operable")),
+        "operable_count": sum(1 for x in links_out if x.get("replenishable")),
         "rejected_cross_community_count": len(rejected),
         "links": links_out,
     }

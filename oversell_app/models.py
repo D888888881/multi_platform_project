@@ -12,8 +12,8 @@ class Shop(models.Model):
     TEAM_HONGGE = "hongge"
     TEAM_LIPING = "liping"
     TEAM_CHOICES = (
-        (TEAM_HONGGE, "红哥团队"),
-        (TEAM_LIPING, "李平团队"),
+        (TEAM_HONGGE, "TikTok团队"),
+        (TEAM_LIPING, "多平台团队"),
     )
 
     shop_id = models.CharField(max_length=64, primary_key=True)
@@ -159,6 +159,10 @@ class StockSnapshot(models.Model):
     pending_replenish_from = models.IntegerField(null=True, blank=True)
     pending_replenish_to = models.IntegerField(null=True, blank=True)
     pending_replenish_at = models.DateTimeField(null=True, blank=True)
+    # 最近一次「执行补货」结果（成功实改并清除待补时一并清空）
+    pending_replenish_attempt_status = models.CharField(max_length=16, blank=True, default="")
+    pending_replenish_attempt_msg = models.CharField(max_length=512, blank=True, default="")
+    pending_replenish_attempt_at = models.DateTimeField(null=True, blank=True)
     # 防超卖可卖预算：TopN 按真库存写入后生效；到货补货成功时累加；出单净扣减击穿则紧急全关
     oversell_budget = models.IntegerField(null=True, blank=True)
     oversell_budget_at = models.DateTimeField(null=True, blank=True)
@@ -201,6 +205,28 @@ class StockDeductionLog(models.Model):
 
     def __str__(self) -> str:
         return f"{self.line_key}:{self.action}:{self.qty}"
+
+
+class PendingReplenishAttemptLog(models.Model):
+    """待补货每次执行/人工清除的持久记录（同一 SKU 可有多条，按 executed_at 区分）。"""
+
+    local_sku = models.CharField(max_length=128, db_index=True)
+    executed_at = models.DateTimeField(default=timezone.now, db_index=True)
+    status = models.CharField(max_length=16)
+    message = models.CharField(max_length=512, blank=True, default="")
+    delta = models.IntegerField(null=True, blank=True)
+    from_langex = models.IntegerField(null=True, blank=True)
+    to_langex = models.IntegerField(null=True, blank=True)
+    success_link_count = models.IntegerField(null=True, blank=True)
+    job_id = models.IntegerField(null=True, blank=True)
+    dry_run = models.BooleanField(default=False)
+
+    class Meta:
+        db_table = "oversell_pending_replenish_attempt_log"
+        ordering = ["-executed_at", "-id"]
+
+    def __str__(self) -> str:
+        return f"{self.local_sku} {self.status} @{self.executed_at}"
 
 
 class SkuMetrics(models.Model):
@@ -293,6 +319,35 @@ class StockoutEpisode(models.Model):
     def __str__(self) -> str:
         st = "open" if self.is_open else self.cancel_source or "closed"
         return f"{self.local_sku}:{st}"
+
+
+class StockZeroEvent(models.Model):
+    """断货清单：共同体库存从 >0 变为 ≤0 时写入；补货后自动关闭。"""
+
+    id = models.BigAutoField(primary_key=True)
+    local_sku = models.CharField(max_length=128, db_index=True)
+    canonical_sku = models.CharField(max_length=128, db_index=True, blank=True, default="")
+    community_members = models.JSONField(default=list, blank=True)
+    prev_avail = models.IntegerField(default=0)
+    current_avail = models.IntegerField(default=0)
+    zeroed_at = models.DateTimeField(default=timezone.now, db_index=True)
+    event_date = models.DateField(db_index=True)
+    is_open = models.BooleanField(default=True, db_index=True)
+    restocked_at = models.DateTimeField(null=True, blank=True)
+    adjusted_at = models.DateTimeField(null=True, blank=True)
+    todo_seen = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "oversell_stock_zero_event"
+        ordering = ["-zeroed_at", "-id"]
+        indexes = [
+            models.Index(fields=["event_date", "-zeroed_at"]),
+            models.Index(fields=["is_open", "todo_seen", "-zeroed_at"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.local_sku} {self.prev_avail}->0 @{self.zeroed_at:%Y-%m-%d}"
 
 
 class ActionLog(models.Model):
@@ -399,6 +454,8 @@ class ProfitOrder(models.Model):
     order_id = models.CharField(max_length=64, db_index=True)
     seller_sku = models.CharField(max_length=128, blank=True, default="")
     local_sku = models.CharField(max_length=128, blank=True, default="")
+    # 成本行拆分：AFS-MX112-3×1+AFS-MX112-2×1（导出/展示按 SKU 数量）
+    cost_parts = models.CharField(max_length=512, blank=True, default="")
     qty = models.IntegerField(default=1)
     status = models.CharField(max_length=64, blank=True, default="")
     create_time = models.CharField(max_length=32, blank=True, default="")
@@ -482,6 +539,8 @@ class ProfitComputeRun(models.Model):
     calc_version = models.CharField(max_length=32, blank=True, default="v1")
     computed_at = models.DateTimeField(default=timezone.now, db_index=True)
     updated_at = models.DateTimeField(default=timezone.now)
+    # 门户异步任务 #id；全店并发时多店 run 共用同一 portal_job_id
+    portal_job_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
 
     class Meta:
         db_table = "oversell_profit_compute_run"
@@ -561,6 +620,96 @@ class ProfitJob(models.Model):
         if total <= 0:
             return 0.0
         return round(100.0 * float(self.done_shops or 0) / float(total), 1)
+
+
+class FinanceSettlementExportJob(models.Model):
+    """店铺财务：结算单按订单异步导出（支持全店复用）。"""
+
+    ST_QUEUED = "queued"
+    ST_RUNNING = "running"
+    ST_SUCCEEDED = "succeeded"
+    ST_FAILED = "failed"
+    ST_CANCELLED = "cancelled"
+    STATUS_CHOICES = (
+        (ST_QUEUED, "排队中"),
+        (ST_RUNNING, "导出中"),
+        (ST_SUCCEEDED, "成功"),
+        (ST_FAILED, "失败"),
+        (ST_CANCELLED, "已取消"),
+    )
+    ACTIVE_STATUSES = (ST_QUEUED, ST_RUNNING)
+
+    id = models.BigAutoField(primary_key=True)
+    status = models.CharField(
+        max_length=16, choices=STATUS_CHOICES, default=ST_QUEUED, db_index=True
+    )
+    is_all_shops = models.BooleanField(default=False, db_index=True)
+    shop_id = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    settle_start = models.CharField(max_length=16, db_index=True)
+    settle_end = models.CharField(max_length=16, db_index=True)
+    shop_ids = models.JSONField(default=list, blank=True)
+    total_shops = models.PositiveIntegerField(default=0)
+    done_shops = models.PositiveIntegerField(default=0)
+    failed_shops = models.PositiveIntegerField(default=0)
+    total_statements = models.PositiveIntegerField(default=0)
+    done_statements = models.PositiveIntegerField(default=0)
+    current_shop_id = models.CharField(max_length=64, blank=True, default="")
+    row_count = models.PositiveIntegerField(default=0)
+    total_amount = models.FloatField(default=0)
+    currency = models.CharField(max_length=16, blank=True, default="MXN")
+    file_path = models.CharField(max_length=512, blank=True, default="")
+    warnings = models.JSONField(default=list, blank=True)
+    message = models.CharField(max_length=512, blank=True, default="")
+    error = models.CharField(max_length=1024, blank=True, default="")
+    reused_from_job_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    force_refresh = models.BooleanField(default=False)
+    cancel_requested = models.BooleanField(default=False)
+    celery_task_id = models.CharField(max_length=64, blank=True, default="")
+    created_by = models.CharField(max_length=64, blank=True, default="")
+    created_by_user_id = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    updated_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "oversell_finance_settlement_export_job"
+        indexes = [
+            models.Index(
+                fields=[
+                    "is_all_shops",
+                    "settle_start",
+                    "settle_end",
+                    "status",
+                    "-id",
+                ],
+                name="fin_settle_job_lookup_idx",
+            ),
+            models.Index(fields=["status", "-updated_at"]),
+            models.Index(fields=["-created_at"]),
+        ]
+        ordering = ["-id"]
+
+    def __str__(self) -> str:
+        scope = "all" if self.is_all_shops else (self.shop_id or "?")
+        return (
+            f"FinanceSettlementExportJob#{self.id}[{self.status}] "
+            f"{scope} {self.settle_start}~{self.settle_end}"
+        )
+
+    @property
+    def progress_pct(self) -> float:
+        stmts = int(self.total_statements or 0)
+        shops = int(self.total_shops or 0)
+        if stmts > 0:
+            return round(
+                100.0 * float(self.done_statements or 0) / float(stmts), 1
+            )
+        if shops > 0:
+            return round(100.0 * float(self.done_shops or 0) / float(shops), 1)
+        if self.status == self.ST_SUCCEEDED:
+            return 100.0
+        return 0.0
 
 
 class StockSyncJob(models.Model):

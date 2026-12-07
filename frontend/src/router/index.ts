@@ -9,19 +9,29 @@ import TikTokOverview from '../pages/tiktok/TikTokOverview.vue'
 import Oversell from '../pages/tiktok/Oversell.vue'
 import SkuLinks from '../pages/tiktok/SkuLinks.vue'
 import Profit from '../pages/tiktok/Profit.vue'
+import ShopFinance from '../pages/tiktok/ShopFinance.vue'
+import ShopFinanceUnsettledDetail from '../pages/tiktok/ShopFinanceUnsettledDetail.vue'
+import ShopFinanceSettlementDetail from '../pages/tiktok/ShopFinanceSettlementDetail.vue'
 import ProfitConfig from '../pages/tiktok/ProfitConfig.vue'
+import {
+  isFinanceBlockedTiktokPath,
+  TIKTOK_OVERVIEW_HOME,
+} from '../utils/financeAccess'
 import OperatorPerformanceConfig from '../pages/tiktok/OperatorPerformanceConfig.vue'
+import ZeroWhitelistConfig from '../pages/tiktok/ZeroWhitelistConfig.vue'
 import MappingRules from '../pages/tiktok/MappingRules.vue'
 import SellerSkuMaps from '../pages/tiktok/SellerSkuMaps.vue'
 import SupplyDashboard from '../pages/tiktok/SupplyDashboard.vue'
 import Outbound from '../pages/tiktok/Outbound.vue'
 import Sku360 from '../pages/tiktok/Sku360.vue'
 import Messages from '../pages/tiktok/Messages.vue'
+import StockoutZeroList from '../pages/tiktok/StockoutZeroList.vue'
 import StockoutLogs from '../pages/tiktok/StockoutLogs.vue'
 import AdjustmentLogs from '../pages/tiktok/AdjustmentLogs.vue'
 import ShopManage from '../pages/tiktok/ShopManage.vue'
 import Leaderboard from '../pages/tiktok/Leaderboard.vue'
 import Approvals from '../pages/Approvals.vue'
+import RegistrationApprovalsHistory from '../pages/RegistrationApprovalsHistory.vue'
 import Users from '../pages/Users.vue'
 import PlatformSelect from '../pages/PlatformSelect.vue'
 import ModuleSoon from '../pages/ModuleSoon.vue'
@@ -52,7 +62,13 @@ export const router = createRouter({
           path: 'approvals',
           name: 'approvals',
           component: Approvals,
-          meta: { title: '注册审批', superAdmin: true },
+          meta: { title: '注册待审批', superAdmin: true },
+        },
+        {
+          path: 'approvals/history',
+          name: 'approvals-history',
+          component: RegistrationApprovalsHistory,
+          meta: { title: '注册审批记录', superAdmin: true },
         },
         {
           path: 'users',
@@ -71,7 +87,7 @@ export const router = createRouter({
           path: 'home',
           name: 'tiktok-home',
           component: TikTokOverview,
-          meta: { title: '总览大盘', platform: 'tiktok', superAdmin: true },
+          meta: { title: '总览大盘', platform: 'tiktok' },
         },
         {
           path: 'shops',
@@ -104,6 +120,12 @@ export const router = createRouter({
           meta: { title: '消息', platform: 'tiktok' },
         },
         {
+          path: 'stock-zero',
+          name: 'tiktok-stock-zero',
+          component: StockoutZeroList,
+          meta: { title: '断货清单', platform: 'tiktok' },
+        },
+        {
           path: 'stockout-logs',
           name: 'tiktok-stockout-logs',
           component: StockoutLogs,
@@ -120,6 +142,24 @@ export const router = createRouter({
           name: 'tiktok-profit',
           component: Profit,
           meta: { title: '毛利核算', platform: 'tiktok' },
+        },
+        {
+          path: 'finance',
+          name: 'tiktok-finance',
+          component: ShopFinance,
+          meta: { title: '店铺财务', platform: 'tiktok', superOrFinanceOnly: true },
+        },
+        {
+          path: 'finance/unsettled/:shopId',
+          name: 'tiktok-finance-unsettled-detail',
+          component: ShopFinanceUnsettledDetail,
+          meta: { title: '未结算详情', platform: 'tiktok', superOrFinanceOnly: true },
+        },
+        {
+          path: 'finance/settlement/:jobId',
+          name: 'tiktok-finance-settlement-detail',
+          component: ShopFinanceSettlementDetail,
+          meta: { title: '结算单导出详情', platform: 'tiktok', superOrFinanceOnly: true },
         },
         {
           path: 'profit/config',
@@ -139,6 +179,15 @@ export const router = createRouter({
             title: '运营业绩配置',
             platform: 'tiktok',
             financeOrSuper: true,
+          },
+        },
+        {
+          path: 'config/zero-whitelist',
+          name: 'tiktok-zero-whitelist-config',
+          component: ZeroWhitelistConfig,
+          meta: {
+            title: '库存调零白名单',
+            platform: 'tiktok',
           },
         },
         {
@@ -248,7 +297,23 @@ export const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
-  const { isLoggedIn, isSuperAdmin, isFinance, refreshMe } = useAuth()
+  const { isLoggedIn, isSuperAdmin, isTeamAdmin, isFinance, refreshMe } = useAuth()
+
+  // 登录/注册：localStorage 有缓存时先验 Session，避免 /login ↔ /app/select 死循环
+  if (to.path === '/login' || to.path === '/register') {
+    if (isLoggedIn.value) {
+      await refreshMe()
+    }
+    if (isLoggedIn.value) {
+      const redirect =
+        typeof to.query.redirect === 'string' && to.query.redirect.startsWith('/app')
+          ? to.query.redirect
+          : '/app/select'
+      return redirect
+    }
+    return true
+  }
+
   if (!to.meta.public) {
     if (!isLoggedIn.value) {
       await refreshMe()
@@ -260,25 +325,34 @@ router.beforeEach(async (to) => {
       return '/app/tiktok/leaderboard'
     }
     if (
+      to.name === 'tiktok-home' &&
+      !isSuperAdmin.value &&
+      !isTeamAdmin.value &&
+      !isFinance.value
+    ) {
+      return '/app/tiktok/leaderboard'
+    }
+    if (
       to.meta.financeOrSuper &&
       !isSuperAdmin.value &&
+      !isTeamAdmin.value &&
       !isFinance.value
     ) {
       return '/app/tiktok/profit'
     }
-    // 财务不可进消息等运营页（店铺管理可进，用于佣金与账号费配置）
-    if (isFinance.value && !isSuperAdmin.value) {
-      const blocked = [
-        '/app/tiktok/messages',
-        '/app/tiktok/stockout-logs',
-      ]
-      if (blocked.some((p) => to.path.startsWith(p))) {
-        return '/app/tiktok/leaderboard'
+    if (
+      to.meta.superOrFinanceOnly &&
+      !isSuperAdmin.value &&
+      !isFinance.value
+    ) {
+      return '/app/tiktok/leaderboard'
+    }
+    // 财务：不可访问 SKU 链接 / 消息 / 运营业绩配置
+    if (isFinance.value && !isSuperAdmin.value && to.path.startsWith('/app/tiktok')) {
+      if (isFinanceBlockedTiktokPath(to.path)) {
+        return TIKTOK_OVERVIEW_HOME
       }
     }
-  }
-  if ((to.path === '/login' || to.path === '/register') && isLoggedIn.value) {
-    return '/app/select'
   }
   return true
 })

@@ -172,16 +172,20 @@ def _run_once_body(
 
     if not skip_orders:
         workers = max(1, ingest_workers)
+        stagger = max(0.0, float(getattr(cfg, "SHOP_INGEST_SUBMIT_INTERVAL_SEC", 0) or 0))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futs = [
-                pool.submit(
-                    _ingest_one_shop,
-                    sid,
-                    full_orders=full_orders,
-                    verbose=verbose,
+            futs = []
+            for sid in shop_ids:
+                futs.append(
+                    pool.submit(
+                        _ingest_one_shop,
+                        sid,
+                        full_orders=full_orders,
+                        verbose=verbose,
+                    )
                 )
-                for sid in shop_ids
-            ]
+                if stagger > 0:
+                    time.sleep(stagger)
             for fut in as_completed(futs):
                 sid, result = fut.result()
                 if isinstance(result, str):
@@ -189,13 +193,22 @@ def _run_once_body(
                 elif verbose:
                     print(f"[oversell] 店铺 {sid} 入库行数 {result}")
         repair_create_dates(verbose=verbose)
-        dirty_skus |= apply_existing_maps(verbose=verbose)
+        dirty_skus |= apply_existing_maps(
+            rebuild_seller_maps=True,
+            verbose=verbose,
+        )
 
     if not skip_outbound:
         refresh_outbound_maps(force_full=full_outbound, verbose=verbose)
-        dirty_skus |= apply_existing_maps(verbose=verbose)
-    else:
-        dirty_skus |= apply_existing_maps(verbose=verbose)
+        dirty_skus |= apply_existing_maps(
+            rebuild_seller_maps=False,
+            verbose=verbose,
+        )
+    elif skip_orders:
+        dirty_skus |= apply_existing_maps(
+            rebuild_seller_maps=True,
+            verbose=verbose,
+        )
 
     if not skip_stock:
         if stock_async:
@@ -267,6 +280,14 @@ def _run_once_body(
     if not skip_deduct:
         deduct_info = deduct_stock_for_new_orders(verbose=verbose)
         dirty_skus |= set(deduct_info.get("dirty_skus") or set())
+
+    try:
+        from .stock_zero_list import detect_stock_zero_events
+
+        detect_stock_zero_events(verbose=verbose)
+    except Exception as exc:
+        if verbose:
+            print(f"[oversell] 断货清单检测跳过: {exc}")
 
     # 可卖预算击穿 / 空仓仍出单：每轮必检（不依赖 dirty_skus）
     try:

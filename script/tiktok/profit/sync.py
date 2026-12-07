@@ -167,50 +167,146 @@ def _tracking_index_from_db() -> dict[str, dict]:
     return out
 
 
+def _profit_prep_emit(progress_callback: Any | None, message: str) -> None:
+    if not callable(progress_callback):
+        return
+    try:
+        progress_callback({"event": "prep_step", "message": message})
+    except Exception:
+        pass
+
+
 def _refresh_partner_warehouse_outbound(
     index: dict[str, dict],
     start_date: str,
     end_date: str,
     *,
     verbose: bool = False,
+    should_cancel: Any | None = None,
+    progress_callback: Any | None = None,
 ) -> None:
     """
     毛利重算时刷新芯宏 / 领星出库（含 pack_state），避免 MapTracking 缓存空状态 → 未知。
-    蓝舸仍走缺口增量逻辑。
+    芯宏/领星与 oversell 映射任务共用游标，仅增量拉「游标−重叠 ~ 今天」。
+    蓝舸仍走 plan_outbound_fetches 缺口逻辑。
     """
     if not start_date or not end_date:
         return
-    from langex_pack_state import merge_pack_entries_into_index
+    from datetime import date
+
+    def _abort() -> bool:
+        if not callable(should_cancel):
+            return False
+        try:
+            return bool(should_cancel())
+        except Exception:
+            return False
+
+    profit_start: date | None = None
+    profit_end: date | None = None
+    try:
+        if start_date:
+            profit_start = date.fromisoformat(str(start_date)[:10])
+        if end_date:
+            profit_end = date.fromisoformat(str(end_date)[:10])
+    except ValueError:
+        profit_start = profit_end = None
+
+    from langex_pack_state import merge_pack_entries_into_index, pack_index_row
     from lingxing_outbound import fetch_lingxing_outbound_index
-    from oversell.db import bulk_upsert_tracking_maps
+    from oversell import config as cfg
+    from oversell.db import bulk_upsert_tracking_maps, get_cursor, set_cursor
+    from oversell.mapper import _date_range_to_datetime, _resolve_outbound_window
     from xinhong_outbound import fetch_xinhong_outbound_index
 
-    from datetime import datetime, timedelta
-
-    try:
-        end_dt = datetime.strptime(end_date[:10], "%Y-%m-%d") + timedelta(days=7)
-        et = f"{end_dt.date().isoformat()} 23:59:59"
-    except ValueError:
-        et = f"{end_date} 23:59:59"
-    st = f"{start_date} 00:00:00"
+    end = date.today()
     written_rows: list[dict[str, Any]] = []
 
-    fetchers: list[tuple[str, Any]] = [
-        ("芯宏", lambda: fetch_xinhong_outbound_index(st, et, verbose=verbose)),
+    partner_sources: list[tuple[str, str, Any]] = [
+        (
+            "芯宏",
+            cfg.XINHONG_OUTBOUND_LAST_DATE,
+            lambda st, et: fetch_xinhong_outbound_index(st, et, verbose=verbose),
+        ),
         (
             "领星",
-            lambda: fetch_lingxing_outbound_index(
+            cfg.LINGXING_OUTBOUND_LAST_DATE,
+            lambda st, et: fetch_lingxing_outbound_index(
                 st, et, persist_tracking_maps=False, verbose=verbose
             ),
         ),
     ]
-    for label, fetcher in fetchers:
+
+    def _fetch_partner(label: str, cursor_key: str, fetcher: Any) -> tuple[str, list, str, Any]:
+        from django.db import close_old_connections
+
+        close_old_connections()
         try:
-            entries = fetcher()
-        except Exception as exc:
-            if verbose:
-                print(f"[profit] {label}出库刷新失败（沿用 MapTracking）: {exc}")
+            start_d, end_d, mode = _resolve_outbound_window(
+                cursor_key=cursor_key,
+                end=end,
+                force_full=False,
+                lookback_days=None,
+            )
+            if profit_start and profit_end:
+                start_d = max(start_d, profit_start)
+                end_d = min(end_d, profit_end, date.today())
+            if start_d > end_d:
+                return label, [], "skip_range", None
+            st, et = _date_range_to_datetime(start_d, end_d)
+            last_raw = get_cursor(cursor_key, "")
+            try:
+                entries = fetcher(st, et)
+            except Exception as exc:
+                return label, [], "fetch_failed", exc
+            return label, entries, mode, (start_d, end_d, last_raw, cursor_key)
+        finally:
+            close_old_connections()
+
+    partner_jobs = list(partner_sources)
+    parallel_partner = bool(getattr(cfg, "OUTBOUND_WAREHOUSE_PARALLEL", True))
+    partner_results: list[tuple[str, list, str, Any]] = []
+
+    if parallel_partner and len(partner_jobs) > 1:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        with ThreadPoolExecutor(max_workers=len(partner_jobs)) as pool:
+            futs = {
+                pool.submit(_fetch_partner, label, cursor_key, fetcher): label
+                for label, cursor_key, fetcher in partner_jobs
+            }
+            for fut in as_completed(futs):
+                partner_results.append(fut.result())
+    else:
+        for label, cursor_key, fetcher in partner_jobs:
+            partner_results.append(_fetch_partner(label, cursor_key, fetcher))
+
+    for label, _cursor_key, _fetcher in partner_sources:
+        if _abort():
+            return
+        match = next((r for r in partner_results if r[0] == label), None)
+        if not match:
             continue
+        _, entries, mode_or_skip, meta = match
+        if mode_or_skip == "skip_range":
+            if verbose:
+                print(f"[profit] {label}出库跳过（与毛利区间无交集）")
+            _profit_prep_emit(progress_callback, f"准备出库索引：{label} 与计算区间无交集，已跳过")
+            continue
+        if mode_or_skip == "fetch_failed":
+            if verbose:
+                print(f"[profit] {label}出库刷新失败（沿用 MapTracking）: {meta}")
+            continue
+        start_d, end_d, last_raw, cursor_key = meta
+        if verbose:
+            print(
+                f"[profit] {label}出库{mode_or_skip}: {start_d.isoformat()} ~ {end_d.isoformat()}"
+                + (f"（游标={last_raw}）" if last_raw and mode_or_skip == "增量" else "")
+            )
+        _profit_prep_emit(
+            progress_callback,
+            f"准备出库索引：{label} {start_d}~{end_d}（{mode_or_skip}）…",
+        )
         added = merge_pack_entries_into_index(index, entries, overwrite=True)
         for entry in entries:
             tid = normalize_tracking_id(entry.get("tracking_id"))
@@ -232,6 +328,7 @@ def _refresh_partner_warehouse_outbound(
             )
             oid = str(entry.get("order_no") or "").strip()
             if oid and oid != tid:
+                index[oid] = pack_index_row(entry)
                 written_rows.append(
                     {
                         "tracking_id": oid,
@@ -243,6 +340,13 @@ def _refresh_partner_warehouse_outbound(
                 )
         if verbose and entries:
             print(f"[profit] {label}出库刷新 {len(entries)} 条，索引新增 {added} 键")
+        try:
+            set_cursor(cursor_key, end_d.isoformat())
+            if verbose:
+                print(f"[profit] {label}出库游标 → {end_d.isoformat()}")
+        except Exception as exc:
+            if verbose:
+                print(f"[profit] {label}出库游标写入失败: {exc}")
 
     if written_rows:
         try:
@@ -254,6 +358,86 @@ def _refresh_partner_warehouse_outbound(
                 print(f"[profit] 芯宏/领星 MapTracking 回写失败: {exc}")
 
 
+def _reconcile_langex_jmx_waybills_for_orders(
+    index: dict[str, dict],
+    orders: list[dict[str, Any]],
+    *,
+    verbose: bool = False,
+    chunk_size: int = 40,
+) -> None:
+    """
+    蓝舸面单号（常见 JMX 前缀）在 MapTracking 误标芯宏时，按 waybillNo 精确纠偏。
+
+    导出/重算的「仓库」来自索引行的 warehouse（由 source 推导），须在芯宏 enrich 之前执行。
+    """
+    if not orders:
+        return
+    from langex_open_api import fetch_langex_outbound_entries_by_waybills
+    from langex_pack_state import merge_pack_entries_into_index, pack_index_row, warehouse_label_for_source
+    from oversell.db import bulk_upsert_tracking_maps
+
+    need: list[str] = []
+    seen: set[str] = set()
+    for order in orders:
+        raw = str(order.get("tracking_id") or "").strip()
+        tid = normalize_tracking_id(raw) or raw
+        if not tid or not tid.upper().startswith("JMX"):
+            continue
+        if tid in seen:
+            continue
+        seen.add(tid)
+        row = index.get(tid) or {}
+        src = str(row.get("source") or "").strip().lower()
+        if src == "langex":
+            continue
+        need.append(tid)
+
+    if not need:
+        return
+
+    written: list[dict[str, Any]] = []
+    hits = 0
+    for i in range(0, len(need), max(1, int(chunk_size))):
+        batch = need[i : i + chunk_size]
+        try:
+            entries = fetch_langex_outbound_entries_by_waybills(batch, verbose=False)
+        except Exception as exc:
+            if verbose:
+                print(f"[profit] 蓝舸 JMX waybill 纠偏失败: {exc}")
+            continue
+        for entry in entries:
+            entry = dict(entry)
+            entry["source"] = "langex"
+            entry.setdefault("warehouse", warehouse_label_for_source("langex"))
+            merge_pack_entries_into_index(index, [entry], overwrite=True)
+            tid = normalize_tracking_id(entry.get("tracking_id"))
+            if tid:
+                index[tid] = pack_index_row(entry)
+            hits += 1
+            written.append(
+                {
+                    "tracking_id": str(entry.get("tracking_id") or "").strip(),
+                    "local_sku": str(entry.get("local_sku") or "").strip(),
+                    "source": "langex",
+                    "pack_state": str(
+                        entry.get("pack_state") or entry.get("state") or ""
+                    ).strip()[:32],
+                    "outbound_qty": entry.get("outbound_qty"),
+                }
+            )
+    if written:
+        try:
+            bulk_upsert_tracking_maps(written)
+        except Exception as exc:
+            if verbose:
+                print(f"[profit] 蓝舸 JMX MapTracking 回写失败: {exc}")
+    if verbose and need:
+        print(
+            f"[profit] 蓝舸 JMX waybill 纠偏：请求 {len(need)} 单，"
+            f"蓝舸命中 {hits}，回写 {len(written)} 条"
+        )
+
+
 def _enrich_xinhong_outbound_for_orders(
     index: dict[str, dict],
     orders: list[dict[str, Any]],
@@ -262,12 +446,11 @@ def _enrich_xinhong_outbound_for_orders(
     *,
     verbose: bool = False,
 ) -> None:
-    """芯宏出库：tracking 命中 + 已映射卖家 SKU → 命名规则件数，不打详情 API。"""
-    from outbound_tracking import lookup_outbound_match, normalize_tracking_id
+    """芯宏出库：tracking / 平台单索引命中 + 已映射卖家 SKU → 命名规则件数，不打详情 API。"""
+    from outbound_tracking import lookup_outbound_match_for_order, normalize_tracking_id
     from xinhong_outbound import (
         _lookup_seller_mapped_local,
         _ship_qty_from_seller_sku,
-        enrich_index_with_platform_orders,
     )
 
     if not orders or not start_date or not end_date:
@@ -285,8 +468,12 @@ def _enrich_xinhong_outbound_for_orders(
             order.get("shop_id") or order.get("shop_name") or ""
         ).strip()
         mapped_local = _lookup_seller_mapped_local(seller, shop_id=shop_id)
-        match = lookup_outbound_match(order.get("tracking_id"), index)
+        match = lookup_outbound_match_for_order(order, index)
         if match and mapped_local:
+            match_src = str(match.get("source") or "").strip().lower()
+            # 索引命中来自蓝舸/领星时，不得按芯宏逻辑改 source 或覆盖本地 SKU
+            if match_src in ("langex", "lingxing"):
+                continue
             named_qty = _ship_qty_from_seller_sku(seller)
             cur_qty = int(match.get("outbound_qty") or 0)
             cur_local = str(match.get("local_sku") or "").strip()
@@ -320,11 +507,6 @@ def _enrich_xinhong_outbound_for_orders(
                             "outbound_qty": named_qty,
                         }
                     )
-            if verbose:
-                print(
-                    f"[profit] 芯宏已映射 {seller} tracking 命中 → "
-                    f"qty={named_qty}（跳过详情 API）"
-                )
             continue
         oq = int((match or {}).get("outbound_qty") or 0)
         if oq > 1:
@@ -334,6 +516,7 @@ def _enrich_xinhong_outbound_for_orders(
                 "order_id": oid,
                 "seller_sku": seller,
                 "shop_id": shop_id,
+                "tracking_id": str(order.get("tracking_id") or "").strip(),
             }
         )
     if patched_rows:
@@ -346,55 +529,61 @@ def _enrich_xinhong_outbound_for_orders(
                 print(f"[profit] 芯宏已映射 MapTracking 回写失败: {exc}")
     if not need:
         return
-    from datetime import datetime, timedelta
+    from langex_pack_state import merge_pack_entries_into_index, pack_index_row
 
-    try:
-        start_dt = datetime.strptime(start_date[:10], "%Y-%m-%d") - timedelta(days=14)
-        end_dt = datetime.strptime(end_date[:10], "%Y-%m-%d") + timedelta(days=7)
-        st = f"{start_dt.date().isoformat()} 00:00:00"
-        et = f"{end_dt.date().isoformat()} 23:59:59"
-    except ValueError:
-        st = f"{start_date} 00:00:00"
-        et = f"{end_date} 23:59:59"
-    try:
-        entries = enrich_index_with_platform_orders(
-            index, need, st, et, verbose=verbose
-        )
-    except Exception as exc:
-        if verbose:
-            print(f"[profit] 芯宏平台单补拉失败: {exc}")
-        return
-    if not entries:
-        return
-    try:
-        from oversell.db import bulk_upsert_tracking_maps
+    patched_from_index: list[dict[str, Any]] = []
+    for hint in need:
+        oid = str(hint.get("order_id") or "").strip()
+        seller = str(hint.get("seller_sku") or "").strip()
+        shop_id = str(hint.get("shop_id") or "").strip()
+        order_stub = {
+            "main_order_id": oid,
+            "tracking_id": hint.get("tracking_id") or "",
+            "sku": seller,
+            "shop_id": shop_id,
+        }
+        match = lookup_outbound_match_for_order(order_stub, index)
+        if not match:
+            continue
+        entry = dict(match)
+        if not entry.get("order_no"):
+            entry["order_no"] = oid
+        merge_pack_entries_into_index(index, [entry], overwrite=True)
+        if oid:
+            index[oid] = pack_index_row(entry)
+        tid = normalize_tracking_id(entry.get("tracking_id"))
+        if tid:
+            index[tid] = pack_index_row(entry)
+        local = str(entry.get("local_sku") or "").strip()
+        if not local:
+            continue
+        pack_state = str(entry.get("pack_state") or entry.get("state") or "").strip()
+        outbound_qty = entry.get("outbound_qty")
+        row_source = str(entry.get("source") or match.get("source") or "xinhong").strip()
+        for map_tid in (tid, oid):
+            if not map_tid:
+                continue
+            patched_from_index.append(
+                {
+                    "tracking_id": map_tid,
+                    "local_sku": local,
+                    "source": row_source,
+                    "pack_state": pack_state,
+                    "outbound_qty": outbound_qty,
+                }
+            )
+    if patched_from_index:
+        try:
+            from oversell.db import bulk_upsert_tracking_maps
 
-        rows = []
-        for entry in entries:
-            tid = normalize_tracking_id(entry.get("tracking_id"))
-            local = str(entry.get("local_sku") or "").strip()
-            pack_state = str(
-                entry.get("pack_state") or entry.get("state") or ""
-            ).strip()
-            outbound_qty = entry.get("outbound_qty")
-            oid = str(entry.get("order_no") or "").strip()
-            for map_tid in (tid, oid):
-                if not map_tid or not local:
-                    continue
-                rows.append(
-                    {
-                        "tracking_id": map_tid,
-                        "local_sku": local,
-                        "source": "xinhong",
-                        "pack_state": pack_state,
-                        "outbound_qty": outbound_qty,
-                    }
+            bulk_upsert_tracking_maps(patched_from_index)
+            if verbose:
+                print(
+                    f"[profit] 芯宏平台单/tracking 本地索引匹配 {len(patched_from_index)} 条"
                 )
-        if rows:
-            bulk_upsert_tracking_maps(rows)
-    except Exception as exc:
-        if verbose:
-            print(f"[profit] 芯宏平台单 MapTracking 回写失败: {exc}")
+        except Exception as exc:
+            if verbose:
+                print(f"[profit] 芯宏平台单 MapTracking 回写失败: {exc}")
 
 
 def _build_profit_tracking_index(
@@ -404,7 +593,9 @@ def _build_profit_tracking_index(
     verbose: bool = False,
     overlap_days: int = 0,
     force_full_outbound: bool = False,
-) -> dict[str, dict]:
+    should_cancel: Any | None = None,
+    progress_callback: Any | None = None,
+) -> dict[str, dict] | None:
     """
     毛利用出库索引：
     - 始终以 MapTracking 为底（跨次缓存）
@@ -416,13 +607,35 @@ def _build_profit_tracking_index(
 
     from .outbound_coverage import expand_coverage, plan_outbound_fetches
 
+    def _abort() -> bool:
+        if not callable(should_cancel):
+            return False
+        try:
+            return bool(should_cancel())
+        except Exception:
+            return False
+
+    _profit_prep_emit(progress_callback, "准备出库索引：加载 MapTracking…")
     index = _tracking_index_from_db()
+    _profit_prep_emit(
+        progress_callback,
+        f"准备出库索引：MapTracking {len(index)} 条，刷新伙伴仓/蓝舸缺口…",
+    )
     if not start_date or not end_date:
         return index
+    if _abort():
+        return None
 
     _refresh_partner_warehouse_outbound(
-        index, start_date, end_date, verbose=verbose
+        index,
+        start_date,
+        end_date,
+        verbose=verbose,
+        should_cancel=should_cancel,
+        progress_callback=progress_callback,
     )
+    if _abort():
+        return None
 
     plan = plan_outbound_fetches(
         start_date,
@@ -455,7 +668,14 @@ def _build_profit_tracking_index(
     written_rows: list[dict[str, Any]] = []
     langex_hits = 0
     fetched_ok: list = []
-    for gap_start, gap_end in gaps:
+    for gap_i, (gap_start, gap_end) in enumerate(gaps, start=1):
+        if _abort():
+            return None
+        _profit_prep_emit(
+            progress_callback,
+            f"准备出库索引：蓝舸 {gap_i}/{len(gaps)} "
+            f"{gap_start.isoformat()}~{gap_end.isoformat()}…",
+        )
         try:
             entries = fetch_langex_outbound_index(
                 gap_start.isoformat(),
@@ -784,6 +1004,7 @@ def _row_to_profit_fields(row: dict[str, Any], shop_id: str) -> dict[str, Any]:
         "order_id": str(row.get("main_order_id") or ""),
         "seller_sku": str(row.get("seller_sku") or row.get("sku") or ""),
         "local_sku": str(row.get("local_sku") or ""),
+        "cost_parts": str(row.get("cost_parts") or "")[:512],
         "qty": int(
             row.get("physical_qty") or row.get("quantity") or 1
         ),
@@ -837,6 +1058,7 @@ def bulk_upsert_profit_orders(rows: list[dict[str, Any]]) -> int:
     update_fields = [
         "seller_sku",
         "local_sku",
+        "cost_parts",
         "qty",
         "status",
         "create_time",
@@ -900,6 +1122,7 @@ def recompute_shop_profit(
     storage_coeff: dict[str, float] | None = None,
     force_full_outbound: bool = False,
     trigger: str = "realtime",
+    portal_job_id: int | None = None,
 ) -> dict[str, Any]:
     """
     重算毛利并写入 ProfitOrder。
@@ -990,6 +1213,11 @@ def recompute_shop_profit(
     for o in orders:
         o.setdefault("shop_id", shop_id)
 
+    _reconcile_langex_jmx_waybills_for_orders(
+        tracking_index,
+        orders,
+        verbose=verbose,
+    )
     _enrich_xinhong_outbound_for_orders(
         tracking_index,
         orders,
@@ -1143,6 +1371,7 @@ def recompute_shop_profit(
         sales_sum=sales_sum,
         source=str(source or ""),
         trigger=str(trigger or "realtime"),
+        portal_job_id=portal_job_id,
     )
     if verbose:
         extra = (
@@ -1189,6 +1418,7 @@ def recompute_many_shops(
     trigger: str = "realtime",
     progress_callback: Any | None = None,
     should_cancel: Any | None = None,
+    portal_job_id: int | None = None,
 ) -> dict[str, Any]:
     """
     多店毛利核算；蓝舸出库与成本表只拉一次（出库按日期缺口增量）。
@@ -1221,14 +1451,6 @@ def recompute_many_shops(
     if verbose:
         print(f"[profit] 多店并发计算 shops={len(shop_ids)} {start_date}~{end_date}")
 
-    # 共享资源（线程只读）：蓝舸只按缺口拉一次
-    tracking_index = _build_profit_tracking_index(
-        start_date,
-        end_date,
-        verbose=verbose,
-        overlap_days=0,
-        force_full_outbound=force_full_outbound,
-    )
     purchase_price, headway_price = load_purchase_and_headway_price()
     sku_weight_map = load_sku_weight()
     storage_coeff = load_storage_fee_coefficient()
@@ -1257,6 +1479,7 @@ def recompute_many_shops(
                 storage_coeff=storage_coeff,
                 force_full_outbound=force_full_outbound,
                 trigger=trigger,
+                portal_job_id=portal_job_id,
             )
         except Exception as exc:
             return {
@@ -1293,6 +1516,54 @@ def recompute_many_shops(
             return bool(should_cancel())
         except Exception:
             return False
+
+    def _return_cancelled_early() -> dict[str, Any]:
+        _emit(
+            {
+                "event": "cancelled",
+                "shop_id": "",
+                "index": 0,
+                "total": len(shop_ids),
+            }
+        )
+        return {
+            "ok": False,
+            "items": [],
+            "shop_count": len(shop_ids),
+            "workers": 0,
+            "written": 0,
+            "profit_sum": 0.0,
+            "sales_sum": 0.0,
+            "start_date": start_date,
+            "end_date": end_date,
+            "failed_count": 0,
+            "cancelled": True,
+            "done_count": 0,
+        }
+
+    _emit(
+        {
+            "event": "prep_start",
+            "shop_id": "",
+            "index": 0,
+            "total": len(shop_ids),
+        }
+    )
+    if _cancelled():
+        return _return_cancelled_early()
+
+    # 共享资源（线程只读）：蓝舸只按缺口拉一次
+    tracking_index = _build_profit_tracking_index(
+        start_date,
+        end_date,
+        verbose=verbose,
+        overlap_days=0,
+        force_full_outbound=force_full_outbound,
+        should_cancel=should_cancel,
+        progress_callback=progress_callback,
+    )
+    if tracking_index is None or _cancelled():
+        return _return_cancelled_early()
 
     # 顺序提交 + 有限并发：便于取消与进度；as_completed 回收结果
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1399,6 +1670,7 @@ def _upsert_compute_run(
     sales_sum: float,
     source: str,
     trigger: str = "realtime",
+    portal_job_id: int | None = None,
 ) -> None:
     from django.utils import timezone
 
@@ -1408,22 +1680,25 @@ def _upsert_compute_run(
     trig = str(trigger or ProfitComputeRun.TRIGGER_REALTIME).strip() or (
         ProfitComputeRun.TRIGGER_REALTIME
     )
+    defaults: dict[str, Any] = {
+        "order_count": order_count,
+        "active_order_count": active_order_count,
+        "cancelled_count": cancelled_count,
+        "profit_sum": round(float(profit_sum), 4),
+        "sales_sum": round(float(sales_sum), 4),
+        "source": source or "",
+        "calc_version": _calc_version(),
+        "computed_at": now,
+        "updated_at": now,
+    }
+    if portal_job_id is not None:
+        defaults["portal_job_id"] = int(portal_job_id)
     ProfitComputeRun.objects.update_or_create(
         shop_id=shop_id,
         start_date=start_date,
         end_date=end_date,
         trigger=trig,
-        defaults={
-            "order_count": order_count,
-            "active_order_count": active_order_count,
-            "cancelled_count": cancelled_count,
-            "profit_sum": round(float(profit_sum), 4),
-            "sales_sum": round(float(sales_sum), 4),
-            "source": source or "",
-            "calc_version": _calc_version(),
-            "computed_at": now,
-            "updated_at": now,
-        },
+        defaults=defaults,
     )
 
 
@@ -1434,8 +1709,8 @@ AFTER_OVERSELL_BATCH_SHOPS = 30
 AFTER_OVERSELL_MAX_WORKERS = 30
 # 实时路径默认不拉联盟（门户「计算毛利」仍会拉）；极大缩短单店耗时
 AFTER_OVERSELL_FETCH_ALLIANCE = False
-# OrderLine 比 ProfitOrder 多出至少这么多单才视为「需要刷新」
-AFTER_OVERSELL_GAP_THRESHOLD = 1
+# OrderLine 比 ProfitOrder 多出至少这么多单才视为「需要刷新」（小缺口跳过，减轮询耗时）
+AFTER_OVERSELL_GAP_THRESHOLD = 3
 
 
 def shops_needing_today_profit_refresh(

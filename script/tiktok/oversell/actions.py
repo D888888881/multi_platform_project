@@ -247,14 +247,34 @@ def _try_auto_execute_command(plan: ActionPlan, *, verbose: bool = True) -> dict
         PortalMessage.objects.filter(
             category="oversell",
             local_sku=plan.local_sku,
+            level=str(plan.level or ""),
             action_code=plan.action,
             msg_type=PortalMessage.MSG_COMMAND,
-            status__in=(PortalMessage.ST_PENDING, PortalMessage.ST_FAILED),
+            status=PortalMessage.ST_PENDING,
         )
         .order_by("-id")
         .first()
     )
     if msg is None:
+        return None
+
+    from .messages import message_auto_adjust_blocked, message_fresh_for_auto_execute
+
+    if message_auto_adjust_blocked(msg):
+        if verbose:
+            print(
+                f"[oversell] 自动调库存跳过 {plan.local_sku} msg=#{msg.id} "
+                f"（此前自动执行已失败并锁定，请门户手动处理或忽略）"
+            )
+        return None
+
+    fresh_ok, fresh_reason = message_fresh_for_auto_execute(msg)
+    if not fresh_ok:
+        if verbose:
+            print(
+                f"[oversell] 自动调库存跳过 {plan.local_sku} msg=#{msg.id} "
+                f"（{fresh_reason}，仅执行 24h 内新建的正常待办）"
+            )
         return None
 
     info = enqueue_inventory_adjust_job(
@@ -295,9 +315,12 @@ def evaluate_actions(
     ensure_runtime_config()
     init_db()
     plans: list[ActionPlan] = []
+    from .alert_guard import drop_stale_metrics_for_unknown_sku, is_tracked_oversell_sku
+
     rows = list_sku_metrics()
     skipped_empty = 0
     skipped_stockout = 0
+    skipped_unknown = 0
     seen_canon: set[str] = set()
     auto_on = bool(getattr(cfg, "AUTO_ADJUST_INVENTORY", False))
     for row in rows:
@@ -309,6 +332,10 @@ def evaluate_actions(
         seen_canon.add(canon)
         # 动作用 canonical 作为代表 SKU
         raw["local_sku"] = canon
+        if not is_tracked_oversell_sku(canon):
+            skipped_unknown += 1
+            drop_stale_metrics_for_unknown_sku(canon)
+            continue
         if should_skip_oversell(canon):
             skipped_stockout += 1
             continue
@@ -317,6 +344,15 @@ def evaluate_actions(
             continue
         plan = plan_for_row(raw)
         if not plan:
+            continue
+        from .alert_guard import plan_passes_alert_gates
+
+        alert_ok, _ = plan_passes_alert_gates(
+            plan,
+            shop_id=str(cfg.DEFAULT_SHOP_ID or ""),
+            msg_type=plan_to_msg_type(plan),
+        )
+        if not alert_ok:
             continue
         plans.append(plan)
         detail = json.dumps(asdict(plan), ensure_ascii=False)
@@ -352,7 +388,8 @@ def evaluate_actions(
         print(
             f"[oversell] 动作计划 {len(plans)} 条"
             f"（AUTO_ADJUST={auto_on} DRY_RUN={cfg.DRY_RUN}）"
-            f"分布={by_level}；跳过 avail≤0：{skipped_empty}；断货中已调：{skipped_stockout}"
+            f"分布={by_level}；跳过 avail≤0：{skipped_empty}；"
+            f"断货中已调：{skipped_stockout}；非白名单 SKU：{skipped_unknown}"
         )
         important = [p for p in plans if p.level not in {"clearance", "stockpile", "soft", "warn"}]
         for p in important[:30]:

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import Pagination from './Pagination.vue'
+import DateRangePicker from './DateRangePicker.vue'
 import { api, type HomeProfitDetailRow } from '../api/client'
 import { clampMexicoDateRange, mexicoToday } from '../time'
+import { isInactiveProfitOrderStatus } from '../utils/tkOrderStatus'
 
 export type ProfitShopOption = { shop_id: string; shop_name: string }
 
@@ -61,6 +63,7 @@ const detailSellerSku = ref('')
 const detailLocalSku = ref('')
 const detailShopId = ref('')
 const detailProfitSkip = ref('')
+const detailShowInactive = ref(false)
 
 let detailReqSeq = 0
 let detailSyncing = false
@@ -168,6 +171,7 @@ async function loadDetail() {
       seller_sku: detailSellerSku.value.trim() || undefined,
       local_sku: detailLocalSku.value.trim() || undefined,
       profit_skip: detailGroupBy.value === 'order' ? detailProfitSkip.value || undefined : undefined,
+      include_inactive: detailShowInactive.value || undefined,
       page: detailPage.value,
       page_size: detailPageSize.value,
       sort: detailSortParam(),
@@ -206,6 +210,7 @@ function resetAndOpen() {
     detailLocalSku.value = ''
     detailShopId.value = props.shopId || ''
     detailProfitSkip.value = ''
+    detailShowInactive.value = false
     detailPage.value = 1
   } finally {
     detailSyncing = false
@@ -261,7 +266,7 @@ watch([detailStart, detailEnd], () => {
   }, 250)
 })
 
-watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip], () => {
+watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip, detailShowInactive], () => {
   if (!props.open || detailSyncing) return
   if (detailSkuTimer) clearTimeout(detailSkuTimer)
   detailSkuTimer = setTimeout(() => {
@@ -290,14 +295,12 @@ watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip], () => {
           <button type="button" class="btn btn-sm btn-ghost" @click="close">关闭</button>
         </header>
         <div class="drawer-filters">
-          <label>
-            开始
-            <input v-model="detailStart" type="date" :max="mexicoTodayStr" />
-          </label>
-          <label>
-            结束
-            <input v-model="detailEnd" type="date" :max="mexicoTodayStr" />
-          </label>
+          <DateRangePicker
+            v-model:start="detailStart"
+            v-model:end="detailEnd"
+            label="区间"
+            :max="mexicoTodayStr"
+          />
           <label>
             店铺
             <select v-model="detailShopId">
@@ -321,6 +324,10 @@ watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip], () => {
               </option>
             </select>
           </label>
+          <label v-if="detailGroupBy === 'order'" class="checkbox-inline">
+            <input v-model="detailShowInactive" type="checkbox" />
+            显示无效订单（取消/未付）
+          </label>
           <button type="button" class="btn btn-sm btn-ghost" @click="setDetailToday">当前业务日</button>
           <button type="button" class="btn btn-sm btn-primary" @click="toggleGroupBy">
             {{ detailGroupBy === 'order' ? '切换店铺维度' : '切换订单维度' }}
@@ -336,6 +343,7 @@ watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip], () => {
                 <th>订单号</th>
                 <th>卖家SKU</th>
                 <th>本地SKU</th>
+                <th>物流追踪</th>
                 <th>日期</th>
                 <th>状态</th>
                 <th class="num sortable" @click="toggleDetailSort('sales')">销售{{ detailSortMark('sales') }}</th>
@@ -344,9 +352,13 @@ watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip], () => {
             </thead>
             <tbody>
               <tr v-if="!detailLoading && displayDetailRows.length === 0">
-                <td colspan="8" class="empty">所选区间暂无毛利明细</td>
+                <td colspan="9" class="empty">所选区间暂无毛利明细</td>
               </tr>
-              <tr v-for="(r, i) in displayDetailRows" :key="`ord-${r.shop_id}-${r.order_id}-${i}`">
+              <tr
+                v-for="(r, i) in displayDetailRows"
+                :key="`ord-${r.shop_id}-${r.order_id}-${i}`"
+                :class="{ 'row-inactive': r.is_inactive || isInactiveProfitOrderStatus(r.status) }"
+              >
                 <td>
                   <div>{{ shopDisplayName(r.shop_name || '', r.shop_id || '') }}</div>
                   <div class="muted mono">{{ r.shop_id }}</div>
@@ -354,6 +366,7 @@ watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip], () => {
                 <td class="mono">{{ r.order_id || '—' }}</td>
                 <td class="mono">{{ r.seller_sku || '—' }}</td>
                 <td class="mono">{{ r.local_sku || '—' }}</td>
+                <td class="mono">{{ r.tracking_id || '—' }}</td>
                 <td class="mono">{{ r.create_date || '—' }}</td>
                 <td>
                   {{ r.status || '—' }}
@@ -481,6 +494,17 @@ watch([detailSellerSku, detailLocalSku, detailShopId, detailProfitSkip], () => {
 .drawer-table td.pos { color: #248a3d; font-weight: 600; }
 .drawer-table td.neg { color: #ff3b30; font-weight: 600; }
 .drawer-table .empty { text-align: center; color: #86868b; padding: 24px; }
+.drawer-table tr.row-inactive td { color: #a1a1a6; }
+.drawer-table tr.row-inactive td.num { opacity: 0.75; }
+.checkbox-inline {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px !important;
+  font-size: 13px !important;
+  color: #1d1d1f !important;
+  white-space: nowrap;
+}
+.checkbox-inline input { margin: 0; }
 .drawer-err { color: #ff3b30; padding: 0 18px; margin: 8px 0 0; }
 .drawer-pad { padding: 12px 18px; }
 .muted { color: #86868b; }

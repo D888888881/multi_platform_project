@@ -577,6 +577,11 @@
   color: #1b7a3d;
 }
 
+.messages .st-pill.st-executed.st-partial {
+  background: rgba(255, 149, 0, 0.14);
+  color: #b25000;
+}
+
 .messages .st-pill.st-dismissed,
 .messages .st-pill.st-read {
   background: rgba(0, 0, 0, 0.05);

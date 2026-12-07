@@ -11,12 +11,22 @@ class OperatorProfile(models.Model):
     """运营档案：挂在 Django User 上。"""
 
     ROLE_SUPER = "super_admin"
+    ROLE_TEAM_ADMIN = "team_admin"
     ROLE_OPERATOR = "operator"
     ROLE_FINANCE = "finance"
     ROLE_CHOICES = (
         (ROLE_SUPER, "超级管理员"),
+        (ROLE_TEAM_ADMIN, "团队管理员"),
         (ROLE_OPERATOR, "运营"),
         (ROLE_FINANCE, "财务"),
+    )
+
+    TEAM_HONGGE = "hongge"
+    TEAM_LIPING = "liping"
+    TEAM_CHOICES = (
+        ("", "未指定"),
+        (TEAM_HONGGE, "TikTok团队"),
+        (TEAM_LIPING, "多平台团队"),
     )
 
     # 账号类型（注册时选择；财务走 ROLE_FINANCE）
@@ -52,6 +62,13 @@ class OperatorProfile(models.Model):
     )
     operator_type = models.CharField(
         max_length=32, choices=TYPE_CHOICES, default=TYPE_GENERAL, db_index=True
+    )
+    team = models.CharField(
+        max_length=16,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text="所属团队：hongge=TikTok团队，liping=多平台团队",
     )
     status = models.CharField(
         max_length=16, choices=STATUS_CHOICES, default=ST_PENDING, db_index=True
@@ -101,6 +118,13 @@ class OperatorProfile(models.Model):
     @property
     def is_finance(self) -> bool:
         return self.role == self.ROLE_FINANCE and self.status == self.ST_APPROVED
+
+    @property
+    def is_team_admin(self) -> bool:
+        return self.role == self.ROLE_TEAM_ADMIN and self.status == self.ST_APPROVED
+
+    def team_label(self) -> str:
+        return dict(self.TEAM_CHOICES).get(str(self.team or "").strip(), "") or ""
 
     @property
     def is_active_operator(self) -> bool:

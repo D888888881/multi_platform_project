@@ -5,16 +5,17 @@ import { useAuth } from '../stores/auth'
 import { useNotifications } from '../stores/notifications'
 import { usePlatform } from '../stores/platform'
 import { useTabs } from '../stores/tabs'
+import { tiktokEntryPath } from '../utils/financeAccess'
 
 const router = useRouter()
-const { currentUser, logout, isSuperAdmin } = useAuth()
+const { currentUser, logout, isSuperAdmin, isPlatformAdmin, isFinance } = useAuth()
 const { homePath, platform } = usePlatform()
 const { clearTabs } = useTabs()
 const { hasPendingRegistrations, regBadgeText } = useNotifications()
 
 const workspacePath = computed(() => {
-  if (platform.value === 'tiktok' && !isSuperAdmin.value) {
-    return '/app/tiktok/leaderboard'
+  if (platform.value === 'tiktok') {
+    return tiktokEntryPath(isPlatformAdmin.value, isFinance.value)
   }
   return homePath.value
 })
@@ -46,8 +47,8 @@ async function onLogout() {
 <template>
   <header class="picker-nav">
     <button type="button" class="brand" @click="goSelect">
-      <span class="mark">A</span>
-      Alfonso
+      <img class="brand-logo" src="/brand-logo.png" alt="" />
+      <span class="brand-name">Alfonso</span>
     </button>
     <div class="right">
       <RouterLink
@@ -61,7 +62,7 @@ async function onLogout() {
         v-if="isSuperAdmin"
         type="button"
         class="approval-btn"
-        title="注册审批"
+        title="注册待审批"
         @click="goApprovals"
       >
         审批
@@ -110,23 +111,21 @@ async function onLogout() {
   gap: 10px;
   border: none;
   background: transparent;
-  font-size: 19px;
-  font-weight: 600;
-  letter-spacing: -0.03em;
   cursor: pointer;
   color: var(--text);
 }
 
-.mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--text);
-  color: #f5f5f7;
-  display: grid;
-  place-items: center;
-  font-size: 13px;
-  font-weight: 700;
+.brand-logo {
+  height: 52px;
+  width: auto;
+  object-fit: contain;
+  display: block;
+}
+
+.brand-name {
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
 }
 
 .right {

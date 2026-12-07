@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Pagination from '../../components/Pagination.vue'
 import MexicoClock from '../../components/MexicoClock.vue'
+import DateRangePicker from '../../components/DateRangePicker.vue'
 import {
   api,
   ApiRequestError,
   defaultDateRange,
   type ProfitComputeRun,
+  type ProfitComputeScope,
   type ProfitFormulaConfig,
   type ProfitFormulaField,
   type ProfitJob,
+  type ProfitMergedShopBreakdown,
   type ProfitOrderRow,
   type ProfitSummary,
 } from '../../api/client'
@@ -20,9 +23,11 @@ import {
   clampMexicoDateRange,
   formatBeijingTime,
   mexicoDateAddDays,
+  mexicoMonthFirst,
   mexicoToday,
 } from '../../time'
 import { formatTkOrderStatus, TK_STATUS_FILTER_OPTIONS } from '../../utils/tkOrderStatus'
+import { TEAM_OPTIONS } from '../../utils/teamOptions'
 
 const { currentShopId, shops, loadShops } = useShop()
 const { canViewAllShops, isSuperAdmin, isFinance } = useAuth()
@@ -45,13 +50,10 @@ const filterEnd = ref('')
 /** 按计算时间（computed_at）筛选 */
 const filterComputedStart = ref('')
 const filterComputedEnd = ref('')
+/** 计算记录：全部 / 仅单店 / 仅全店并发 */
+const filterComputeScope = ref<ProfitComputeScope>('all')
 
 const canComputeAll = computed(() => canViewAllShops.value)
-
-const TEAM_OPTIONS = [
-  { value: 'liping', label: '李平团队' },
-  { value: 'hongge', label: '红哥团队' },
-] as const
 
 const filterShops = computed(() => {
   if (!filterTeam.value) return shops.value
@@ -77,6 +79,15 @@ const runTotal = ref(0)
 
 const selectedRunId = ref<number | null>(null)
 const selectedRun = ref<ProfitComputeRun | null>(null)
+/** 全店并发计算完成后的合并明细（无需再勾选合并） */
+const mergedContext = ref<{
+  jobId?: number
+  runIds: number[]
+  startDate: string
+  endDate: string
+  shopCount: number
+} | null>(null)
+const shopBreakdown = ref<ProfitMergedShopBreakdown[]>([])
 const summary = ref<ProfitSummary | null>(null)
 const rows = ref<ProfitOrderRow[]>([])
 const page = ref(1)
@@ -113,23 +124,55 @@ function langexPackStateClass(state: string | undefined | null): string {
 
 const loading = ref(true)
 const tableLoading = ref(false)
+/** 合并明细：汇总已出、订单行仍在拉取 */
+const detailRowsLoading = ref(false)
 const recomputing = ref(false)
 const cancellingJob = ref(false)
 const exporting = ref(false)
 const merging = ref(false)
+/** 列表行操作：合并明细 / 合并 Excel */
+const runAction = ref<{ type: 'detail' | 'export'; key: string } | null>(null)
+const actionHint = ref<string | null>(null)
 const error = ref<string | null>(null)
 const recomputeMsg = ref<string | null>(null)
 let recomputeMsgTimer: ReturnType<typeof setTimeout> | null = null
 const activeJob = ref<ProfitJob | null>(null)
+/** 最近一次全店并发任务（用于手动下载合并 Excel，避免浏览器拦截异步自动下载） */
+const recentMultiJob = ref<{
+  id: number
+  start_date: string
+  end_date: string
+} | null>(null)
 let jobPollTimer: ReturnType<typeof setInterval> | null = null
+
+const jobInPrepPhase = computed(() => {
+  const j = activeJob.value
+  return (
+    !!j &&
+    j.status === 'running' &&
+    Number(j.done_shops || 0) === 0 &&
+    !String(j.message || '').startsWith('计算中')
+  )
+})
 
 const jobProgressPct = computed(() => {
   const j = activeJob.value
   if (!j) return 0
+  if (jobInPrepPhase.value) return 0
   if (typeof j.progress_pct === 'number') return Math.min(100, Math.max(0, j.progress_pct))
   const total = Number(j.total_shops || 0)
   if (total <= 0) return 0
   return Math.min(100, Math.round((100 * Number(j.done_shops || 0)) / total))
+})
+
+const jobProgressCountLabel = computed(() => {
+  const j = activeJob.value
+  if (!j) return ''
+  const total = Number(j.total_shops || 0)
+  if (jobInPrepPhase.value) {
+    return total > 0 ? `准备阶段 · 店铺 0/${total}（出库索引）` : '准备阶段'
+  }
+  return `${j.done_shops}/${total}（${jobProgressPct.value}%）`
 })
 
 const jobActive = computed(() => {
@@ -284,11 +327,16 @@ function showOkMsg(text: string, ms = 8000) {
 
 const selectedIds = ref<number[]>([])
 
-const inDetail = computed(() => selectedRunId.value != null)
+const inMergedDetail = computed(() => mergedContext.value != null)
+const inDetail = computed(
+  () => selectedRunId.value != null || mergedContext.value != null,
+)
+const selectableRunsOnPage = computed(() => runs.value.filter((r) => !isBatchRun(r)))
+
 const allPageSelected = computed(
   () =>
-    runs.value.length > 0 &&
-    runs.value.every((r) => selectedIds.value.includes(r.id)),
+    selectableRunsOnPage.value.length > 0 &&
+    selectableRunsOnPage.value.every((r) => selectedIds.value.includes(r.id)),
 )
 const selectedCount = computed(() => selectedIds.value.length)
 
@@ -315,6 +363,7 @@ async function loadRuns() {
       end: filterEnd.value || undefined,
       computed_start: filterComputedStart.value || undefined,
       computed_end: filterComputedEnd.value || undefined,
+      compute_scope: filterComputeScope.value,
       page: runPage.value,
       page_size: runPageSize.value,
     })
@@ -328,18 +377,59 @@ async function loadRuns() {
 }
 
 async function loadDetail() {
-  if (selectedRunId.value == null) return
+  if (!inDetail.value) return
   tableLoading.value = true
   try {
-    const data = await api.profitRunDetail(selectedRunId.value, {
+    const params = {
       q: q.value || undefined,
       status: statusFilter.value || undefined,
       langex_pack_state: langexPackStateFilter.value || undefined,
       include_inactive: showInactiveOrders.value || undefined,
       page: page.value,
       page_size: pageSize.value,
-    })
+    }
+    if (mergedContext.value) {
+      const baseParams = {
+        ...params,
+        job_id: mergedContext.value.jobId,
+        run_ids:
+          mergedContext.value.runIds.length > 0
+            ? mergedContext.value.runIds
+            : undefined,
+      }
+      const header = await api.profitRunsMergedDetail({
+        ...baseParams,
+        phase: 'header',
+      })
+      mergedContext.value = {
+        jobId: header.job_id ?? mergedContext.value.jobId,
+        runIds: header.run_ids,
+        startDate: header.start_date,
+        endDate: header.end_date,
+        shopCount: header.shop_count,
+      }
+      shopBreakdown.value = header.shop_breakdown
+      summary.value = header.summary
+      selectedRun.value = null
+      total.value = header.total
+      page.value = header.page
+      pageSize.value = header.page_size
+      tableLoading.value = false
+      detailRowsLoading.value = true
+
+      const data = await api.profitRunsMergedDetail(baseParams)
+      rows.value = data.items
+      total.value = data.total
+      page.value = data.page
+      pageSize.value = data.page_size
+      if (data.summary) summary.value = data.summary
+      if (data.shop_breakdown?.length) shopBreakdown.value = data.shop_breakdown
+      return
+    }
+    if (selectedRunId.value == null) return
+    const data = await api.profitRunDetail(selectedRunId.value, params)
     selectedRun.value = data.run
+    shopBreakdown.value = []
     summary.value = data.summary
     rows.value = data.items
     total.value = data.total
@@ -347,6 +437,8 @@ async function loadDetail() {
     pageSize.value = data.page_size
   } finally {
     tableLoading.value = false
+    detailRowsLoading.value = false
+    actionHint.value = null
   }
 }
 
@@ -379,29 +471,220 @@ async function loadAll() {
   }
 }
 
-async function openDetail(run: ProfitComputeRun) {
-  selectedRunId.value = run.id
-  selectedRun.value = run
+function isBatchRun(run: ProfitComputeRun) {
+  return run.kind === 'batch' || run.shop_id === '__batch__'
+}
+
+function profitRunRowKey(run: ProfitComputeRun) {
+  return `${run.kind || 'single'}-${run.id}`
+}
+
+function isRunActionLoading(run: ProfitComputeRun, type: 'detail' | 'export') {
+  const a = runAction.value
+  return a?.type === type && a.key === profitRunRowKey(run)
+}
+
+function waitForPaint() {
+  return new Promise<void>((resolve) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => resolve())
+    })
+  })
+}
+
+function enterMergedDetailShell(meta: {
+  jobId?: number
+  runIds: number[]
+  startDate: string
+  endDate: string
+  shopCount: number
+}) {
+  summary.value = null
+  rows.value = []
+  shopBreakdown.value = []
+  mergedContext.value = {
+    jobId: meta.jobId,
+    runIds: meta.runIds,
+    startDate: meta.startDate,
+    endDate: meta.endDate,
+    shopCount: meta.shopCount,
+  }
+  selectedRunId.value = null
+  selectedRun.value = null
   page.value = 1
   q.value = ''
   qDraft.value = ''
   statusFilter.value = ''
   langexPackStateFilter.value = ''
   showInactiveOrders.value = false
+  tableLoading.value = true
+}
+
+function sleepMs(ms: number) {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, ms)
+  })
+}
+
+async function downloadMergedExcelForJob(
+  jobId: number,
+  startDate: string,
+  endDate: string,
+  opts?: { silent?: boolean; retries?: number },
+) {
+  merging.value = true
+  error.value = null
+  const retries = opts?.retries ?? 4
+  let lastErr: unknown = null
+  try {
+    for (let attempt = 0; attempt < retries; attempt++) {
+      try {
+        const blob = await api.profitJobExportMerged(jobId)
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `profit_merged_job${jobId}_${startDate}_${endDate}.xlsx`
+        a.click()
+        URL.revokeObjectURL(url)
+        if (!opts?.silent) {
+          showOkMsg('已下载全店合并 Excel（明细 + 店铺汇总）')
+        }
+        return true
+      } catch (e) {
+        lastErr = e
+        const msg = e instanceof Error ? e.message : ''
+        if (attempt < retries - 1 && /404|未找到|稍后/.test(msg)) {
+          await sleepMs(800 * (attempt + 1))
+          continue
+        }
+        throw e
+      }
+    }
+    throw lastErr
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '合并 Excel 下载失败'
+    showOkMsg(
+      '全店已算完；若未自动下载，请点下方「下载全店合并 Excel」（浏览器可能拦截长时间任务后的自动下载）',
+      12000,
+    )
+    return false
+  } finally {
+    merging.value = false
+  }
+}
+
+async function onDownloadRecentMultiJob() {
+  const j = recentMultiJob.value
+  if (!j) return
+  actionHint.value =
+    '正在生成全店合并 Excel（店铺多时需要 1～3 分钟，请勿关闭页面）…'
+  try {
+    await downloadMergedExcelForJob(j.id, j.start_date, j.end_date, { retries: 2 })
+  } finally {
+    actionHint.value = null
+  }
+}
+
+async function openDetail(run: ProfitComputeRun) {
+  if (runAction.value || merging.value) return
+  const rowKey = profitRunRowKey(run)
+  runAction.value = { type: 'detail', key: rowKey }
+  actionHint.value = isBatchRun(run)
+    ? '正在加载全店合并明细，订单较多时请稍候…'
+    : '正在加载店铺毛利明细…'
   error.value = null
   try {
+    if (isBatchRun(run)) {
+      const jobId = run.portal_job_id ?? undefined
+      const runIds = run.run_ids?.length ? [...run.run_ids] : []
+      if (!jobId && runIds.length === 0) {
+        error.value = '无法打开合并明细（缺少任务关联，请刷新列表后重试）'
+        return
+      }
+      enterMergedDetailShell({
+        jobId,
+        runIds: jobId ? [] : runIds,
+        startDate: run.start_date,
+        endDate: run.end_date,
+        shopCount: Math.max(run.shop_count || 0, runIds.length, 2),
+      })
+      await nextTick()
+      await waitForPaint()
+      await loadDetail()
+      return
+    }
+    mergedContext.value = null
+    shopBreakdown.value = []
+    selectedRunId.value = run.id
+    selectedRun.value = run
+    page.value = 1
+    q.value = ''
+    qDraft.value = ''
+    statusFilter.value = ''
+    langexPackStateFilter.value = ''
+    showInactiveOrders.value = false
+    tableLoading.value = true
+    await nextTick()
+    await waitForPaint()
     await loadDetail()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载详情失败'
+  } finally {
+    runAction.value = null
+    if (!inDetail.value) {
+      actionHint.value = null
+      tableLoading.value = false
+    }
   }
 }
 
 function backToList() {
   selectedRunId.value = null
   selectedRun.value = null
+  mergedContext.value = null
+  shopBreakdown.value = []
   summary.value = null
   rows.value = []
   void loadRuns()
+}
+
+async function openMergedFromJob(job: ProfitJob) {
+  const shopN = Math.max(
+    Number(job.done_shops || 0),
+    Number(job.total_shops || 0),
+    2,
+  )
+  if (!actionHint.value) {
+    actionHint.value = '正在加载全店合并明细，订单较多时请稍候…'
+  }
+  error.value = null
+  enterMergedDetailShell({
+    jobId: job.id,
+    runIds: [],
+    startDate: job.start_date,
+    endDate: job.end_date,
+    shopCount: shopN,
+  })
+  await nextTick()
+  await waitForPaint()
+  try {
+    await loadDetail()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载合并明细失败'
+    mergedContext.value = null
+    await loadRuns()
+  }
+}
+
+async function onOpenMergedFromActiveJob() {
+  const job = activeJob.value
+  if (!job || (job.total_shops || 0) <= 1 || runAction.value || tableLoading.value) return
+  runAction.value = { type: 'detail', key: `job-${job.id}` }
+  try {
+    await openMergedFromJob(job)
+  } finally {
+    runAction.value = null
+  }
 }
 
 function stopJobPoll() {
@@ -462,16 +745,39 @@ async function onJobTerminal(job: ProfitJob) {
       job.message ||
         `计算完成：${job.done_shops}/${job.total_shops} 店（${job.start_date} ~ ${job.end_date}）`,
     )
-    selectedRunId.value = null
-    await loadRuns()
+    if ((job.total_shops || 0) > 1) {
+      filterComputeScope.value = 'multi'
+      recentMultiJob.value = {
+        id: job.id,
+        start_date: job.start_date,
+        end_date: job.end_date,
+      }
+      selectedRunId.value = null
+      mergedContext.value = null
+      await loadRuns()
+      void downloadMergedExcelForJob(job.id, job.start_date, job.end_date, { silent: true })
+    } else {
+      recentMultiJob.value = null
+      selectedRunId.value = null
+      mergedContext.value = null
+      await loadRuns()
+    }
   } else if (job.status === 'cancelled') {
     showOkMsg(job.message || '计算已取消（已完成店铺结果已保留）')
-    selectedRunId.value = null
-    await loadRuns()
+    if ((job.done_shops || 0) > 1 && (job.total_shops || 0) > 1) {
+      await openMergedFromJob(job)
+    } else {
+      selectedRunId.value = null
+      mergedContext.value = null
+      await loadRuns()
+    }
   } else if (job.status === 'failed') {
     error.value = job.error || job.message || '计算失败'
-    if (job.done_shops > 0) {
+    if (job.done_shops > 1 && (job.total_shops || 0) > 1) {
+      await openMergedFromJob(job)
+    } else if (job.done_shops > 0) {
       selectedRunId.value = null
+      mergedContext.value = null
       await loadRuns()
     }
   }
@@ -484,7 +790,12 @@ async function onCancelJob() {
   try {
     const data = await api.profitJobCancel(job.id)
     applyJobState(data.job)
-    showOkMsg('已请求取消，等待当前店铺算完…')
+    if (data.forced) {
+      await onJobTerminal(data.job)
+      showOkMsg(data.job.message || '已强制结束')
+    } else {
+      showOkMsg('已请求取消；准备出库索引阶段也会尽快停下。若久停 0% 请再点「强制结束」')
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : '取消失败'
   } finally {
@@ -499,7 +810,7 @@ function applyQuickComputeRange(preset: 'today' | 'week' | 'month') {
   if (preset === 'week') {
     startDate = mexicoDateAddDays(-6, endDate)
   } else if (preset === 'month') {
-    startDate = mexicoDateAddDays(-29, endDate)
+    startDate = mexicoMonthFirst(endDate)
   }
   start.value = startDate
   end.value = endDate
@@ -555,6 +866,11 @@ async function onRecompute() {
           }
     const result = await api.profitRecompute(body)
     applyJobState(result.job)
+    if (target === '__all__') {
+      filterComputeScope.value = 'multi'
+    } else {
+      filterComputeScope.value = 'single'
+    }
     showOkMsg(
       `已提交异步计算：共 ${result.job.total_shops} 店 ${result.job.start_date} ~ ${result.job.end_date}`,
     )
@@ -577,7 +893,45 @@ async function onRecompute() {
   }
 }
 
-function onExport() {
+async function onExport() {
+  if (mergedContext.value?.jobId) {
+    actionHint.value =
+      '正在生成全店合并 Excel（店铺多时需要 1～3 分钟，请勿关闭页面）…'
+    try {
+      await downloadMergedExcelForJob(
+        mergedContext.value.jobId,
+        mergedContext.value.startDate,
+        mergedContext.value.endDate,
+      )
+    } finally {
+      actionHint.value = null
+    }
+    return
+  }
+  if (mergedContext.value?.runIds.length) {
+    merging.value = true
+    actionHint.value =
+      '正在生成全店合并 Excel（店铺多时需要 1～3 分钟，请勿关闭页面）…'
+    error.value = null
+    try {
+      const blob = await api.profitRunsExportMerge({
+        run_ids: mergedContext.value.runIds,
+      })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `profit_merged_${mergedContext.value.shopCount}_${mergedContext.value.startDate}_${mergedContext.value.endDate}.xlsx`
+      a.click()
+      URL.revokeObjectURL(url)
+      showOkMsg(`已导出 ${mergedContext.value.shopCount} 店合并 Excel`)
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '合并导出失败'
+    } finally {
+      merging.value = false
+      actionHint.value = null
+    }
+    return
+  }
   if (selectedRunId.value == null) return
   window.open(api.profitRunExportUrl(selectedRunId.value), '_blank')
 }
@@ -626,7 +980,7 @@ async function onBatchExport() {
     showOkMsg(
       selectedIds.value.length > 0
         ? `已导出选中 ${selectedIds.value.length} 条计算记录（ZIP）`
-        : '已按当前筛选导出计算记录（最多 50 条 ZIP）',
+        : '已按当前筛选导出计算记录（ZIP）',
     )
   } catch (e) {
     error.value = e instanceof Error ? e.message : '批量导出失败'
@@ -660,8 +1014,24 @@ async function onMergeExport() {
   }
 }
 
-function onRowExport(run: ProfitComputeRun) {
-  window.open(api.profitRunExportUrl(run.id), '_blank')
+async function onRowExport(run: ProfitComputeRun) {
+  if (runAction.value || merging.value) return
+  if (isBatchRun(run) && run.portal_job_id) {
+    const rowKey = profitRunRowKey(run)
+    runAction.value = { type: 'export', key: rowKey }
+    actionHint.value =
+      '正在生成全店合并 Excel（店铺多时需要 1～3 分钟，请勿关闭页面）…'
+    try {
+      await downloadMergedExcelForJob(run.portal_job_id, run.start_date, run.end_date)
+    } finally {
+      runAction.value = null
+      actionHint.value = null
+    }
+    return
+  }
+  if (run.id > 0) {
+    window.open(api.profitRunExportUrl(run.id), '_blank')
+  }
 }
 
 watch(currentShopId, (id) => {
@@ -711,7 +1081,17 @@ watch(filterTeam, () => {
   }
 })
 
-watch([filterShopId, filterTeam, filterStart, filterEnd, filterComputedStart, filterComputedEnd], () => {
+watch(
+  [
+    filterShopId,
+    filterTeam,
+    filterStart,
+    filterEnd,
+    filterComputedStart,
+    filterComputedEnd,
+    filterComputeScope,
+  ],
+  () => {
   if (inDetail.value) return
   selectedIds.value = []
   if (runPage.value !== 1) {
@@ -799,10 +1179,14 @@ onUnmounted(() => {
     </header>
 
     <div v-if="error" class="banner-error fade-up" role="alert">{{ error }}</div>
+    <div v-if="actionHint" class="banner-loading fade-up" role="status">
+      <span class="banner-loading-spinner" aria-hidden="true"></span>
+      {{ actionHint }}
+    </div>
     <div v-if="recomputeMsg" class="banner-ok fade-up" role="status">{{ recomputeMsg }}</div>
 
-    <!-- 列表：新建计算 + 历史区间 -->
-    <template v-if="!inDetail">
+    <!-- 列表：v-show 避免 v-if 销毁大 DOM 导致点击合并明细后长时间无响应 -->
+    <div v-show="!inDetail" class="profit-pane profit-pane-list">
       <section class="panel filters-panel fade-up">
         <div class="filters">
           <label>
@@ -814,14 +1198,12 @@ onUnmounted(() => {
               </option>
             </select>
           </label>
-          <label>
-            开始
-            <input v-model="start" type="date" :max="end || mxToday" />
-          </label>
-          <label>
-            结束
-            <input v-model="end" type="date" :min="start || undefined" :max="mxToday" />
-          </label>
+          <DateRangePicker
+            v-model:start="start"
+            v-model:end="end"
+            label="计算区间"
+            :max="mxToday"
+          />
           <button
             type="button"
             class="btn btn-primary"
@@ -858,21 +1240,57 @@ onUnmounted(() => {
             v-if="jobActive"
             type="button"
             class="btn"
-            :disabled="cancellingJob || !!activeJob?.cancel_requested"
+            :disabled="cancellingJob"
             @click="onCancelJob"
           >
-            {{ activeJob?.cancel_requested ? '取消中…' : '取消计算' }}
+            {{
+              cancellingJob
+                ? '提交中…'
+                : activeJob?.cancel_requested
+                  ? '强制结束'
+                  : '取消计算'
+            }}
           </button>
         </div>
         <div v-if="activeJob && (jobActive || activeJob.status === 'failed' || activeJob.status === 'succeeded' || activeJob.status === 'cancelled')" class="job-progress">
           <div class="job-progress-meta">
             <span>{{ activeJob.message || activeJob.status }}</span>
-            <span>{{ activeJob.done_shops }}/{{ activeJob.total_shops }}（{{ jobProgressPct }}%）</span>
+            <span>{{ jobProgressCountLabel }}</span>
           </div>
           <div class="job-progress-bar" aria-hidden="true">
             <i :style="{ width: jobProgressPct + '%' }"></i>
           </div>
           <p v-if="activeJob.current_shop_id && jobActive" class="muted hint">当前店铺：{{ activeJob.current_shop_id }}</p>
+          <div
+            v-if="
+              recentMultiJob &&
+              !jobActive &&
+              (activeJob.status === 'succeeded' || activeJob.status === 'cancelled') &&
+              (activeJob.total_shops || 0) > 1
+            "
+            class="job-progress-actions"
+          >
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              :disabled="merging"
+              @click="onDownloadRecentMultiJob"
+            >
+              {{ merging ? '下载中…' : '下载全店合并 Excel' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="!!runAction || tableLoading"
+              @click="onOpenMergedFromActiveJob"
+            >
+              {{
+                runAction?.type === 'detail'
+                  ? '加载明细中…'
+                  : '查看合并明细'
+              }}
+            </button>
+          </div>
         </div>
         <p class="muted hint">
           日期按墨西哥本地时间（America/Mexico_City）；结束日最晚为今日 {{ mxToday }}。
@@ -905,44 +1323,19 @@ onUnmounted(() => {
               </option>
             </select>
           </label>
-          <label>
-            核算起始
-            <input
-              v-model="filterStart"
-              type="date"
-              :max="filterEnd || mxToday"
-              title="只显示核算区间起始日落在此范围内的记录"
-            />
-          </label>
-          <label>
-            核算止
-            <input
-              v-model="filterEnd"
-              type="date"
-              :min="filterStart || undefined"
-              :max="mxToday"
-              title="只显示核算区间起始日落在此范围内的记录"
-            />
-          </label>
-          <label>
-            计算日起
-            <input
-              v-model="filterComputedStart"
-              type="date"
-              :max="filterComputedEnd || bjToday"
-              title="按实际点「计算毛利」的日期筛选"
-            />
-          </label>
-          <label>
-            计算日止
-            <input
-              v-model="filterComputedEnd"
-              type="date"
-              :min="filterComputedStart || undefined"
-              :max="bjToday"
-              title="按实际点「计算毛利」的日期筛选"
-            />
-          </label>
+          <DateRangePicker
+            v-model:start="filterStart"
+            v-model:end="filterEnd"
+            label="核算区间"
+            :max="mxToday"
+          />
+          <DateRangePicker
+            v-model:start="filterComputedStart"
+            v-model:end="filterComputedEnd"
+            label="计算日"
+            :max="bjToday"
+            calendar-tz="beijing"
+          />
           <button
             type="button"
             class="btn btn-sm"
@@ -954,14 +1347,24 @@ onUnmounted(() => {
                 filterEnd = ''
                 filterComputedStart = ''
                 filterComputedEnd = ''
+                filterComputeScope = 'all'
               }
             "
           >
             清空筛选
           </button>
+          <label>
+            计算方式
+            <select v-model="filterComputeScope">
+              <option value="all">全部（单店 + 全店并发）</option>
+              <option value="multi">仅全店并发</option>
+              <option value="single">仅单店计算</option>
+            </select>
+          </label>
         </div>
         <p class="muted hint">
-          筛选计算记录（按团队 / 店铺 / 与所选日期有交集的计算区间）。团队与店铺可在店铺管理中配置；区间止不可晚于墨西哥今日 {{ mxToday }}。
+          「全店并发」在列表中合并为一条记录，计算完成会自动下载合并 Excel；不再展开为每店一行。
+          团队 / 店铺 / 核算区间筛选仍可用；区间止不可晚于墨西哥今日 {{ mxToday }}。
         </p>
       </section>
 
@@ -972,13 +1375,14 @@ onUnmounted(() => {
           <div class="toolbar-actions">
             <span v-if="selectedCount" class="muted small">已选 {{ selectedCount }}</span>
             <button
+              v-if="filterComputeScope !== 'multi'"
               type="button"
               class="btn btn-sm btn-primary"
               :disabled="merging || selectedCount < 2"
               :title="
                 selectedCount < 2
-                  ? '请先勾选至少 2 条计算记录（如不同店铺）'
-                  : '将勾选记录合并为一张 Excel'
+                  ? '请先勾选至少 2 条单店记录（如不同店铺）；全店并发请用行内「合并 Excel」'
+                  : '将勾选单店记录合并为一张 Excel'
               "
               @click="onMergeExport"
             >
@@ -1032,9 +1436,10 @@ onUnmounted(() => {
               <tr v-if="runs.length === 0">
                 <td colspan="8" class="muted">暂无手动计算记录，请选择日期后点「计算毛利」</td>
               </tr>
-              <tr v-for="r in runs" :key="r.id">
+              <tr v-for="r in runs" :key="`${r.kind || 'single'}-${r.id}`">
                 <td class="col-check">
                   <input
+                    v-if="!isBatchRun(r)"
                     type="checkbox"
                     :checked="selectedIds.includes(r.id)"
                     :aria-label="`选择 ${r.shop_id}`"
@@ -1042,8 +1447,9 @@ onUnmounted(() => {
                   />
                 </td>
                 <td>
-                  <span class="mono">{{ r.shop_id }}</span>
-                  <span class="muted shop-name">{{ r.shop_name }}</span>
+                  <span v-if="isBatchRun(r)" class="batch-tag">全店并发</span>
+                  <span class="mono">{{ isBatchRun(r) ? r.shop_name : r.shop_id }}</span>
+                  <span v-if="!isBatchRun(r)" class="muted shop-name">{{ r.shop_name }}</span>
                 </td>
                 <td class="mono">{{ r.start_date }} ~ {{ r.end_date }}</td>
                 <td>{{ r.order_count }}</td>
@@ -1058,11 +1464,41 @@ onUnmounted(() => {
                 </td>
                 <td class="mono small">{{ formatBeijingTime(r.computed_at) }}</td>
                 <td class="row-actions">
-                  <button type="button" class="btn btn-sm" @click="onRowExport(r)">
-                    导出
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :disabled="
+                      !!runAction ||
+                      (merging && isBatchRun(r)) ||
+                      isRunActionLoading(r, 'export')
+                    "
+                    @click="onRowExport(r)"
+                  >
+                    {{
+                      isRunActionLoading(r, 'export')
+                        ? '生成中…'
+                        : isBatchRun(r)
+                          ? '合并 Excel'
+                          : '导出'
+                    }}
                   </button>
-                  <button type="button" class="btn btn-sm btn-primary" @click="openDetail(r)">
-                    查看详情
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    :disabled="
+                      !!runAction ||
+                      tableLoading ||
+                      isRunActionLoading(r, 'detail')
+                    "
+                    @click="openDetail(r)"
+                  >
+                    {{
+                      isRunActionLoading(r, 'detail')
+                        ? '加载中…'
+                        : isBatchRun(r)
+                          ? '合并明细'
+                          : '查看详情'
+                    }}
                   </button>
                 </td>
               </tr>
@@ -1075,10 +1511,14 @@ onUnmounted(() => {
           :total="runTotal"
         />
       </section>
-    </template>
+    </div>
 
-    <!-- 详情 -->
-    <template v-else>
+    <!-- 详情：v-if 避免在列表页渲染大表；进入时再挂载 -->
+    <div v-if="inDetail" class="profit-pane profit-pane-detail">
+      <p v-if="tableLoading" class="banner-loading detail-loading-banner" role="status">
+        <span class="banner-loading-spinner" aria-hidden="true"></span>
+        {{ actionHint || '正在加载明细，请稍候…' }}
+      </p>
       <section class="panel filters-panel fade-up">
         <div class="filters">
           <label>
@@ -1119,12 +1559,49 @@ onUnmounted(() => {
             />
             <button type="submit" class="btn btn-primary btn-sm">搜索</button>
           </form>
-          <button type="button" class="btn btn-sm" @click="onExport">下载 Excel</button>
+          <button type="button" class="btn btn-sm" :disabled="merging" @click="onExport">
+            {{ merging ? '导出中…' : inMergedDetail ? '下载合并 Excel' : '下载 Excel' }}
+          </button>
         </div>
-        <p v-if="selectedRun" class="muted hint">
+        <p v-if="inMergedDetail && mergedContext" class="muted hint">
+          全店合并 {{ mergedContext.shopCount }} 店 · {{ mergedContext.startDate }} ~
+          {{ mergedContext.endDate }}（明细含店铺列，汇总见下方）
+        </p>
+        <p v-else-if="selectedRun" class="muted hint">
           {{ selectedRun.shop_id }} · {{ selectedRun.start_date }} ~ {{ selectedRun.end_date }}
           · 计算于 {{ formatBeijingTime(selectedRun.computed_at) }}
         </p>
+      </section>
+
+      <section
+        v-if="inMergedDetail && shopBreakdown.length"
+        class="panel fade-up merged-shop-panel"
+      >
+        <h2 class="panel-subtitle">店铺汇总</h2>
+        <div class="table-wrap">
+          <table class="runs-table compact">
+            <thead>
+              <tr>
+                <th>店铺</th>
+                <th>订单</th>
+                <th>计入</th>
+                <th>取消</th>
+                <th>净销售 (MXN)</th>
+                <th>毛利 (CNY)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="s in shopBreakdown" :key="s.shop_id">
+                <td>{{ s.shop_name || s.shop_id }}</td>
+                <td>{{ s.order_count }}</td>
+                <td>{{ s.counted_order_count }}</td>
+                <td>{{ s.cancelled_count }}</td>
+                <td>{{ fmtMoney(s.sales_sum) }}</td>
+                <td>{{ fmtMoney(s.profit_sum) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section v-if="summary" class="stat-strip fade-up" aria-label="汇总">
@@ -1161,6 +1638,7 @@ onUnmounted(() => {
       <section class="panel fade-up">
         <div class="panel-toolbar">
           <h2>明细（全字段）</h2>
+          <p v-if="detailRowsLoading" class="muted small">正在加载订单明细…</p>
           <p class="muted unit-legend">
             金额单位：<b>MXN</b> 墨西哥比索（原价/折扣/净销售）；
             <b>CNY</b> 人民币（佣金/税费/仓费/采购/头程/毛利等，已按汇率换算）。
@@ -1168,10 +1646,14 @@ onUnmounted(() => {
             表底<b>合计</b>为当前筛选条件下全部订单汇总，非仅本页。
           </p>
         </div>
-        <div class="table-wrap wide detail-scroll" :class="{ 'is-loading': tableLoading }">
+        <div
+          class="table-wrap wide detail-scroll"
+          :class="{ 'is-loading': tableLoading || detailRowsLoading }"
+        >
           <table class="detail-table">
             <thead>
               <tr>
+                <th v-if="inMergedDetail">店铺</th>
                 <th>日期</th>
                 <th>订单号</th>
                 <th>Seller SKU</th>
@@ -1180,6 +1662,7 @@ onUnmounted(() => {
                 <th>TK状态</th>
                 <th>出库状态</th>
                 <th>Tracking</th>
+                <th>仓库</th>
                 <th>原价 (MXN)</th>
                 <th>折扣 (MXN)</th>
                 <th>净销售 (MXN)</th>
@@ -1195,6 +1678,8 @@ onUnmounted(() => {
                 <th>广告费 (CNY)</th>
                 <th>仓操作费 (CNY)</th>
                 <th>仓储费 (CNY)</th>
+                <th>单个采购 (CNY)</th>
+                <th>单头程 (CNY)</th>
                 <th>采购 (CNY)</th>
                 <th>头程 (CNY)</th>
                 <th>毛利 (CNY)</th>
@@ -1202,9 +1687,15 @@ onUnmounted(() => {
             </thead>
             <tbody>
               <tr v-if="rows.length === 0">
-                <td colspan="26" class="muted">该区间暂无订单明细</td>
+                <td :colspan="inMergedDetail ? 30 : 29" class="muted">该区间暂无订单明细</td>
               </tr>
-              <tr v-for="r in rows" :key="r.order_id">
+              <tr
+                v-for="r in rows"
+                :key="`${r.shop_id || ''}-${r.order_id}-${r.local_sku}-${r.display_split_index ?? 0}`"
+              >
+                <td v-if="inMergedDetail" class="mono small">
+                  {{ r.shop_name || r.shop_id || '—' }}
+                </td>
                 <td class="mono">{{ r.create_date || '—' }}</td>
                 <td class="mono">{{ r.order_id }}</td>
                 <td class="mono">{{ r.seller_sku || '—' }}</td>
@@ -1217,6 +1708,7 @@ onUnmounted(() => {
                   </span>
                 </td>
                 <td class="mono">{{ r.tracking_id || '—' }}</td>
+                <td>{{ r.warehouse || '—' }}</td>
                 <td>{{ fmtMoney(r.origin_sale_price_mxn) }}</td>
                 <td>{{ fmtMoney(r.seller_discount_mxn) }}</td>
                 <td>{{ fmtMoney(r.net_sales_mxn) }}</td>
@@ -1232,6 +1724,8 @@ onUnmounted(() => {
                 <td>{{ fmtMoney(r.ad_fee) }}</td>
                 <td>{{ fmtMoney(r.warehouse_op_fee) }}</td>
                 <td>{{ fmtMoney(r.warehouse_storage_fee) }}</td>
+                <td>{{ fmtMoney(r.purchase_unit_cny) }}</td>
+                <td>{{ fmtMoney(r.headway_unit_cny) }}</td>
                 <td>{{ fmtMoney(r.purchase_cost_total) }}</td>
                 <td>{{ fmtMoney(r.headway_cost_total) }}</td>
                 <td
@@ -1244,9 +1738,10 @@ onUnmounted(() => {
                 </td>
               </tr>
             </tbody>
-            <tfoot v-if="summary.column_totals">
+            <tfoot v-if="summary?.column_totals">
               <tr class="detail-total-row">
-                <td colspan="8"><strong>合计</strong></td>
+                <td :colspan="inMergedDetail ? 10 : 9"><strong>合计</strong></td>
+                <td class="muted">—</td>
                 <td class="muted">—</td>
                 <td class="muted">—</td>
                 <td>{{ fmtMoney(summary.sales_sum) }}</td>
@@ -1262,6 +1757,8 @@ onUnmounted(() => {
                 <td>{{ fmtMoney(summary.column_totals.ad_fee) }}</td>
                 <td>{{ fmtMoney(summary.column_totals.warehouse_op_fee) }}</td>
                 <td>{{ fmtMoney(summary.column_totals.warehouse_storage_fee) }}</td>
+                <td class="muted">—</td>
+                <td class="muted">—</td>
                 <td>{{ fmtMoney(summary.column_totals.purchase_cost_total) }}</td>
                 <td>{{ fmtMoney(summary.column_totals.headway_cost_total) }}</td>
                 <td
@@ -1282,7 +1779,7 @@ onUnmounted(() => {
           :total="total"
         />
       </section>
-    </template>
+    </div>
 
     <!-- 公式调整弹窗 -->
     <div
@@ -1441,6 +1938,13 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--border, #ddd) 80%, transparent);
   overflow: hidden;
 }
+.job-progress-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
 .job-progress-bar > i {
   display: block;
   height: 100%;

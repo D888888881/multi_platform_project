@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import random
+import threading
 import time
+from collections import defaultdict
 from typing import Any
 
 import requests
@@ -59,7 +62,80 @@ def _build_http_session() -> requests.Session:
     return session
 
 
+def _open_api_timeout(
+    override: float | tuple[float, float] | None = None,
+) -> float | tuple[float, float]:
+    """Open API 请求超时：默认 (connect, read) = (25, 90)。"""
+    if override is not None:
+        if isinstance(override, (tuple, list)) and len(override) >= 2:
+            return (float(override[0]), float(override[1]))
+        return float(override)
+    try:
+        from fetch_config import (
+            TIKTOK_OPEN_API_CONNECT_TIMEOUT,
+            TIKTOK_OPEN_API_READ_TIMEOUT,
+        )
+
+        return (
+            max(5.0, float(TIKTOK_OPEN_API_CONNECT_TIMEOUT)),
+            max(10.0, float(TIKTOK_OPEN_API_READ_TIMEOUT)),
+        )
+    except ImportError:
+        return (25.0, 90.0)
+
+
 _RETRYABLE_API_CODES = frozenset({105001, 36009002})  # 限流 / 内部错误等可重试
+
+_TOKEN_VALID_UNTIL: dict[str, float] = {}
+_TOKEN_CACHE_LOCK = threading.Lock()
+_REFRESH_LOCKS: dict[str, threading.Lock] = defaultdict(threading.Lock)
+
+
+def _auth_refresh_semaphore() -> threading.Semaphore:
+    try:
+        from fetch_config import TIKTOK_AUTH_REFRESH_MAX_CONCURRENT
+
+        n = max(1, int(TIKTOK_AUTH_REFRESH_MAX_CONCURRENT or 5))
+    except Exception:
+        n = 5
+    return threading.Semaphore(n)
+
+
+_AUTH_REFRESH_SEM = _auth_refresh_semaphore()
+
+
+def _token_cache_key(app_key: str | None, shop_id: str | None) -> str:
+    return f"{app_key or 'default'}:{shop_id or ''}"
+
+
+def _token_is_valid(cache_key: str) -> bool:
+    with _TOKEN_CACHE_LOCK:
+        until = float(_TOKEN_VALID_UNTIL.get(cache_key) or 0)
+    return until > time.time() + 30
+
+
+def _mark_token_valid(cache_key: str, expire_in: Any | None = None) -> None:
+    try:
+        ttl = int(expire_in) if expire_in is not None else 3600
+    except (TypeError, ValueError):
+        ttl = 3600
+    ttl = max(300, min(ttl - 120, 7 * 86400))
+    with _TOKEN_CACHE_LOCK:
+        _TOKEN_VALID_UNTIL[cache_key] = time.time() + ttl
+
+
+def _trust_db_token(cache_key: str, *, seconds: int | None = None) -> None:
+    """进程内信任 Shop 表 access_token；每店拉单前滑动续期，减少齐刷 auth。"""
+    if seconds is None:
+        try:
+            from fetch_config import TIKTOK_DB_TOKEN_TRUST_SECONDS
+
+            seconds = int(TIKTOK_DB_TOKEN_TRUST_SECONDS)
+        except ImportError:
+            seconds = 1800
+    ttl = max(60, int(seconds))
+    with _TOKEN_CACHE_LOCK:
+        _TOKEN_VALID_UNTIL[cache_key] = time.time() + ttl
 
 
 def _sign(path: str, params: dict[str, Any], body: str = "", *, app_secret: str) -> str:
@@ -119,6 +195,8 @@ class TikTokOpenAPIClient:
             app_secret=shop.app_secret or None,
         )
         client.shop_id = shop_id
+        if client.access_token:
+            _trust_db_token(_token_cache_key(client.app_key, shop_id))
         return client
 
     def persist_tokens(self) -> None:
@@ -141,33 +219,67 @@ class TikTokOpenAPIClient:
             updated_at=timezone.now(),
         )
 
-    def refresh_access_token(self) -> dict[str, Any]:
-        resp = self._session.get(
-            f"{TIKTOK_AUTH_DOMAIN}/api/v2/token/refresh",
-            params={
-                "app_key": self.app_key,
-                "app_secret": self.app_secret,
-                "refresh_token": self.refresh_token,
-                "grant_type": "refresh_token",
-            },
-            timeout=30,
-        )
-        data = resp.json()
-        if data.get("code") != 0:
-            raise TikTokOpenAPIError(
-                f"刷新 token 失败: {data.get('message')}",
-                code=data.get("code"),
-                payload=data,
-            )
-        token_data = data["data"]
-        self.access_token = token_data["access_token"]
-        if token_data.get("refresh_token"):
-            self.refresh_token = token_data["refresh_token"]
-        try:
-            self.persist_tokens()
-        except Exception:
-            pass
-        return token_data
+    def refresh_access_token(self, *, force: bool = False) -> dict[str, Any]:
+        cache_key = _token_cache_key(self.app_key, self.shop_id)
+        if not force and self.access_token and _token_is_valid(cache_key):
+            return {"access_token": self.access_token}
+
+        app_lock = _REFRESH_LOCKS[str(self.app_key or "default")]
+        with app_lock:
+            if not force and self.access_token and _token_is_valid(cache_key):
+                return {"access_token": self.access_token}
+            with _AUTH_REFRESH_SEM:
+                if not force and self.access_token and _token_is_valid(cache_key):
+                    return {"access_token": self.access_token}
+                try:
+                    from fetch_config import (
+                        TIKTOK_AUTH_CONNECT_TIMEOUT,
+                        TIKTOK_AUTH_READ_TIMEOUT,
+                        TIKTOK_AUTH_REFRESH_JITTER_SEC,
+                    )
+
+                    auth_timeout = (
+                        max(5, int(TIKTOK_AUTH_CONNECT_TIMEOUT)),
+                        max(10, int(TIKTOK_AUTH_READ_TIMEOUT)),
+                    )
+                    jitter = max(0.0, float(TIKTOK_AUTH_REFRESH_JITTER_SEC or 0))
+                except ImportError:
+                    auth_timeout = (30, 60)
+                    jitter = 0.0
+                if jitter > 0:
+                    time.sleep(random.uniform(0, jitter))
+                resp = self._session.get(
+                    f"{TIKTOK_AUTH_DOMAIN}/api/v2/token/refresh",
+                    params={
+                        "app_key": self.app_key,
+                        "app_secret": self.app_secret,
+                        "refresh_token": self.refresh_token,
+                        "grant_type": "refresh_token",
+                    },
+                    timeout=auth_timeout,
+                )
+                data = resp.json()
+                if data.get("code") != 0:
+                    with _TOKEN_CACHE_LOCK:
+                        _TOKEN_VALID_UNTIL.pop(cache_key, None)
+                    raise TikTokOpenAPIError(
+                        f"刷新 token 失败: {data.get('message')}",
+                        code=data.get("code"),
+                        payload=data,
+                    )
+                token_data = data["data"]
+                self.access_token = token_data["access_token"]
+                if token_data.get("refresh_token"):
+                    self.refresh_token = token_data["refresh_token"]
+                _mark_token_valid(
+                    cache_key,
+                    token_data.get("access_token_expire_in"),
+                )
+                try:
+                    self.persist_tokens()
+                except Exception:
+                    pass
+                return token_data
 
     def get_token_by_auth_code(self, auth_code: str) -> dict[str, Any]:
         """用授权码换 access/refresh token。"""
@@ -201,12 +313,13 @@ class TikTokOpenAPIClient:
         query: dict[str, Any] | None = None,
         body: dict[str, Any] | None = None,
         need_shop_cipher: bool = True,
-        timeout: float = 45.0,
+        timeout: float | tuple[float, float] | None = None,
         max_attempts: int = 4,
     ) -> dict[str, Any]:
         if not self.access_token:
             self.refresh_access_token()
 
+        req_timeout = _open_api_timeout(timeout)
         last_err: Exception | None = None
         for attempt in range(1, max_attempts + 1):
             query = dict(query or {})
@@ -229,7 +342,7 @@ class TikTokOpenAPIClient:
             try:
                 if method_u == "GET":
                     resp = self._session.get(
-                        url, params=query, headers=headers, timeout=timeout
+                        url, params=query, headers=headers, timeout=req_timeout
                     )
                 elif method_u == "PUT":
                     resp = self._session.put(
@@ -237,7 +350,7 @@ class TikTokOpenAPIClient:
                         params=query,
                         headers=headers,
                         data=body_text.encode("utf-8") if body_text else None,
-                        timeout=timeout,
+                        timeout=req_timeout,
                     )
                 elif method_u == "DELETE":
                     resp = self._session.delete(
@@ -245,7 +358,7 @@ class TikTokOpenAPIClient:
                         params=query,
                         headers=headers,
                         data=body_text.encode("utf-8") if body_text else None,
-                        timeout=timeout,
+                        timeout=req_timeout,
                     )
                 else:
                     resp = self._session.post(
@@ -253,7 +366,7 @@ class TikTokOpenAPIClient:
                         params=query,
                         headers=headers,
                         data=body_text.encode("utf-8") if body_text else None,
-                        timeout=timeout,
+                        timeout=req_timeout,
                     )
             except requests.RequestException as exc:
                 last_err = exc
@@ -276,7 +389,10 @@ class TikTokOpenAPIClient:
                 ) from exc
 
             if resp.status_code == 401 and attempt < max_attempts:
-                self.refresh_access_token()
+                cache_key = _token_cache_key(self.app_key, self.shop_id)
+                with _TOKEN_CACHE_LOCK:
+                    _TOKEN_VALID_UNTIL.pop(cache_key, None)
+                self.refresh_access_token(force=True)
                 continue
 
             try:
@@ -333,17 +449,23 @@ class TikTokOpenAPIClient:
         )
 
     def ensure_ready(self) -> None:
-        """刷新 token 并确保 shop_cipher 已加载。"""
-        try:
-            self.refresh_access_token()
-        except TikTokOpenAPIError:
-            if not self.access_token:
-                raise
+        """确保 access_token / shop_cipher 可用（按需 refresh，避免批量任务打爆 auth）。"""
+        cache_key = _token_cache_key(self.app_key, self.shop_id)
+        if not self.access_token or not _token_is_valid(cache_key):
+            try:
+                self.refresh_access_token()
+            except TikTokOpenAPIError:
+                if not self.access_token:
+                    raise
         if not self.shop_cipher:
             shops = self.get_authorized_shops().get("data", {}).get("shops", [])
             if not shops:
                 raise TikTokOpenAPIError("未获取到已授权店铺，请检查 Partner Center 权限")
             self.shop_cipher = shops[0].get("cipher", "")
+            try:
+                self.persist_tokens()
+            except Exception:
+                pass
 
     def search_orders_page(
         self,
@@ -420,6 +542,90 @@ class TikTokOpenAPIClient:
             time_mod.sleep(page_sleep)
         return all_orders
 
+    def search_seller_affiliate_orders_page(
+        self,
+        *,
+        page_size: int = 100,
+        page_token: str = "",
+        create_time_ge: int | None = None,
+        create_time_lt: int | None = None,
+        program_id: str | None = None,
+    ) -> dict[str, Any]:
+        """POST /affiliate_seller/202410/orders/search — 卖家联盟订单（与后台导出字段同源）。"""
+        query: dict[str, Any] = {"page_size": max(1, min(int(page_size), 100))}
+        if page_token:
+            query["page_token"] = page_token
+        body: dict[str, Any] = {}
+        if create_time_ge is not None:
+            body["create_time_ge"] = int(create_time_ge)
+        if create_time_lt is not None:
+            body["create_time_lt"] = int(create_time_lt)
+        if program_id:
+            body["program_id"] = str(program_id).strip()
+        try:
+            return self._request(
+                "POST",
+                "/affiliate_seller/202410/orders/search",
+                query=query,
+                body=body or None,
+            )
+        except TikTokOpenAPIError as exc:
+            msg = str(exc).lower()
+            if "scope" in msg or "not authorized" in msg or exc.code == 105005:
+                raise TikTokOpenAPIError(
+                    "应用缺少 Affiliate Seller 权限（Search Seller Affiliate Orders）。"
+                    "请在 TikTok Partner Center 开通 affiliate_seller 相关 scope，并让店铺重新授权。"
+                    f" 原始: {exc}",
+                    code=exc.code,
+                    payload=exc.payload,
+                ) from exc
+            raise
+
+    def search_all_seller_affiliate_orders(
+        self,
+        *,
+        create_time_ge: int,
+        create_time_lt: int,
+        page_size: int = 100,
+        page_sleep: float = 0.25,
+        program_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """翻页拉取联盟订单（单次请求时间跨度建议 ≤3 个月）。"""
+        import time as time_mod
+
+        self.ensure_ready()
+        all_orders: list[dict[str, Any]] = []
+        page_token = ""
+        page_no = 0
+        total_count = None
+        while True:
+            page_no += 1
+            resp = self.search_seller_affiliate_orders_page(
+                page_size=page_size,
+                page_token=page_token,
+                create_time_ge=create_time_ge,
+                create_time_lt=create_time_lt,
+                program_id=program_id,
+            )
+            data = resp.get("data") or {}
+            orders = data.get("orders") or []
+            if total_count is None:
+                total_count = data.get("total_count")
+            if not orders:
+                break
+            all_orders.extend(orders)
+            print(
+                f"[Affiliate API] 第 {page_no} 页: {len(orders)} 单"
+                + (f"，累计 {len(all_orders)}/{total_count}" if total_count else "")
+            )
+            page_token = data.get("next_page_token") or ""
+            if not page_token:
+                break
+            if total_count is not None and len(all_orders) >= int(total_count):
+                break
+            time_mod.sleep(page_sleep)
+        return all_orders
+
     def get_order_detail(self, order_ids: list[str]) -> dict[str, Any]:
         return self._request(
             "GET",
@@ -435,8 +641,150 @@ class TikTokOpenAPIClient:
         return self._request(
             "GET",
             f"/finance/202309/orders/{order_id}/statement_transactions",
-            timeout=60.0,
         )
+
+    @staticmethod
+    def _is_invalid_path_error(exc: Exception) -> bool:
+        low = str(exc or "").lower()
+        return "invalid path" in low or "does not match any available endpoint" in low
+
+    def get_finance_page(
+        self,
+        path: str,
+        *,
+        page_size: int = 50,
+        page_token: str = "",
+        extra_query: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        query: dict[str, Any] = {"page_size": max(1, min(int(page_size), 50))}
+        if page_token:
+            query["page_token"] = page_token
+        if extra_query:
+            query.update({k: v for k, v in extra_query.items() if v is not None})
+        try:
+            return self._request("GET", path, query=query)
+        except TikTokOpenAPIError as exc:
+            if self._is_invalid_path_error(exc):
+                raise TikTokOpenAPIError(
+                    f"Finance 接口路径不可用: {path}。"
+                    "请到 Partner Center → 应用 → Manage API 勾选 Finance 相关接口，"
+                    "并确认已开通 Finance information 权限且店铺已重新授权。"
+                    f" 原始信息: {exc}",
+                    code=exc.code,
+                    payload=exc.payload,
+                ) from exc
+            raise
+
+    def get_payments(
+        self,
+        *,
+        page_size: int = 50,
+        page_token: str = "",
+        payment_status: str | None = None,
+        create_time_ge: int | None = None,
+        create_time_lt: int | None = None,
+        sort_field: str = "create_time",
+    ) -> dict[str, Any]:
+        """GET /finance/202309/payments — 付款/打款历史。"""
+        extra: dict[str, Any] = {"sort_field": str(sort_field or "create_time")}
+        if payment_status:
+            extra["payment_status"] = str(payment_status).strip().upper()
+        if create_time_ge is not None:
+            extra["create_time_ge"] = int(create_time_ge)
+        if create_time_lt is not None:
+            extra["create_time_lt"] = int(create_time_lt)
+        return self.get_finance_page(
+            "/finance/202309/payments",
+            page_size=page_size,
+            page_token=page_token,
+            extra_query=extra,
+        )
+
+    def get_statements(
+        self,
+        *,
+        page_size: int = 50,
+        page_token: str = "",
+        payment_status: str | None = None,
+        statement_time_ge: int | None = None,
+        statement_time_lt: int | None = None,
+        sort_field: str = "statement_time",
+    ) -> dict[str, Any]:
+        """GET /finance/202309/statements — 结算单列表。"""
+        extra: dict[str, Any] = {"sort_field": str(sort_field or "statement_time")}
+        if payment_status:
+            extra["payment_status"] = str(payment_status).strip().upper()
+        if statement_time_ge is not None:
+            extra["statement_time_ge"] = int(statement_time_ge)
+        if statement_time_lt is not None:
+            extra["statement_time_lt"] = int(statement_time_lt)
+        return self.get_finance_page(
+            "/finance/202309/statements",
+            page_size=page_size,
+            page_token=page_token,
+            extra_query=extra,
+        )
+
+    def get_statement_transactions(
+        self,
+        statement_id: str,
+        *,
+        page_size: int = 50,
+        page_token: str = "",
+        sort_field: str = "order_create_time",
+    ) -> dict[str, Any]:
+        """GET /finance/202309/statements/{id}/statement_transactions — 结算单明细。"""
+        sid = str(statement_id or "").strip()
+        if not sid:
+            raise ValueError("statement_id required")
+        extra: dict[str, Any] = {
+            "sort_field": str(sort_field or "order_create_time"),
+        }
+        return self.get_finance_page(
+            f"/finance/202309/statements/{sid}/statement_transactions",
+            page_size=page_size,
+            page_token=page_token,
+            extra_query=extra,
+        )
+
+    def get_unsettled_transactions(
+        self,
+        *,
+        page_size: int = 50,
+        page_token: str = "",
+        search_time_ge: int | None = None,
+        search_time_lt: int | None = None,
+        sort_field: str = "order_create_time",
+    ) -> dict[str, Any]:
+        """GET /finance/202507/orders/unsettled — 未结算交易明细（MX 实测可用）。"""
+        extra: dict[str, Any] = {
+            "sort_field": str(sort_field or "order_create_time"),
+        }
+        if search_time_ge is not None:
+            extra["search_time_ge"] = int(search_time_ge)
+        if search_time_lt is not None:
+            extra["search_time_lt"] = int(search_time_lt)
+        paths = (
+            "/finance/202507/orders/unsettled",
+            "/finance/202309/transactions/unsettled",
+        )
+        last_err: TikTokOpenAPIError | None = None
+        for path in paths:
+            try:
+                return self.get_finance_page(
+                    path,
+                    page_size=page_size,
+                    page_token=page_token,
+                    extra_query=extra,
+                )
+            except TikTokOpenAPIError as exc:
+                last_err = exc
+                if self._is_invalid_path_error(exc):
+                    continue
+                raise
+        if last_err:
+            raise last_err
+        raise TikTokOpenAPIError("未找到可用的未结算交易接口")
 
     def ship_package_dry_info(self, package_id: str) -> dict[str, str]:
         return {
@@ -472,7 +820,6 @@ class TikTokOpenAPIClient:
             "POST",
             f"/product/202309/products/{pid}/inventory/update",
             body={"skus": skus},
-            timeout=60.0,
         )
 
     def update_product_prices(
@@ -500,7 +847,6 @@ class TikTokOpenAPIClient:
             "POST",
             f"/product/202309/products/{pid}/prices/update",
             body={"skus": skus},
-            timeout=60.0,
         )
 
     def search_products(
@@ -535,7 +881,6 @@ class TikTokOpenAPIClient:
             "/product/202309/products/search",
             query=query,
             body=body or None,
-            timeout=60.0,
         )
 
     def list_products(
@@ -558,7 +903,6 @@ class TikTokOpenAPIClient:
             "GET",
             "/product/202309/products",
             query=query,
-            timeout=60.0,
         )
 
     def iter_products(
@@ -624,7 +968,7 @@ class TikTokOpenAPIClient:
         if not pid:
             raise TikTokOpenAPIError("product_id 不能为空")
         self.ensure_ready()
-        return self._request("GET", f"/product/202309/products/{pid}", timeout=60.0)
+        return self._request("GET", f"/product/202309/products/{pid}")
 
     def search_promotion_activities(
         self,
@@ -644,7 +988,6 @@ class TikTokOpenAPIClient:
             "POST",
             "/promotion/202309/activities/search",
             body=body,
-            timeout=60.0,
         )
 
     def get_promotion_activity(self, activity_id: str) -> dict[str, Any]:
@@ -656,7 +999,6 @@ class TikTokOpenAPIClient:
         return self._request(
             "GET",
             f"/promotion/202309/activities/{aid}",
-            timeout=60.0,
         )
 
     def update_promotion_activity_products(
@@ -687,7 +1029,6 @@ class TikTokOpenAPIClient:
             "PUT",
             f"/promotion/202309/activities/{aid}/products",
             body={"activity_id": aid, "products": products},
-            timeout=60.0,
         )
 
     def remove_promotion_activity_products(
@@ -713,5 +1054,4 @@ class TikTokOpenAPIClient:
             "DELETE",
             f"/promotion/202309/activities/{aid}/products",
             body=body,
-            timeout=60.0,
         )

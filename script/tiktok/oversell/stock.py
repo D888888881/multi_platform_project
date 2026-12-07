@@ -361,9 +361,28 @@ def sync_langex_stock_baseline(
     replenish_summary["pending_marked"] = int(pending_stats.get("marked") or 0)
     replenish_summary["pending_updated"] = int(pending_stats.get("updated") or 0)
     replenish_summary["pending_cleared"] = int(pending_stats.get("cleared") or 0)
-    from .replenish import count_pending_replenish
+    from .replenish import (
+        count_pending_replenish,
+        count_pending_replenish_eligible,
+    )
 
     n_pending = count_pending_replenish()
+    marked_new = int(pending_stats.get("marked") or 0)
+    if marked_new > 0:
+        list_ne = count_pending_replenish(execute_filter="not_executed")
+        list_eligible = count_pending_replenish_eligible(
+            execute_filter="not_executed"
+        )
+        from .feishu_notify import notify_pending_replenish_new_skus
+
+        notify_pending_replenish_new_skus(
+            new_total=marked_new,
+            new_eligible=int(pending_stats.get("new_eligible") or 0),
+            new_ineligible=int(pending_stats.get("new_ineligible") or 0),
+            list_not_executed_total=list_ne,
+            list_not_executed_eligible=list_eligible,
+            list_not_executed_ineligible=max(0, list_ne - list_eligible),
+        )
     replenish_summary["increases_detected"] = n_pending
 
     _emit(

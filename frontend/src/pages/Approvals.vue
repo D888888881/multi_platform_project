@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import Pagination from '../components/Pagination.vue'
+import ApprovalSubNav from '../components/ApprovalSubNav.vue'
 import { api } from '../api/client'
 import { useAuth } from '../stores/auth'
 import { useNotifications } from '../stores/notifications'
@@ -12,20 +14,7 @@ type PendingRow = {
   email: string
   display_name: string
   operator_type_label: string
-  created_at: string | null
-}
-
-type HistoryRow = {
-  user_id: number
-  username: string
-  email: string
-  display_name: string
-  operator_type_label: string
-  status: string
-  status_label: string
-  reject_reason: string
-  reviewed_by: string
-  reviewed_at: string | null
+  team_label?: string
   created_at: string | null
 }
 
@@ -34,21 +23,29 @@ const router = useRouter()
 const { pendingRegistrations, refreshPending } = useNotifications()
 
 const items = ref<PendingRow[]>([])
-const history = ref<HistoryRow[]>([])
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
 const error = ref<string | null>(null)
 const msg = ref<string | null>(null)
+const loading = ref(false)
 
 async function load() {
+  loading.value = true
   error.value = null
   try {
-    const [pending, hist] = await Promise.all([
-      api.authPendingRegistrations(),
-      api.authRegistrationHistory({ limit: 80 }),
-    ])
+    const pending = await api.authPendingRegistrations({
+      page: page.value,
+      page_size: pageSize.value,
+    })
     items.value = pending.items
-    history.value = hist.items
+    total.value = pending.total
+    page.value = pending.page
+    pageSize.value = pending.page_size
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
+  } finally {
+    loading.value = false
   }
 }
 
@@ -57,7 +54,11 @@ async function review(userId: number, approve: boolean) {
   try {
     await api.authReviewRegistration(userId, approve, reason)
     msg.value = approve ? '已通过' : '已拒绝'
-    await load()
+    if (items.value.length <= 1 && page.value > 1) {
+      page.value -= 1
+    } else {
+      await load()
+    }
     await refreshPending()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '操作失败'
@@ -65,6 +66,10 @@ async function review(userId: number, approve: boolean) {
 }
 
 watch(pendingRegistrations, () => {
+  void load()
+})
+
+watch([page, pageSize], () => {
   void load()
 })
 
@@ -79,15 +84,19 @@ onMounted(() => {
 
 <template>
   <div class="page-shell approvals">
-    <h1>注册审批</h1>
-    <p class="muted">系统级审批 · 通过后运营方可登录 · 下方可查看历史审批记录</p>
+    <h1>注册审批 · 待审批</h1>
+    <p class="muted">系统级审批 · 通过后运营方可登录 · 历史记录见「审批记录」</p>
+    <ApprovalSubNav />
+
     <p v-if="error" class="err">{{ error }}</p>
     <p v-if="msg" class="ok">{{ msg }}</p>
 
     <section class="panel">
       <div class="panel-head">
         <h2>待审批</h2>
-        <button type="button" class="btn btn-sm" @click="load()">刷新</button>
+        <button type="button" class="btn btn-sm" :disabled="loading" @click="load()">
+          刷新
+        </button>
       </div>
       <table class="data-table">
         <thead>
@@ -95,13 +104,14 @@ onMounted(() => {
             <th>用户</th>
             <th>邮箱</th>
             <th>运营类型</th>
+            <th>所属团队</th>
             <th>申请时间</th>
             <th>操作</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-if="items.length === 0">
-            <td colspan="5" class="muted">暂无待审批注册</td>
+          <tr v-if="!loading && items.length === 0">
+            <td colspan="6" class="muted">暂无待审批注册</td>
           </tr>
           <tr v-for="r in items" :key="r.user_id">
             <td>
@@ -110,6 +120,7 @@ onMounted(() => {
             </td>
             <td>{{ r.email }}</td>
             <td>{{ r.operator_type_label }}</td>
+            <td>{{ r.team_label || '—' }}</td>
             <td>{{ formatBeijingTime(r.created_at) }}</td>
             <td class="actions">
               <button type="button" class="btn btn-primary btn-sm" @click="review(r.user_id, true)">
@@ -122,46 +133,7 @@ onMounted(() => {
           </tr>
         </tbody>
       </table>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <h2>审批记录</h2>
-      </div>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>用户</th>
-            <th>运营类型</th>
-            <th>结果</th>
-            <th>审批人</th>
-            <th>审批时间</th>
-            <th>备注</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="history.length === 0">
-            <td colspan="6" class="muted">暂无审批记录</td>
-          </tr>
-          <tr v-for="r in history" :key="`${r.user_id}-${r.reviewed_at}`">
-            <td>
-              <div class="strong">{{ r.display_name }}</div>
-              <div class="muted">{{ r.username }}</div>
-            </td>
-            <td>{{ r.operator_type_label || '—' }}</td>
-            <td>
-              <span :class="r.status === 'approved' ? 'pill on' : 'pill off'">
-                {{ r.status_label || r.status }}
-              </span>
-            </td>
-            <td>{{ r.reviewed_by || '—' }}</td>
-            <td>{{ formatBeijingTime(r.reviewed_at) }}</td>
-            <td class="muted">
-              {{ r.status === 'rejected' ? r.reject_reason || '—' : '—' }}
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <Pagination v-model:page="page" v-model:page-size="pageSize" :total="total" />
     </section>
   </div>
 </template>
@@ -208,20 +180,6 @@ h1 {
 }
 .strong {
   font-weight: 600;
-}
-.pill {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 980px;
-  font-size: 12px;
-}
-.pill.on {
-  background: rgba(52, 199, 89, 0.12);
-  color: #0a7a32;
-}
-.pill.off {
-  background: rgba(255, 59, 48, 0.1);
-  color: #d70015;
 }
 .err {
   color: #d70015;

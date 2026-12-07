@@ -3,9 +3,10 @@ import { useRouter } from 'vue-router'
 import { useAuth } from '../stores/auth'
 import { usePlatform, type PlatformId } from '../stores/platform'
 import { useTabs } from '../stores/tabs'
+import { tiktokEntryPath } from '../utils/financeAccess'
 
 const router = useRouter()
-const { isSuperAdmin } = useAuth()
+const { isPlatformAdmin, isFinance } = useAuth()
 const { setPlatform } = usePlatform()
 const { resetToPlatform } = useTabs()
 
@@ -36,8 +37,8 @@ const platforms: {
 ]
 
 function platformEntryPath(id: PlatformId) {
-  if (id === 'tiktok' && !isSuperAdmin.value) {
-    return '/app/tiktok/leaderboard'
+  if (id === 'tiktok') {
+    return tiktokEntryPath(isPlatformAdmin.value, isFinance.value)
   }
   return `/app/${id}/home`
 }
@@ -45,7 +46,10 @@ function platformEntryPath(id: PlatformId) {
 function enter(id: PlatformId) {
   setPlatform(id)
   const home = platformEntryPath(id)
-  const title = id === 'tiktok' && !isSuperAdmin.value ? '今日榜单' : '首页'
+  const title =
+    id === 'tiktok' && !isPlatformAdmin.value && !isFinance.value
+      ? '今日榜单'
+      : '首页'
   resetToPlatform(id, { key: home, title, path: home, platform: id })
   void router.push(home)
 }

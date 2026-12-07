@@ -51,6 +51,14 @@ export function mexicoNow(): string {
   return formatInTz(new Date(), MEXICO_TZ, true)
 }
 
+/** Unix 秒 → 墨西哥本地日期 YYYY-MM-DD */
+export function formatMexicoDateFromUnix(ts: number | null | undefined): string {
+  if (ts == null) return '—'
+  const n = Number(ts)
+  if (!Number.isFinite(n) || n <= 0) return '—'
+  return formatInTz(new Date(n * 1000), MEXICO_TZ, false)
+}
+
 export type MexicoClockParts = {
   date: string
   time: string
@@ -109,6 +117,11 @@ export function mexicoDateAddDays(days: number, from = mexicoToday()): string {
   return `${yyyy}-${mm}-${dd}`
 }
 
+/** 墨西哥本地：某日的当月起始日 YYYY-MM-01 */
+export function mexicoMonthFirst(anchor = mexicoToday()): string {
+  return `${anchor.slice(0, 7)}-01`
+}
+
 /** 默认区间：结束=墨西哥今日，开始=往前 days 天 */
 export function mexicoDefaultDateRange(days = 14): { start: string; end: string } {
   const end = mexicoToday()
@@ -128,4 +141,29 @@ export function clampMexicoDateRange(
   if (e > today) e = today
   if (s > e) s = e
   return { start: s, end: e }
+}
+
+/** 将日期钳到不超过北京今日；若 start>end 则对齐 */
+export function clampBeijingDateRange(
+  start: string,
+  end: string,
+): { start: string; end: string } {
+  const today = beijingToday()
+  let s = start || today
+  let e = end || today
+  if (s > today) s = today
+  if (e > today) e = today
+  if (s > e) s = e
+  return { start: s, end: e }
+}
+
+/** 结算单导出：须在同一自然月内（最短 1 天） */
+export function validateSameMonthRange(start: string, end: string): string | null {
+  if (!start || !end) return '请选择结算时间区间'
+  const { start: s, end: e } = clampMexicoDateRange(start, end)
+  if (s > e) return '开始日期不能晚于结束日期'
+  if (s.slice(0, 7) !== e.slice(0, 7)) {
+    return '单次导出最多选择同一自然月内的区间'
+  }
+  return null
 }

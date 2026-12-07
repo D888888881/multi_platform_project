@@ -16,28 +16,157 @@ from typing import Any
 from . import config as cfg
 
 
-def count_pending_replenish(*, q: str = "") -> int:
+def _pending_replenish_base_qs():
     from oversell_app.models import StockSnapshot
 
-    qs = StockSnapshot.objects.filter(pending_replenish_delta__gt=0)
+    return StockSnapshot.objects.filter(pending_replenish_delta__gt=0)
+
+
+def _apply_pending_q(qs, q: str):
     needle = str(q or "").strip()
     if needle:
         qs = qs.filter(local_sku__icontains=needle)
-    return qs.count()
+    return qs
 
 
-def count_pending_replenish_eligible(*, q: str = "") -> int:
-    """原蓝舸库存为 0 的待补 SKU 数量（可执行补货）。"""
-    from oversell_app.models import StockSnapshot
+def _apply_pending_execute_filter(qs, execute_filter: str):
+    """not_executed=默认清单；executed=已跑过执行仍留在清单；all=全部待补。"""
+    key = str(execute_filter or "not_executed").strip().lower()
+    if key in ("all", ""):
+        return qs
+    if key in ("executed", "attempted"):
+        return qs.exclude(pending_replenish_attempt_status="")
+    return qs.filter(pending_replenish_attempt_status="")
 
-    qs = StockSnapshot.objects.filter(
-        pending_replenish_delta__gt=0,
-        pending_replenish_from=0,
+
+def _apply_beijing_calendar_day_filter(
+    qs,
+    field: str,
+    *,
+    day_start: str = "",
+    day_end: str = "",
+):
+    """按北京日历日筛选 datetime 字段（含 day_end 当日全天）。"""
+    from datetime import date, datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    start_s = (day_start or "").strip()
+    end_s = (day_end or "").strip()
+    if not start_s and not end_s:
+        return qs
+    if start_s and not end_s:
+        end_s = start_s
+    if end_s and not start_s:
+        start_s = end_s
+
+    bj = ZoneInfo("Asia/Shanghai")
+    today_bj = datetime.now(bj).date().isoformat()
+    if start_s > today_bj:
+        start_s = today_bj
+    if end_s > today_bj:
+        end_s = today_bj
+    if start_s > end_s:
+        start_s = end_s
+
+    def _day_start(day: str) -> datetime:
+        d = date.fromisoformat(day)
+        return datetime(d.year, d.month, d.day, tzinfo=bj)
+
+    qs = qs.filter(**{f"{field}__gte": _day_start(start_s)})
+    qs = qs.filter(**{f"{field}__lt": _day_start(end_s) + timedelta(days=1)})
+    return qs
+
+
+def _apply_pending_attempt_day_filter(
+    qs,
+    *,
+    attempt_start: str = "",
+    attempt_end: str = "",
+):
+    """按北京日历日筛选 pending_replenish_attempt_at（最近一次执行标记时间）。"""
+    return _apply_beijing_calendar_day_filter(
+        qs,
+        "pending_replenish_attempt_at",
+        day_start=attempt_start,
+        day_end=attempt_end,
     )
-    needle = str(q or "").strip()
-    if needle:
-        qs = qs.filter(local_sku__icontains=needle)
-    return qs.count()
+
+
+def _pending_list_qs(
+    *,
+    q: str = "",
+    execute_filter: str = "not_executed",
+    attempt_start: str = "",
+    attempt_end: str = "",
+):
+    qs = _apply_pending_execute_filter(_pending_replenish_base_qs(), execute_filter)
+    qs = _apply_pending_attempt_day_filter(
+        qs, attempt_start=attempt_start, attempt_end=attempt_end
+    )
+    return _apply_pending_q(qs, q)
+
+
+def count_pending_replenish(
+    *,
+    q: str = "",
+    execute_filter: str = "all",
+    attempt_start: str = "",
+    attempt_end: str = "",
+) -> int:
+    return _pending_list_qs(
+        q=q,
+        execute_filter=execute_filter,
+        attempt_start=attempt_start,
+        attempt_end=attempt_end,
+    ).count()
+
+
+def _pending_eligible_qs(
+    *,
+    q: str = "",
+    execute_filter: str = "all",
+    attempt_start: str = "",
+    attempt_end: str = "",
+):
+    qs = _pending_replenish_base_qs().filter(pending_replenish_from=0)
+    qs = _apply_pending_execute_filter(qs, execute_filter)
+    qs = _apply_pending_attempt_day_filter(
+        qs, attempt_start=attempt_start, attempt_end=attempt_end
+    )
+    return _apply_pending_q(qs, q)
+
+
+def count_pending_replenish_eligible(
+    *,
+    q: str = "",
+    execute_filter: str = "all",
+    attempt_start: str = "",
+    attempt_end: str = "",
+) -> int:
+    """原蓝舸库存为 0 的待补 SKU 数量（可执行补货），可叠加 execute_filter / SKU 筛选。"""
+    return _pending_eligible_qs(
+        q=q,
+        execute_filter=execute_filter,
+        attempt_start=attempt_start,
+        attempt_end=attempt_end,
+    ).count()
+
+
+def list_pending_replenish_executable_skus(
+    *,
+    q: str = "",
+    execute_filter: str = "not_executed",
+    attempt_start: str = "",
+    attempt_end: str = "",
+) -> list[str]:
+    """门户「执行补货」用的 SKU 列表（与清单 Tab / 搜索范围一致）。"""
+    qs = _pending_eligible_qs(
+        q=q,
+        execute_filter=execute_filter,
+        attempt_start=attempt_start,
+        attempt_end=attempt_end,
+    )
+    return [str(s) for s in qs.values_list("local_sku", flat=True) if str(s).strip()]
 
 
 def _replenish_eligible_from_snap(snap) -> bool:
@@ -46,14 +175,19 @@ def _replenish_eligible_from_snap(snap) -> bool:
 
 
 def list_pending_replenish_items(
-    *, limit: int = 500, q: str = ""
+    *,
+    limit: int = 500,
+    q: str = "",
+    execute_filter: str = "not_executed",
+    attempt_start: str = "",
+    attempt_end: str = "",
 ) -> list[dict[str, Any]]:
-    from oversell_app.models import StockSnapshot
-
-    qs = StockSnapshot.objects.filter(pending_replenish_delta__gt=0)
-    needle = str(q or "").strip()
-    if needle:
-        qs = qs.filter(local_sku__icontains=needle)
+    qs = _pending_list_qs(
+        q=q,
+        execute_filter=execute_filter,
+        attempt_start=attempt_start,
+        attempt_end=attempt_end,
+    )
     qs = qs.order_by("-pending_replenish_at", "-pending_replenish_delta")
     if limit > 0:
         qs = qs[:limit]
@@ -76,6 +210,13 @@ def list_pending_replenish_items(
                 "replenish_eligible": eligible,
                 "replenish_note": (
                     None if eligible else "原蓝舸库存不为0，不参与补货"
+                ),
+                "attempt_status": (s.pending_replenish_attempt_status or None),
+                "attempt_msg": (s.pending_replenish_attempt_msg or None),
+                "attempt_at": (
+                    s.pending_replenish_attempt_at.isoformat()
+                    if s.pending_replenish_attempt_at
+                    else None
                 ),
             }
         )
@@ -122,6 +263,7 @@ def dismiss_pending_replenish(
         to_advance.append({"local_sku": sku, "new_avail": new_avail})
         cleared_skus.append(sku)
 
+    _log_dismissed_pending_attempts(snaps)
     cleared = clear_pending_replenish(cleared_skus)
     advanced = advance_replenish_watermarks(to_advance)
     return {
@@ -208,7 +350,13 @@ def mark_pending_replenish_from_langex_sync(
     from oversell_app.models import StockSnapshot
 
     if not stock:
-        return {"marked": 0, "updated": 0, "cleared": 0}
+        return {
+            "marked": 0,
+            "updated": 0,
+            "cleared": 0,
+            "new_eligible": 0,
+            "new_ineligible": 0,
+        }
 
     min_delta = max(1, int(getattr(cfg, "REPLENISH_MIN_DELTA", 1) or 1))
     now = at or timezone.now()
@@ -220,6 +368,8 @@ def mark_pending_replenish_from_langex_sync(
     marked = 0
     updated = 0
     cleared = 0
+    new_eligible = 0
+    new_ineligible = 0
     to_update: list = []
 
     for sku_raw, info in stock.items():
@@ -267,6 +417,10 @@ def mark_pending_replenish_from_langex_sync(
             obj.pending_replenish_from = old_langex
             obj.pending_replenish_at = now
             marked += 1
+            if old_langex == 0:
+                new_eligible += 1
+            else:
+                new_ineligible += 1
         else:
             obj.pending_replenish_at = now
             updated += 1
@@ -288,7 +442,13 @@ def mark_pending_replenish_from_langex_sync(
             batch_size=max(100, int(cfg.DB_BULK_BATCH_SIZE)),
         )
 
-    return {"marked": marked, "updated": updated, "cleared": cleared}
+    return {
+        "marked": marked,
+        "updated": updated,
+        "cleared": cleared,
+        "new_eligible": new_eligible,
+        "new_ineligible": new_ineligible,
+    }
 
 
 def clear_pending_replenish(local_skus: list[str]) -> int:
@@ -304,7 +464,287 @@ def clear_pending_replenish(local_skus: list[str]) -> int:
         pending_replenish_from=None,
         pending_replenish_to=None,
         pending_replenish_at=None,
+        pending_replenish_attempt_status="",
+        pending_replenish_attempt_msg="",
+        pending_replenish_attempt_at=None,
     )
+
+
+def _snap_pending_fields(snap) -> dict[str, Any]:
+    return {
+        "delta": int(snap.pending_replenish_delta or 0) if snap else None,
+        "from_langex": int(snap.pending_replenish_from or 0) if snap else None,
+        "to_langex": int(snap.pending_replenish_to or 0) if snap else None,
+    }
+
+
+def append_pending_replenish_attempt_logs(entries: list[dict[str, Any]]) -> int:
+    from oversell_app.models import PendingReplenishAttemptLog
+
+    rows: list[PendingReplenishAttemptLog] = []
+    for e in entries:
+        sku = str(e.get("local_sku") or "").strip()
+        status = str(e.get("status") or "").strip()
+        if not sku or not status:
+            continue
+        rows.append(
+            PendingReplenishAttemptLog(
+                local_sku=sku,
+                executed_at=e.get("executed_at"),
+                status=status[:16],
+                message=str(e.get("message") or "")[:512],
+                delta=e.get("delta"),
+                from_langex=e.get("from_langex"),
+                to_langex=e.get("to_langex"),
+                success_link_count=e.get("success_link_count"),
+                job_id=e.get("job_id"),
+                dry_run=bool(e.get("dry_run")),
+            )
+        )
+    if not rows:
+        return 0
+    PendingReplenishAttemptLog.objects.bulk_create(rows)
+    return len(rows)
+
+
+def _log_dismissed_pending_attempts(snaps: list) -> None:
+    from django.utils import timezone
+
+    now = timezone.now()
+    entries: list[dict[str, Any]] = []
+    for snap in snaps:
+        sku = str(snap.local_sku or "").strip()
+        if not sku:
+            continue
+        pf = _snap_pending_fields(snap)
+        entries.append(
+            {
+                "local_sku": sku,
+                "executed_at": now,
+                "status": "dismissed",
+                "message": "人工标记已补货：清除待补并抬升水位（未调 TikTok）",
+                "delta": pf["delta"],
+                "from_langex": pf["from_langex"],
+                "to_langex": pf["to_langex"],
+                "success_link_count": None,
+                "job_id": None,
+                "dry_run": False,
+            }
+        )
+    append_pending_replenish_attempt_logs(entries)
+
+
+def list_pending_replenish_attempt_history(
+    *,
+    q: str = "",
+    limit: int = 100,
+    offset: int = 0,
+    executed_start: str = "",
+    executed_end: str = "",
+) -> dict[str, Any]:
+    from oversell_app.models import PendingReplenishAttemptLog
+
+    qs = PendingReplenishAttemptLog.objects.all()
+    needle = str(q or "").strip()
+    if needle:
+        qs = qs.filter(local_sku__icontains=needle)
+    qs = _apply_beijing_calendar_day_filter(
+        qs,
+        "executed_at",
+        day_start=executed_start,
+        day_end=executed_end,
+    )
+    total = qs.count()
+    if offset > 0:
+        qs = qs[offset:]
+    if limit > 0:
+        qs = qs[:limit]
+    items = [
+        {
+            "id": row.id,
+            "local_sku": row.local_sku,
+            "executed_at": row.executed_at.isoformat() if row.executed_at else None,
+            "status": row.status,
+            "message": row.message or None,
+            "delta": row.delta,
+            "from_langex": row.from_langex,
+            "to_langex": row.to_langex,
+            "success_link_count": row.success_link_count,
+            "job_id": row.job_id,
+            "dry_run": bool(row.dry_run),
+        }
+        for row in qs
+    ]
+    start_s = (executed_start or "").strip()
+    end_s = (executed_end or "").strip()
+    return {
+        "total": total,
+        "items": items,
+        "q": needle or None,
+        "offset": offset,
+        "limit": limit,
+        "executed_start": start_s or None,
+        "executed_end": (end_s or start_s) or None,
+    }
+
+
+def _replenish_item_failed_link_count(it: dict[str, Any]) -> int:
+    n = 0
+    for r in it.get("api_results") or []:
+        if isinstance(r, dict) and r.get("ok") is False and not r.get("skipped"):
+            n += 1
+    return n
+
+
+def _replenish_item_is_partial(it: dict[str, Any]) -> bool:
+    return int(it.get("success_count") or 0) > 0 and not bool(it.get("ok"))
+
+
+def _replenish_partial_attempt_message(it: dict[str, Any], *, dry_run: bool) -> str:
+    success_n = int(it.get("success_count") or 0)
+    fail_n = _replenish_item_failed_link_count(it)
+    head = "演练部分成功" if dry_run else "部分成功"
+    msg = f"{head}：成功 {success_n} 条"
+    if fail_n > 0:
+        msg += f"、失败 {fail_n} 条"
+    msg += "；待补标记保留"
+    err = str(it.get("error") or "").strip()
+    if err:
+        msg += f"（{err[:200]}）"
+    return msg[:512]
+
+
+def record_pending_replenish_attempts(
+    *,
+    items: list[dict[str, Any]],
+    skipped_precheck: list[dict[str, Any]],
+    cleared_skus: set[str] | frozenset[str],
+    dry_run: bool,
+    job_id: int | None = None,
+    snap_by_sku: dict[str, Any] | None = None,
+) -> int:
+    """写入最近一次执行结果；成功实改会写入历史并从待补清单清除。"""
+    from django.utils import timezone
+    from oversell_app.models import StockSnapshot
+
+    now = timezone.now()
+    by_sku: dict[str, dict[str, Any]] = {}
+    log_entries: list[dict[str, Any]] = []
+    snap_by_sku = snap_by_sku or {}
+
+    def _ctx(sku: str, it: dict[str, Any] | None = None) -> dict[str, Any]:
+        snap = snap_by_sku.get(sku)
+        if it:
+            delta = it.get("delta")
+            if delta is None and snap:
+                delta = snap.pending_replenish_delta
+            old = it.get("old_avail")
+            new = it.get("new_avail")
+            return {
+                "delta": int(delta) if delta is not None else None,
+                "from_langex": int(old) if old is not None else _snap_pending_fields(snap).get("from_langex"),
+                "to_langex": int(new) if new is not None else _snap_pending_fields(snap).get("to_langex"),
+            }
+        return _snap_pending_fields(snap)
+
+    def _push_log(
+        sku: str,
+        *,
+        status: str,
+        message: str,
+        it: dict[str, Any] | None = None,
+        success_link_count: int | None = None,
+    ) -> None:
+        ctx = _ctx(sku, it)
+        log_entries.append(
+            {
+                "local_sku": sku,
+                "executed_at": now,
+                "status": status,
+                "message": message[:512],
+                "delta": ctx.get("delta"),
+                "from_langex": ctx.get("from_langex"),
+                "to_langex": ctx.get("to_langex"),
+                "success_link_count": success_link_count,
+                "job_id": job_id,
+                "dry_run": bool(dry_run),
+            }
+        )
+
+    for sk in skipped_precheck:
+        sku = str(sk.get("local_sku") or "").strip()
+        if not sku or sku in cleared_skus:
+            continue
+        msg = str(sk.get("reason") or "")[:512]
+        by_sku[sku] = {
+            "pending_replenish_attempt_status": "skipped",
+            "pending_replenish_attempt_msg": msg,
+            "pending_replenish_attempt_at": now,
+        }
+        _push_log(sku, status="skipped", message=msg or "预检跳过")
+
+    for it in items:
+        sku = str(it.get("local_sku") or "").strip()
+        if not sku:
+            continue
+        success_n = int(it.get("success_count") or 0)
+        if sku in cleared_skus:
+            if dry_run:
+                status = "dry_ok"
+                msg = f"演练成功：{success_n} 条链接（DRY_RUN 未改线上，待补标记保留）"
+                by_sku[sku] = {
+                    "pending_replenish_attempt_status": status,
+                    "pending_replenish_attempt_msg": msg[:512],
+                    "pending_replenish_attempt_at": now,
+                }
+            else:
+                status = "success"
+                msg = f"推送成功：{success_n} 条链接，已从待补清单移除"
+            _push_log(
+                sku,
+                status=status,
+                message=msg,
+                it=it,
+                success_link_count=success_n,
+            )
+            continue
+        if dry_run:
+            if it.get("ok") and success_n > 0:
+                status = "dry_ok"
+                msg = f"演练成功：{success_n} 条链接（DRY_RUN 未改线上，待补标记保留）"
+            elif _replenish_item_is_partial(it):
+                status = "partial"
+                msg = _replenish_partial_attempt_message(it, dry_run=True)
+            else:
+                status = "failed"
+                msg = str(it.get("error") or "推送失败或无可用链接")[:512]
+        elif it.get("ok") and success_n > 0:
+            continue
+        elif _replenish_item_is_partial(it):
+            status = "partial"
+            msg = _replenish_partial_attempt_message(it, dry_run=False)
+        else:
+            status = "failed"
+            msg = str(it.get("error") or "推送失败或无成功链接")[:512]
+        by_sku[sku] = {
+            "pending_replenish_attempt_status": status,
+            "pending_replenish_attempt_msg": msg,
+            "pending_replenish_attempt_at": now,
+        }
+        _push_log(
+            sku,
+            status=status,
+            message=msg,
+            it=it,
+            success_link_count=success_n if success_n else None,
+        )
+
+    append_pending_replenish_attempt_logs(log_entries)
+
+    updated = 0
+    for sku, fields in by_sku.items():
+        updated += StockSnapshot.objects.filter(local_sku=sku).update(**fields)
+    return updated
 
 
 def detect_langex_increases(
@@ -598,8 +1038,10 @@ def replenish_listings_by_delta(
     ok_n = sum(1 for r in api_results if r.get("ok") is True)
     skip_api = [r for r in api_results if r.get("skipped")]
 
+    partial_success = ok_n > 0 and len(hard_failed) > 0
     return {
         "ok": len(hard_failed) == 0,
+        "partial_success": partial_success,
         "local_sku": sku,
         "delta": d,
         "old_avail": old_avail,
@@ -607,6 +1049,7 @@ def replenish_listings_by_delta(
         "dry_run": dry_run,
         "link_update_count": len(updates),
         "success_count": ok_n,
+        "failed_api_count": len(hard_failed),
         "rejected_cross_community_count": len(rejected),
         "skipped_fetch_count": len(skipped),
         "skipped_api_count": len(skip_api),
@@ -621,12 +1064,31 @@ def replenish_listings_by_delta(
     }
 
 
+def _replenish_listing_fetch_workers(profile: str) -> int:
+    if str(profile or "").strip().lower() == "pending_list":
+        return max(
+            1,
+            int(getattr(cfg, "PENDING_LIST_REPLENISH_LISTING_FETCH_WORKERS", 2) or 2),
+        )
+    return max(1, int(getattr(cfg, "REPLENISH_LISTING_FETCH_WORKERS", 6) or 6))
+
+
+def _replenish_product_apply_workers(profile: str) -> int:
+    if str(profile or "").strip().lower() == "pending_list":
+        return max(
+            1,
+            int(getattr(cfg, "PENDING_LIST_REPLENISH_PRODUCT_APPLY_WORKERS", 3) or 3),
+        )
+    return max(1, int(getattr(cfg, "REPLENISH_PRODUCT_APPLY_WORKERS", 6) or 6))
+
+
 def _replenish_one_shop_jobs(
     shop_id: str,
     jobs: list[dict[str, Any]],
     *,
     dry_run: bool,
     should_cancel=None,
+    concurrency_profile: str = "default",
 ) -> dict[str, Any]:
     """
     单店高效补货：
@@ -697,8 +1159,37 @@ def _replenish_one_shop_jobs(
         if _stop():
             return {"shop_id": sh, "partials": [], "cancelled": True}
 
-        # 一次拉本店全部涉及商品的库存
-        invs = fetch_listing_inventories(all_links, persist=True)
+        # 一次拉本店全部涉及商品的库存（已按店并发，店内读库存串行，避免 MySQL 连接爆炸）
+        fetch_batch = None
+        fetch_sleep = 0.0
+        if str(concurrency_profile or "").strip().lower() == "pending_list":
+            fetch_batch = max(
+                20,
+                int(
+                    getattr(cfg, "PENDING_LIST_REPLENISH_FETCH_PRODUCT_BATCH", 80)
+                    or 80
+                ),
+            )
+            fetch_sleep = max(
+                0.0,
+                float(
+                    getattr(cfg, "PENDING_LIST_REPLENISH_GET_PRODUCT_SLEEP_SEC", 0.25)
+                    or 0
+                ),
+            )
+        tiktok_global = 0
+        if str(concurrency_profile or "").strip().lower() == "pending_list":
+            tiktok_global = int(
+                getattr(cfg, "PENDING_LIST_REPLENISH_TIKTOK_GET_PRODUCT_GLOBAL", 2) or 2
+            )
+        invs = fetch_listing_inventories(
+            all_links,
+            persist=True,
+            max_workers=_replenish_listing_fetch_workers(concurrency_profile),
+            product_batch_size=fetch_batch,
+            inter_request_sleep=fetch_sleep,
+            tiktok_get_product_global=tiktok_global,
+        )
         if _stop():
             return {"shop_id": sh, "partials": [], "cancelled": True}
 
@@ -792,6 +1283,10 @@ def _replenish_one_shop_jobs(
             _apply_inventory_updates(
                 updates,
                 dry_run=dry_run,
+                shop_workers=1,
+                product_workers_per_shop=_replenish_product_apply_workers(
+                    concurrency_profile
+                ),
                 log_meta={
                     "local_sku": sku,
                     "action_code": "replenish",
@@ -873,6 +1368,7 @@ def apply_langex_replenish(
     progress_callback=None,
     should_cancel=None,
     force: bool = False,
+    concurrency_profile: str = "default",
 ) -> dict[str, Any]:
     """
     将增量推送到关联 TikTok 链接。
@@ -985,10 +1481,14 @@ def apply_langex_replenish(
             )
 
     shops = sorted(shop_jobs.keys())
-    plan = cfg.resolve_replenish_shop_workers(len(shops))
+    prof = str(concurrency_profile or "default").strip().lower()
+    plan = cfg.resolve_replenish_shop_workers(len(shops), profile=prof)
     workers = int(plan["workers"])
     summary["shop_workers"] = workers
     summary["shop_count"] = len(shops)
+    summary["concurrency_profile"] = prof
+    fetch_w = _replenish_listing_fetch_workers(prof)
+    apply_w = _replenish_product_apply_workers(prof)
 
     if not shops:
         if verbose:
@@ -997,10 +1497,16 @@ def apply_langex_replenish(
         return summary
 
     if verbose:
+        db_top = (
+            getattr(cfg, "PENDING_LIST_REPLENISH_SHOP_MAX_WORKERS", 8)
+            if prof == "pending_list"
+            else getattr(cfg, "REPLENISH_SHOP_MAX_WORKERS", 18)
+        )
         print(
-            f"[oversell] 手动补货按店并发：涉及 {len(shops)} 店，"
-            f"并发={workers}（目标={plan['desired']} CPU顶={plan['cpu_cap']}）；"
-            f"单店一次读库存+批量写"
+            f"[oversell] 手动补货按店并发（{prof}）：涉及 {len(shops)} 店，"
+            f"并发={workers}（目标={plan['desired']} CPU顶={plan['cpu_cap']} "
+            f"DB顶={db_top}）；"
+            f"店内读={fetch_w} 写={apply_w}"
         )
 
     _emit(
@@ -1093,6 +1599,7 @@ def apply_langex_replenish(
                     shop_jobs[sh],
                     dry_run=dry_run,
                     should_cancel=_local_should_cancel,
+                    concurrency_profile=prof,
                 )
                 in_flight[fut] = sh
                 submitted += 1
@@ -1122,6 +1629,12 @@ def apply_langex_replenish(
                             prev = by_sku[sku].get("error")
                             by_sku[sku]["error"] = f"{prev}; {err}" if prev else err
                 _merge_shop_out(sh, shop_out)
+                try:
+                    from django.db import close_old_connections
+
+                    close_old_connections()
+                except Exception:
+                    pass
 
                 if cancel_flag.is_set() or _local_should_cancel():
                     cancelled = True
@@ -1158,10 +1671,16 @@ def apply_langex_replenish(
     for it in items:
         it["details"] = (it.get("details") or [])[:100]
         it["skipped"] = (it.get("skipped") or [])[:50]
+        sc = int(it.get("success_count") or 0)
+        it["partial_success"] = sc > 0 and not bool(it.get("ok"))
 
     ok_n = sum(1 for it in items if it.get("ok"))
-    fail_n = len(items) - ok_n
+    partial_n = sum(1 for it in items if it.get("partial_success"))
+    fail_n = sum(
+        1 for it in items if not it.get("ok") and not it.get("partial_success")
+    )
     link_updates = sum(int(it.get("link_update_count") or 0) for it in items)
+    batch_partial = partial_n > 0 or (ok_n > 0 and fail_n > 0)
 
     # 实改且未取消：对推送成功的 SKU 抬升补货水位（演练 DRY_RUN 不抬，可重试）
     advanced = 0
@@ -1204,7 +1723,9 @@ def apply_langex_replenish(
             "sku_count": len(items),
             "link_updates": link_updates,
             "success_skus": ok_n,
+            "partial_skus": partial_n,
             "failed_skus": fail_n,
+            "partial_success": batch_partial,
             "cancelled": cancelled,
             "watermarks_advanced": advanced,
             "pending_cleared": cleared_pending,
@@ -1217,7 +1738,8 @@ def apply_langex_replenish(
         mode = "演练" if dry_run else "实改"
         print(
             f"[oversell] 蓝舸补货完成（{mode}）："
-            f"{ok_n}/{len(items)} SKU，{len(shops)} 店并发={workers}，"
+            f"成功 {ok_n}、部分 {partial_n}、失败 {fail_n} / {len(items)} SKU，"
+            f"{len(shops)} 店并发={workers}，"
             f"合计尝试更新 {link_updates} 条链接"
             + (f"；水位抬升 {advanced}" if advanced else "")
             + (f"；预算累加 {budget_bumped}" if budget_bumped else "")
@@ -1268,22 +1790,19 @@ def fetch_live_langex_avail_for_skus(
         except Exception:
             pass
 
-    from langex_open_api import fetch_langex_stock_map
-
-    stock = fetch_langex_stock_map(
-        remain_only=False,
-        page_workers=int(getattr(cfg, "PAGE_WORKERS", 4) or 4),
-        verbose=verbose,
-        progress_callback=progress_callback,
+    from langex_open_api import (
+        fetch_langex_avail_for_local_skus,
+        resolve_langex_secret_file,
     )
 
-    want = {k.lower() for k in keys}
-    out: dict[str, int] = {}
-    for sku_raw, info in (stock or {}).items():
-        sku = str(sku_raw or "").strip()
-        if not sku or sku.lower() not in want:
-            continue
-        out[sku] = int((info or {}).get("avail") or 0)
+    if verbose:
+        secret_path = resolve_langex_secret_file()
+        print(
+            f"[oversell] 待补货拉蓝舸实时库存（密钥={secret_path}，"
+            f"按 SKU 串行 {len(keys)} 个，filter.code）"
+        )
+
+    out = fetch_langex_avail_for_local_skus(keys, verbose=verbose)
 
     if progress_callback:
         try:
@@ -1328,6 +1847,7 @@ def apply_pending_replenish(
     progress_callback=None,
     should_cancel=None,
     refresh_live_langex: bool = True,
+    job_id: int | None = None,
 ) -> dict[str, Any]:
     """
     仅对 DB 中 pending_replenish_delta>0 的 SKU 推 TikTok。
@@ -1335,9 +1855,14 @@ def apply_pending_replenish(
     执行前校验（2026-08 加固）：
     - 风险 A：默认拉蓝舸实时 avail，不用上次同步的 DB 库存做决策
     - 风险 B：delta = min(存库 delta, 实时 avail − pending_from)，无增量则跳过
-    - 仍要求实时 avail > 0 且 >= pending_to（标记后库存未回落）
+    - 推送量 = min(存库 delta, 实时 − pending_from)；标记 to 仅作参考，略回落时收窄而非整 SKU 跳过
     """
     from oversell_app.models import StockSnapshot
+    from .rule_settings import ensure_runtime_config
+
+    # 须先加载门户「运行开关」DB 配置；Worker 进程内 cfg 默认常为 config.py 的 DRY_RUN=True
+    ensure_runtime_config()
+    effective_dry_run = bool(cfg.DRY_RUN) if dry_run is None else bool(dry_run)
 
     qs = StockSnapshot.objects.filter(pending_replenish_delta__gt=0)
     if local_skus:
@@ -1345,6 +1870,7 @@ def apply_pending_replenish(
         qs = qs.filter(local_sku__in=keys)
 
     snaps = list(qs)
+    snap_by_sku = {str(s.local_sku or "").strip(): s for s in snaps if str(s.local_sku or "").strip()}
     empty_summary: dict[str, Any] = {
         "increases_detected": 0,
         "sku_count": 0,
@@ -1440,20 +1966,6 @@ def apply_pending_replenish(
             )
             continue
 
-        if pto > 0 and live_cur < pto:
-            skipped.append(
-                {
-                    "local_sku": sku,
-                    "reason": (
-                        f"蓝舸已回落（实时 {live_cur} < 标记时 {pto}），"
-                        "请重新同步后再执行"
-                    ),
-                    "db_langex": db_cur,
-                    "live_langex": live_cur,
-                }
-            )
-            continue
-
         effective_delta = _effective_pending_delta(
             stored_delta=stored_delta,
             pending_from=pfrom,
@@ -1473,6 +1985,14 @@ def apply_pending_replenish(
                 }
             )
             continue
+
+        if pto > 0 and live_cur < pto and effective_delta < stored_delta:
+            if verbose:
+                print(
+                    f"[oversell] 待补 {sku}：蓝舸略低于标记 "
+                    f"({live_cur} < {pto})，推送量收窄 "
+                    f"{stored_delta} → {effective_delta}"
+                )
 
         if effective_delta < stored_delta:
             delta_capped += 1
@@ -1508,21 +2028,50 @@ def apply_pending_replenish(
                 "pending_candidates": len(snaps),
                 "live_fetch": True,
                 "live_fetch_error": live_fetch_error,
+                "dry_run": effective_dry_run,
             }
+        )
+        summary["attempts_recorded"] = record_pending_replenish_attempts(
+            items=[],
+            skipped_precheck=skipped,
+            cleared_skus=set(),
+            dry_run=effective_dry_run,
+            job_id=job_id,
+            snap_by_sku=snap_by_sku,
         )
         return summary
 
+    if verbose:
+        mode = "演练 DRY_RUN" if effective_dry_run else "实改 LIVE"
+        print(f"[oversell] 待补货推送模式：{mode}（portal DRY_RUN={effective_dry_run}）")
+
     summary = apply_langex_replenish(
         increases=increases,
-        dry_run=dry_run,
+        dry_run=effective_dry_run,
         verbose=verbose,
         progress_callback=progress_callback,
         should_cancel=should_cancel,
         force=True,
+        concurrency_profile="pending_list",
     )
     summary["skipped_precheck"] = skipped
     summary["pending_candidates"] = len(increases) + len(skipped)
     summary["live_fetch"] = bool(refresh_live_langex)
     summary["live_fetch_error"] = live_fetch_error
     summary["delta_capped"] = delta_capped
+
+    resolved_dry = bool(summary.get("dry_run"))
+    cleared_skus: set[str] = set()
+    if not resolved_dry and not summary.get("cancelled"):
+        for it in summary.get("items") or []:
+            if it.get("ok") and int(it.get("success_count") or 0) > 0:
+                cleared_skus.add(str(it["local_sku"]))
+    summary["attempts_recorded"] = record_pending_replenish_attempts(
+        items=list(summary.get("items") or []),
+        skipped_precheck=skipped,
+        cleared_skus=cleared_skus,
+        dry_run=resolved_dry,
+        job_id=job_id,
+        snap_by_sku=snap_by_sku,
+    )
     return summary

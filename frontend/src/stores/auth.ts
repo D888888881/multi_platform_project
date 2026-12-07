@@ -19,11 +19,25 @@ export function useAuth() {
   const isLoggedIn = computed(() => !!user.value)
   const currentUser = computed(() => user.value)
   const isSuperAdmin = computed(() => !!user.value?.is_super_admin)
+  const isTeamAdmin = computed(
+    () => !!user.value?.is_team_admin || user.value?.role === 'team_admin',
+  )
+  /** 超管或团队管理员：可见全部业务页面（系统审批/用户管理仍仅超管） */
+  const isPlatformAdmin = computed(
+    () => isSuperAdmin.value || isTeamAdmin.value,
+  )
   const isFinance = computed(
     () =>
       !!user.value?.is_finance ||
       user.value?.role === 'finance' ||
       user.value?.operator_type === 'finance',
+  )
+  const canEditInventory = computed(
+    () => !!user.value?.can_edit_inventory || isSuperAdmin.value || isTeamAdmin.value,
+  )
+  const userTeam = computed(() => user.value?.team || '')
+  const teamFilterLocked = computed(
+    () => !!user.value?.team_filter_locked || isTeamAdmin.value,
   )
   const canViewAllShops = computed(
     () =>
@@ -83,7 +97,12 @@ export function useAuth() {
     isLoggedIn,
     currentUser,
     isSuperAdmin,
+    isTeamAdmin,
+    isPlatformAdmin,
     isFinance,
+    canEditInventory,
+    userTeam,
+    teamFilterLocked,
     canViewAllShops,
     login,
     logout,

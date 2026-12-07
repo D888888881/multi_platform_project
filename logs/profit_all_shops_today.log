@@ -1,0 +1,973 @@
+[profit] 日期=2026-11-25（墨西哥） 店铺数=124
+[profit] 多店并发计算 shops=124 2026-11-25~2026-11-25
+[芯宏-OpenAPI] 出库窗口 2026-11-25~2026-11-25 （OrderListPage 每页≤50）
+[领星-刘林] 出库 pageList 2026-11-25~2026-11-25 第1页 1 条，共 1 / 1 页
+[领星-刘林] batch detail: 1 单 / 1 批（每批≤50）
+[领星-刘林二号仓] 出库 pageList 2026-11-25~2026-11-25 第1页 16 条，共 16 / 1 页
+[领星-刘林二号仓] batch detail: 16 单 / 1 批（每批≤50）
+[领星-孙总] 出库 pageList 2026-11-25~2026-11-25 第1页 1 条，共 1 / 1 页
+[领星-孙总] batch detail: 1 单 / 1 批（每批≤50）
+[领星-美妆2号仓] 出库 pageList 2026-11-25~2026-11-25 第1页 20 条，共 23 / 2 页
+[领星-美妆2号仓] 出库第 2/2 页 +3 累计 23
+[领星-美妆2号仓] batch detail: 23 单 / 1 批（每批≤50）
+[领星] 出库索引有效条目 41（4 账号）
+[芯宏-OpenAPI] OrderListPage 2026-11-25~2026-11-25 total≈10
+[芯宏-OpenAPI] OrderListPage 段1 第1页 +10 累计 10
+[芯宏-OpenAPI] 出库完成：有效运单索引 9 条
+[profit] 芯宏出库增量: 2026-11-25 ~ 2026-11-25（游标=2026-11-26）
+[profit] 芯宏出库刷新 9 条，索引新增 18 键
+[profit] 芯宏出库游标 → 2026-11-25
+[profit] 领星出库增量: 2026-11-25 ~ 2026-11-25（游标=2026-11-26）
+[profit] 领星出库刷新 41 条，索引新增 41 键
+[profit] 领星出库游标 → 2026-11-25
+[profit] 芯宏/领星 MapTracking 回写 59 条
+[profit] 蓝舸出库增量拉取缺口: 2026-11-25~2026-11-25
+[蓝舸仓] shipDates 2026-11-25~2026-11-27 (订单止日 2026-11-25 +2 天)
+[蓝舸仓] 文档 shipDates 拉取失败，回退 code 日期翻页: 蓝舸 API 失败 POST /api/pack/query HTTP 401: {"type":"about:blank","title":"Unauthorized","status":401,"detail":"UNAUTHORIZED","instance":"/v1/pack/query"}（密钥文件=E:\py_projiect\multi_platform_project\script\tiktok\file\密钥.txt，exists=True）；若 /api/login 仍成功而库存/出库 401，多为 OpenKey 无权限或已失效，请在 open.langex.ltd 核对应用并更新密钥文件后重启 Celery Worker
+[蓝舸仓-出库(OpenAPI-sendDates-fallback)] 按 code 日期 2026-11-25~2026-11-27 翻页（Open API filter 无效，忽略 total）
+[profit] 蓝舸出库拉取失败 2026-11-25~2026-11-25: 蓝舸 API 失败 POST /api/pack/query/sku HTTP 401: {"type":"about:blank","title":"Unauthorized","status":401,"detail":"UNAUTHORIZED","instance":"/v1/pack/query/sku"}（密钥文件=E:\py_projiect\multi_platform_project\script\tiktok\file\密钥.txt，exists=True）；若 /api/login 仍成功而库存/出库 401，多为 OpenKey 无权限或已失效，请在 open.langex.ltd 核对应用并更新密钥文件后重启 Celery Worker
+[profit] 未拉取到出库；索引合计 678777
+[profit] shop=QZO-CONSUL-TK15 订单 10 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK16 订单 39 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK12 订单 13 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK11 订单 130 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK19 订单 26 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK17 订单 41 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK14 订单 39 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK18 订单 40 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 5 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK15 拉取 9 个订单，并发 9...
+[profit] 蓝舸 JMX waybill 纠偏：请求 9 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK12 拉取 13 个订单，并发 13...
+[profit] 蓝舸 JMX waybill 纠偏：请求 15 单，蓝舸命中 1，回写 1 条
+[profit] 芯宏平台单/tracking 本地索引匹配 2 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK19 拉取 22 个订单，并发 22...
+[profit] 蓝舸 JMX waybill 纠偏：请求 22 单，蓝舸命中 4，回写 4 条
+[profit] 芯宏平台单/tracking 本地索引匹配 6 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK16 拉取 35 个订单，并发 30...
+[profit] 蓝舸 JMX waybill 纠偏：请求 24 单，蓝舸命中 4，回写 4 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK17 拉取 41 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/35
+[Open API 联盟佣金] 进度 20/41
+[Open API 联盟佣金] 进度 40/41
+[Open API 联盟佣金] 进度 41/41
+[Open API 联盟佣金] shop=QZO-CONSUL-TK17 完成: 41 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK17 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 20/22
+[Open API 联盟佣金] 进度 35/35
+[Open API 联盟佣金] shop=QZO-CONSUL-TK16 完成: 35 单，有佣金 0，失败置 0: 0
+[Open API 联盟佣金] 进度 9/9
+[Open API 联盟佣金] shop=QZO-CONSUL-TK15 完成: 9 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK15 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] shop=QZO-CONSUL-TK16 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 22/22
+[Open API 联盟佣金] shop=QZO-CONSUL-TK19 完成: 22 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK19 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 25 单，蓝舸命中 8，回写 8 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK14 拉取 38 个订单，并发 30...
+[Open API 联盟佣金] 进度 13/13
+[Open API 联盟佣金] shop=QZO-CONSUL-TK12 完成: 13 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK12 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 41 条（取消 0，未映射 2，出库未匹配 18），净销售合计 695.00 MXN，毛利合计 119.01 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK20 订单 144 条 (2026-11-25~2026-11-25) source=db
+[profit] 写入 26 条（取消 4，未映射 2，出库未匹配 13），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] 写入 10 条（取消 1，未映射 1，出库未匹配 4），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK21 订单 0 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK21 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 39 条（取消 4，未映射 15，出库未匹配 5），净销售合计 337.40 MXN，毛利合计 48.06 [模式=门户严格]
+[profit] 写入 0 条（取消 0，未映射 0，出库未匹配 0），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK23 订单 35 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK25 订单 22 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK24 订单 98 条 (2026-11-25~2026-11-25) source=db
+[profit] 写入 13 条（取消 0，未映射 1，出库未匹配 5），净销售合计 784.00 MXN，毛利合计 84.94 [模式=门户严格]
+[Open API 联盟佣金] 进度 20/38
+[profit] shop=QZO-CONSUL-TK26 订单 9 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 38/38
+[Open API 联盟佣金] shop=QZO-CONSUL-TK14 完成: 38 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK14 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 39 条（取消 1，未映射 0，出库未匹配 18），净销售合计 1501.00 MXN，毛利合计 158.46 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK27 订单 8 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 27 单，蓝舸命中 6，回写 6 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK18 拉取 40 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/40
+[Open API 联盟佣金] 进度 40/40
+[Open API 联盟佣金] shop=QZO-CONSUL-TK18 完成: 40 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK18 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 40 条（取消 0，未映射 0，出库未匹配 21），净销售合计 1652.00 MXN，毛利合计 166.64 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK3 订单 108 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK27 拉取 8 个订单，并发 8...
+[Open API 联盟佣金] 进度 8/8
+[Open API 联盟佣金] shop=QZO-CONSUL-TK27 完成: 8 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK27 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 8 条（取消 0，未映射 0，出库未匹配 4），净销售合计 308.00 MXN，毛利合计 38.35 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK30 订单 5 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 2 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK30 拉取 5 个订单，并发 5...
+[Open API 联盟佣金] 进度 5/5
+[Open API 联盟佣金] shop=QZO-CONSUL-TK30 完成: 5 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK30 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 5 条（取消 0，未映射 0，出库未匹配 2），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK31 订单 6 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 8 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK26 拉取 9 个订单，并发 9...
+[Open API 联盟佣金] 进度 9/9
+[Open API 联盟佣金] shop=QZO-CONSUL-TK26 完成: 9 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK26 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 9 条（取消 0，未映射 1，出库未匹配 7），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK32 订单 1 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] shop=QZO-CONSUL-TK32 拉取 1 个订单，并发 1...
+[Open API 联盟佣金] 进度 1/1
+[Open API 联盟佣金] shop=QZO-CONSUL-TK32 完成: 1 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK32 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 1 条（取消 0，未映射 0，出库未匹配 0），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK36 订单 9 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 3 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK31 拉取 6 个订单，并发 6...
+[profit] 蓝舸 JMX waybill 纠偏：请求 15 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK25 拉取 21 个订单，并发 21...
+[Open API 联盟佣金] 进度 20/21
+[Open API 联盟佣金] 进度 6/6
+[Open API 联盟佣金] shop=QZO-CONSUL-TK31 完成: 6 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK31 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 21/21
+[Open API 联盟佣金] shop=QZO-CONSUL-TK25 完成: 21 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK25 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 6 条（取消 0，未映射 0，出库未匹配 3），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] 写入 22 条（取消 1，未映射 1，出库未匹配 11），净销售合计 417.00 MXN，毛利合计 53.71 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK37 订单 12 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZO-CONSUL-TK38 订单 3 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 1 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK38 拉取 3 个订单，并发 3...
+[Open API 联盟佣金] 进度 3/3
+[Open API 联盟佣金] shop=QZO-CONSUL-TK38 完成: 3 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK38 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 3 条（取消 0，未映射 0，出库未匹配 1），净销售合计 378.00 MXN，毛利合计 45.13 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK39 订单 6 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 5 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK36 拉取 7 个订单，并发 7...
+[Open API 联盟佣金] 进度 7/7
+[Open API 联盟佣金] shop=QZO-CONSUL-TK36 完成: 7 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK36 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 9 条（取消 2，未映射 0，出库未匹配 5），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK40 订单 7 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK39 拉取 5 个订单，并发 5...
+[Open API 联盟佣金] 进度 5/5
+[Open API 联盟佣金] shop=QZO-CONSUL-TK39 完成: 5 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK39 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 6 条（取消 1，未映射 0，出库未匹配 4），净销售合计 209.00 MXN，毛利合计 17.68 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK41 订单 18 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 20 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK23 拉取 34 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/34
+[Open API 联盟佣金] 进度 34/34
+[Open API 联盟佣金] shop=QZO-CONSUL-TK23 完成: 34 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK23 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 35 条（取消 1，未映射 0，出库未匹配 19），净销售合计 1671.00 MXN，毛利合计 249.27 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK42 订单 1 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] shop=QZO-CONSUL-TK42 拉取 1 个订单，并发 1...
+[profit] 蓝舸 JMX waybill 纠偏：请求 5 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK40 拉取 6 个订单，并发 6...
+[Open API 联盟佣金] 进度 1/1
+[Open API 联盟佣金] shop=QZO-CONSUL-TK42 完成: 1 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK42 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 1 条（取消 0，未映射 0，出库未匹配 0），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK43 订单 21 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 6/6
+[Open API 联盟佣金] shop=QZO-CONSUL-TK40 完成: 6 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK40 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 7 条（取消 1，未映射 0，出库未匹配 5），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK44 订单 136 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 10 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK37 拉取 10 个订单，并发 10...
+[Open API 联盟佣金] 进度 10/10
+[Open API 联盟佣金] shop=QZO-CONSUL-TK37 完成: 10 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK37 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 12 条（取消 2，未映射 0，出库未匹配 10），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK45 订单 18 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 10 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK41 拉取 18 个订单，并发 18...
+[Open API 联盟佣金] 进度 18/18
+[Open API 联盟佣金] shop=QZO-CONSUL-TK41 完成: 18 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK41 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 18 条（取消 0，未映射 0，出库未匹配 7），净销售合计 457.00 MXN，毛利合计 57.78 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK46 订单 84 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 10 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK43 拉取 20 个订单，并发 20...
+[Open API 联盟佣金] 进度 20/20
+[Open API 联盟佣金] shop=QZO-CONSUL-TK43 完成: 20 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK43 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 21 条（取消 1，未映射 4，出库未匹配 5），净销售合计 517.00 MXN，毛利合计 59.04 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK47 订单 1 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] shop=QZO-CONSUL-TK47 拉取 1 个订单，并发 1...
+[Open API 联盟佣金] 进度 1/1
+[Open API 联盟佣金] shop=QZO-CONSUL-TK47 完成: 1 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK47 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 1 条（取消 0，未映射 0，出库未匹配 0），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK48 订单 143 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 62 单，蓝舸命中 12，回写 12 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK11 拉取 114 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/114
+[Open API 联盟佣金] 进度 40/114
+[Open API 联盟佣金] 进度 60/114
+[Open API 联盟佣金] 进度 80/114
+[Open API 联盟佣金] 进度 100/114
+[Open API 联盟佣金] 进度 114/114
+[Open API 联盟佣金] shop=QZO-CONSUL-TK11 完成: 114 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK11 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 130 条（取消 16，未映射 0，出库未匹配 53），净销售合计 4254.97 MXN，毛利合计 501.13 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK49 订单 9 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 15 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK45 拉取 16 个订单，并发 16...
+[Open API 联盟佣金] 进度 16/16
+[Open API 联盟佣金] shop=QZO-CONSUL-TK45 完成: 16 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK45 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 18 条（取消 2，未映射 1，出库未匹配 11），净销售合计 412.38 MXN，毛利合计 44.78 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK5 订单 13 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK49 拉取 8 个订单，并发 8...
+[Open API 联盟佣金] 进度 8/8
+[Open API 联盟佣金] shop=QZO-CONSUL-TK49 完成: 8 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK49 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 9 条（取消 1，未映射 0，出库未匹配 4），净销售合计 418.00 MXN，毛利合计 31.57 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK50 订单 10 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 6 单，蓝舸命中 6，回写 6 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK50 拉取 9 个订单，并发 9...
+[Open API 联盟佣金] 进度 9/9
+[Open API 联盟佣金] shop=QZO-CONSUL-TK50 完成: 9 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK50 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 10 条（取消 1，未映射 0，出库未匹配 0），净销售合计 1012.99 MXN，毛利合计 145.96 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK51 订单 19 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 9 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK5 拉取 13 个订单，并发 13...
+[Open API 联盟佣金] 进度 13/13
+[Open API 联盟佣金] shop=QZO-CONSUL-TK5 完成: 13 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK5 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 13 条（取消 0，未映射 1，出库未匹配 5），净销售合计 1374.00 MXN，毛利合计 253.76 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK52 订单 6 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 49 单，蓝舸命中 8，回写 8 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK24 拉取 90 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/90
+[Open API 联盟佣金] 进度 40/90
+[Open API 联盟佣金] 进度 60/90
+[Open API 联盟佣金] 进度 80/90
+[Open API 联盟佣金] 进度 90/90
+[Open API 联盟佣金] shop=QZO-CONSUL-TK24 完成: 90 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK24 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 98 条（取消 8，未映射 20，出库未匹配 25），净销售合计 3264.99 MXN，毛利合计 368.31 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK53 订单 5 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 5 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK52 拉取 6 个订单，并发 6...
+[Open API 联盟佣金] 进度 6/6
+[Open API 联盟佣金] shop=QZO-CONSUL-TK52 完成: 6 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK52 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 6 条（取消 0，未映射 0，出库未匹配 4），净销售合计 398.02 MXN，毛利合计 49.08 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK54 订单 3 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 1 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK54 拉取 3 个订单，并发 3...
+[Open API 联盟佣金] 进度 3/3
+[Open API 联盟佣金] shop=QZO-CONSUL-TK54 完成: 3 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK54 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 3 条（取消 0，未映射 0，出库未匹配 1），净销售合计 618.00 MXN，毛利合计 50.30 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK55 订单 18 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 3 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK53 拉取 5 个订单，并发 5...
+[profit] 蓝舸 JMX waybill 纠偏：请求 11 单，蓝舸命中 4，回写 4 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK51 拉取 16 个订单，并发 16...
+[Open API 联盟佣金] 进度 5/5
+[Open API 联盟佣金] shop=QZO-CONSUL-TK53 完成: 5 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK53 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 5 条（取消 0，未映射 0，出库未匹配 2），净销售合计 159.00 MXN，毛利合计 18.93 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK56 订单 33 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 16/16
+[Open API 联盟佣金] shop=QZO-CONSUL-TK51 完成: 16 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK51 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 19 条（取消 3，未映射 0，出库未匹配 7），净销售合计 675.00 MXN，毛利合计 73.61 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK57 订单 14 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 7 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK57 拉取 14 个订单，并发 14...
+[Open API 联盟佣金] 进度 14/14
+[Open API 联盟佣金] shop=QZO-CONSUL-TK57 完成: 14 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK57 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 14 条（取消 0，未映射 1，出库未匹配 3），净销售合计 597.00 MXN，毛利合计 56.02 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK58 订单 2 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] shop=QZO-CONSUL-TK58 拉取 2 个订单，并发 2...
+[profit] 蓝舸 JMX waybill 纠偏：请求 7 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK55 拉取 16 个订单，并发 16...
+[Open API 联盟佣金] 进度 2/2
+[Open API 联盟佣金] shop=QZO-CONSUL-TK58 完成: 2 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK58 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 2 条（取消 0，未映射 0，出库未匹配 0），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK59 订单 46 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 16/16
+[Open API 联盟佣金] shop=QZO-CONSUL-TK55 完成: 16 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK55 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 18 条（取消 2，未映射 0，出库未匹配 5），净销售合计 1184.99 MXN，毛利合计 149.31 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK60 订单 5 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 62 单，蓝舸命中 14，回写 14 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK3 拉取 103 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/103
+[Open API 联盟佣金] 进度 40/103
+[Open API 联盟佣金] 进度 60/103
+[Open API 联盟佣金] 进度 80/103
+[Open API 联盟佣金] 进度 100/103
+[Open API 联盟佣金] 进度 103/103
+[Open API 联盟佣金] shop=QZO-CONSUL-TK3 完成: 103 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK3 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 108 条（取消 5，未映射 2，出库未匹配 46），净销售合计 4833.00 MXN，毛利合计 510.01 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK61 订单 18 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 3 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK60 拉取 5 个订单，并发 5...
+[Open API 联盟佣金] 进度 5/5
+[Open API 联盟佣金] shop=QZO-CONSUL-TK60 完成: 5 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK60 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 5 条（取消 0，未映射 0，出库未匹配 1），净销售合计 747.00 MXN，毛利合计 45.21 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK62 订单 11 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 13 单，蓝舸命中 5，回写 5 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK56 拉取 30 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/30
+[Open API 联盟佣金] 进度 30/30
+[Open API 联盟佣金] shop=QZO-CONSUL-TK56 完成: 30 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK56 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 33 条（取消 3，未映射 1，出库未匹配 8），净销售合计 1274.96 MXN，毛利合计 150.10 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK63 订单 15 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 7 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK62 拉取 10 个订单，并发 10...
+[Open API 联盟佣金] 进度 10/10
+[Open API 联盟佣金] shop=QZO-CONSUL-TK62 完成: 10 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK62 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 11 条（取消 1，未映射 0，出库未匹配 4），净销售合计 657.00 MXN，毛利合计 84.40 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK64 订单 20 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 77 单，蓝舸命中 14，回写 14 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK20 拉取 137 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/137
+[Open API 联盟佣金] 进度 40/137
+[Open API 联盟佣金] 进度 60/137
+[Open API 联盟佣金] 进度 80/137
+[Open API 联盟佣金] 进度 100/137
+[Open API 联盟佣金] 进度 120/137
+[profit] 蓝舸 JMX waybill 纠偏：请求 10 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK61 拉取 17 个订单，并发 17...
+[Open API 联盟佣金] 进度 137/137
+[Open API 联盟佣金] shop=QZO-CONSUL-TK20 完成: 137 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK20 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 17/17
+[Open API 联盟佣金] shop=QZO-CONSUL-TK61 完成: 17 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK61 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 144 条（取消 7，未映射 0，出库未匹配 64），净销售合计 4581.77 MXN，毛利合计 640.63 [模式=门户严格][profit] 写入 18 条（取消 1，未映射 0，出库未匹配 8），净销售合计 396.00 MXN，毛利合计 52.02 [模式=门户严格]
+
+[profit] shop=QZO-CONSUL-TK65 订单 11 条 (2026-11-25~2026-11-25) source=db
+[profit] 警告: DB 中 1 笔有效单无销售额，毛利会接近 -仓操作费；请用 Open API 重算或重新 ingest 订单
+[profit] shop=QZO-CONSUL-TK8 订单 72 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 11 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK63 拉取 15 个订单，并发 15...
+[profit] 蓝舸 JMX waybill 纠偏：请求 51 单，蓝舸命中 17，回写 17 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK46 拉取 78 个订单，并发 30...
+[Open API 联盟佣金] 进度 15/15
+[Open API 联盟佣金] shop=QZO-CONSUL-TK63 完成: 15 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK63 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 20/78
+[Open API 联盟佣金] 进度 40/78
+[profit] 写入 15 条（取消 0，未映射 0，出库未匹配 8），净销售合计 1625.01 MXN，毛利合计 194.37 [模式=门户严格]
+[profit] shop=QZO-CONSUL-TK9 订单 66 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 60/78
+[Open API 联盟佣金] 进度 78/78
+[Open API 联盟佣金] shop=QZO-CONSUL-TK46 完成: 78 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK46 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 84 条（取消 6，未映射 1，出库未匹配 33），净销售合计 3061.85 MXN，毛利合计 452.63 [模式=门户严格]
+[profit] shop=QZX-CONSUL-TK1 订单 46 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 7 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK65 拉取 10 个订单，并发 10...
+[Open API 联盟佣金] 进度 10/10
+[Open API 联盟佣金] shop=QZO-CONSUL-TK65 完成: 10 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK65 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 11 条（取消 1，未映射 0，出库未匹配 6），净销售合计 917.00 MXN，毛利合计 160.93 [模式=门户严格]
+[profit] shop=QZX-CONSUL-TK13 订单 54 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 14 单，蓝舸命中 6，回写 6 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK64 拉取 19 个订单，并发 19...
+[Open API 联盟佣金] 进度 19/19
+[Open API 联盟佣金] shop=QZO-CONSUL-TK64 完成: 19 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK64 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 20 条（取消 1，未映射 0，出库未匹配 8），净销售合计 2145.95 MXN，毛利合计 179.15 [模式=门户严格]
+[profit] shop=QZX-CONSUL-TK28 订单 7 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 6 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=QZX-CONSUL-TK28 拉取 7 个订单，并发 7...
+[Open API 联盟佣金] 进度 7/7
+[Open API 联盟佣金] shop=QZX-CONSUL-TK28 完成: 7 单，有佣金 0，失败置 0: 0
+[profit] shop=QZX-CONSUL-TK28 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 7 条（取消 0，未映射 0，出库未匹配 4），净销售合计 378.00 MXN，毛利合计 33.17 [模式=门户严格]
+[profit] shop=QZX-CONSUL-TK29 订单 9 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 30 单，蓝舸命中 7，回写 7 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK59 拉取 42 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/42
+[Open API 联盟佣金] 进度 40/42
+[Open API 联盟佣金] 进度 42/42
+[Open API 联盟佣金] shop=QZO-CONSUL-TK59 完成: 42 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK59 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 46 条（取消 4，未映射 0，出库未匹配 23），净销售合计 1237.92 MXN，毛利合计 167.72 [模式=门户严格]
+[profit] shop=QZX-CONSUL-TK4 订单 0 条 (2026-11-25~2026-11-25) source=db
+[profit] shop=QZX-CONSUL-TK4 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 0 条（取消 0，未映射 0，出库未匹配 0），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-1-ZapasdelSol 订单 21 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] shop=TK-1-ZapasdelSol 拉取 20 个订单，并发 20...
+[Open API 联盟佣金] 进度 20/20
+[Open API 联盟佣金] shop=TK-1-ZapasdelSol 完成: 20 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-1-ZapasdelSol 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 21 条（取消 1，未映射 0，出库未匹配 13），净销售合计 288.99 MXN，毛利合计 37.93 [模式=门户严格]
+[profit] shop=tk-13 订单 253 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] shop=tk-13 拉取 245 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/245
+[Open API 联盟佣金] 进度 40/245
+[Open API 联盟佣金] 进度 60/245
+[Open API 联盟佣金] 进度 80/245
+[Open API 联盟佣金] 进度 100/245
+[Open API 联盟佣金] 进度 120/245
+[Open API 联盟佣金] 进度 140/245
+[profit] 蓝舸 JMX waybill 纠偏：请求 3 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=QZX-CONSUL-TK29 拉取 9 个订单，并发 9...
+[Open API 联盟佣金] 进度 160/245
+[Open API 联盟佣金] 进度 180/245
+[Open API 联盟佣金] 进度 200/245
+[Open API 联盟佣金] 进度 220/245
+[Open API 联盟佣金] 进度 9/9
+[Open API 联盟佣金] shop=QZX-CONSUL-TK29 完成: 9 单，有佣金 0，失败置 0: 0
+[profit] shop=QZX-CONSUL-TK29 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 9 条（取消 0，未映射 0，出库未匹配 3），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-19-Base 订单 37 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 240/245
+[Open API 联盟佣金] 进度 245/245
+[Open API 联盟佣金] shop=tk-13 完成: 245 单，有佣金 0，失败置 0: 0
+[profit] shop=tk-13 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 253 条（取消 8，未映射 0，出库未匹配 160），净销售合计 1488.88 MXN，毛利合计 211.38 [模式=门户严格]
+[profit] shop=TK-21JILe-Thai 订单 10 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 74 单，蓝舸命中 11，回写 11 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK44 拉取 124 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/124
+[Open API 联盟佣金] 进度 40/124
+[Open API 联盟佣金] 进度 60/124
+[Open API 联盟佣金] 进度 80/124
+[Open API 联盟佣金] 进度 100/124
+[Open API 联盟佣金] 进度 120/124
+[Open API 联盟佣金] 进度 124/124
+[Open API 联盟佣金] shop=QZO-CONSUL-TK44 完成: 124 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK44 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 136 条（取消 12，未映射 11，出库未匹配 54），净销售合计 2485.96 MXN，毛利合计 326.63 [模式=门户严格]
+[profit] shop=TK-26-Tienda 订单 4 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] shop=TK-26-Tienda 拉取 2 个订单，并发 2...
+[Open API 联盟佣金] 进度 2/2
+[Open API 联盟佣金] shop=TK-26-Tienda 完成: 2 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-26-Tienda 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 4 条（取消 2，未映射 0，出库未匹配 1），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] 警告: DB 中 14 笔有效单无销售额，毛利会接近 -仓操作费；请用 Open API 重算或重新 ingest 订单
+[profit] shop=TK-27UTOGRU.MX 订单 91 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 7 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=TK-21JILe-Thai 拉取 10 个订单，并发 10...
+[Open API 联盟佣金] 进度 10/10
+[Open API 联盟佣金] shop=TK-21JILe-Thai 完成: 10 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-21JILe-Thai 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 10 条（取消 0，未映射 0，出库未匹配 5），净销售合计 714.00 MXN，毛利合计 13.60 [模式=门户严格]
+[profit] shop=TK-28-Viva 订单 10 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-28-Viva 拉取 10 个订单，并发 10...
+[Open API 联盟佣金] 进度 10/10
+[Open API 联盟佣金] shop=TK-28-Viva 完成: 10 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-28-Viva 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 10 条（取消 0，未映射 0，出库未匹配 4），净销售合计 209.00 MXN，毛利合计 22.49 [模式=门户严格]
+[profit] shop=TK-29-Greedy 订单 30 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 29 单，蓝舸命中 4，回写 4 条
+[Open API 联盟佣金] shop=QZX-CONSUL-TK1 拉取 44 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/44
+[Open API 联盟佣金] 进度 40/44
+[Open API 联盟佣金] 进度 44/44
+[Open API 联盟佣金] shop=QZX-CONSUL-TK1 完成: 44 单，有佣金 0，失败置 0: 0
+[profit] shop=QZX-CONSUL-TK1 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 46 条（取消 2，未映射 0，出库未匹配 25），净销售合计 1479.00 MXN，毛利合计 158.41 [模式=门户严格]
+[profit] shop=TK-3-LumeaMX 订单 6 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 36 单，蓝舸命中 12，回写 12 条
+[Open API 联盟佣金] shop=QZX-CONSUL-TK13 拉取 52 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/52
+[Open API 联盟佣金] 进度 40/52
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-3-LumeaMX 拉取 6 个订单，并发 6...
+[Open API 联盟佣金] 进度 52/52
+[Open API 联盟佣金] shop=QZX-CONSUL-TK13 完成: 52 单，有佣金 0，失败置 0: 0
+[profit] shop=QZX-CONSUL-TK13 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 6/6
+[Open API 联盟佣金] shop=TK-3-LumeaMX 完成: 6 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-3-LumeaMX 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 54 条（取消 2，未映射 2，出库未匹配 22），净销售合计 2333.99 MXN，毛利合计 377.45 [模式=门户严格]
+[profit] shop=TK-30-Glamorosa 订单 13 条 (2026-11-25~2026-11-25) source=db
+[profit] 写入 6 条（取消 0，未映射 0，出库未匹配 4），净销售合计 279.00 MXN，毛利合计 25.47 [模式=门户严格]
+[profit] shop=TK-31-ALANIEL 订单 5 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 36 单，蓝舸命中 9，回写 9 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK9 拉取 64 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/64
+[Open API 联盟佣金] 进度 40/64
+[Open API 联盟佣金] 进度 60/64
+[Open API 联盟佣金] 进度 64/64
+[Open API 联盟佣金] shop=QZO-CONSUL-TK9 完成: 64 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK9 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 66 条（取消 2，未映射 1，出库未匹配 26），净销售合计 2122.01 MXN，毛利合计 194.08 [模式=门户严格]
+[profit] shop=tk-32 订单 14 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 89 单，蓝舸命中 18，回写 18 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK48 拉取 135 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/135
+[Open API 联盟佣金] 进度 40/135
+[Open API 联盟佣金] 进度 60/135
+[Open API 联盟佣金] 进度 80/135
+[Open API 联盟佣金] 进度 100/135
+[Open API 联盟佣金] 进度 120/135
+[Open API 联盟佣金] 进度 135/135
+[Open API 联盟佣金] shop=QZO-CONSUL-TK48 完成: 135 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK48 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 3 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-31-ALANIEL 拉取 5 个订单，并发 5...
+[profit] 蓝舸 JMX waybill 纠偏：请求 25 单，蓝舸命中 5，回写 5 条
+[Open API 联盟佣金] shop=TK-19-Base 拉取 35 个订单，并发 30...
+[profit] 写入 143 条（取消 8，未映射 0，出库未匹配 71），净销售合计 5497.00 MXN，毛利合计 618.31 [模式=门户严格]
+[profit] shop=TK-33-KEKUOU 订单 7 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 5/5
+[Open API 联盟佣金] shop=TK-31-ALANIEL 完成: 5 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-31-ALANIEL 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 20/35
+[profit] 写入 5 条（取消 0，未映射 0，出库未匹配 2），净销售合计 527.00 MXN，毛利合计 52.84 [模式=门户严格]
+[profit] shop=TK-34-KEKUOU 订单 9 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 35/35
+[Open API 联盟佣金] shop=TK-19-Base 完成: 35 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-19-Base 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 37 条（取消 2，未映射 2，出库未匹配 19），净销售合计 594.99 MXN，毛利合计 101.70 [模式=门户严格]
+[profit] shop=TK-35-KISSALONE_MALL 订单 15 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 47 单，蓝舸命中 10，回写 10 条
+[Open API 联盟佣金] shop=QZO-CONSUL-TK8 拉取 68 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/68
+[Open API 联盟佣金] 进度 40/68
+[Open API 联盟佣金] 进度 60/68
+[Open API 联盟佣金] 进度 68/68
+[Open API 联盟佣金] shop=QZO-CONSUL-TK8 完成: 68 单，有佣金 0，失败置 0: 0
+[profit] shop=QZO-CONSUL-TK8 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 72 条（取消 4，未映射 3，出库未匹配 34），净销售合计 4956.26 MXN，毛利合计 449.77 [模式=门户严格]
+[profit] shop=TK-36-kissalone36 订单 10 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-33-KEKUOU 拉取 7 个订单，并发 7...
+[Open API 联盟佣金] 进度 7/7
+[Open API 联盟佣金] shop=TK-33-KEKUOU 完成: 7 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-33-KEKUOU 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 7 条（取消 0，未映射 0，出库未匹配 3），净销售合计 260.00 MXN，毛利合计 34.71 [模式=门户严格]
+[profit] shop=TK-39-KissAloneMall 订单 6 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-34-KEKUOU 拉取 9 个订单，并发 9...
+[Open API 联盟佣金] 进度 9/9
+[Open API 联盟佣金] shop=TK-34-KEKUOU 完成: 9 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-34-KEKUOU 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 9 条（取消 0，未映射 0，出库未匹配 4），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-40-IRAML 订单 13 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 9 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-30-Glamorosa 拉取 13 个订单，并发 13...
+[profit] 蓝舸 JMX waybill 纠偏：请求 9 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=tk-32 拉取 12 个订单，并发 12...
+[Open API 联盟佣金] 进度 12/12
+[Open API 联盟佣金] shop=tk-32 完成: 12 单，有佣金 0，失败置 0: 0
+[profit] shop=tk-32 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=TK-36-kissalone36 拉取 10 个订单，并发 10...
+[profit] 写入 14 条（取消 2，未映射 0，出库未匹配 6），净销售合计 1345.00 MXN，毛利合计 134.79 [模式=门户严格]
+[profit] shop=TK-42- 订单 4 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 13/13
+[Open API 联盟佣金] shop=TK-30-Glamorosa 完成: 13 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-30-Glamorosa 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 13 条（取消 0，未映射 0，出库未匹配 8），净销售合计 378.00 MXN，毛利合计 45.89 [模式=门户严格]
+[Open API 联盟佣金] 进度 10/10
+[Open API 联盟佣金] shop=TK-36-kissalone36 完成: 10 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-36-kissalone36 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] shop=TK-43- 订单 35 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 19 单，蓝舸命中 4，回写 4 条
+[Open API 联盟佣金] shop=TK-29-Greedy 拉取 29 个订单，并发 29...
+[profit] 写入 10 条（取消 0，未映射 0，出库未匹配 2），净销售合计 428.02 MXN，毛利合计 32.37 [模式=门户严格]
+[profit] shop=TK-44- 订单 10 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 20/29
+[Open API 联盟佣金] 进度 29/29
+[Open API 联盟佣金] shop=TK-29-Greedy 完成: 29 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-29-Greedy 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-39-KissAloneMall 拉取 5 个订单，并发 5...
+[profit] 写入 30 条（取消 1，未映射 0，出库未匹配 15），净销售合计 768.00 MXN，毛利合计 105.85 [模式=门户严格]
+[profit] shop=TK-45- 订单 21 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 8 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=TK-35-KISSALONE_MALL 拉取 15 个订单，并发 15...
+[Open API 联盟佣金] 进度 5/5
+[Open API 联盟佣金] shop=TK-39-KissAloneMall 完成: 5 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-39-KissAloneMall 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 2 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-42- 拉取 4 个订单，并发 4...
+[profit] 写入 6 条（取消 1，未映射 0，出库未匹配 3），净销售合计 99.00 MXN，毛利合计 17.45 [模式=门户严格]
+[profit] shop=TK-46- 订单 4 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 4/4
+[Open API 联盟佣金] shop=TK-42- 完成: 4 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-42- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 15/15
+[Open API 联盟佣金] shop=TK-35-KISSALONE_MALL 完成: 15 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-35-KISSALONE_MALL 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 4 条（取消 0，未映射 0，出库未匹配 2），净销售合计 99.99 MXN，毛利合计 14.44 [模式=门户严格]
+[profit] 警告: DB 中 1 笔有效单无销售额，毛利会接近 -仓操作费；请用 Open API 重算或重新 ingest 订单
+[profit] shop=TK-48- 订单 16 条 (2026-11-25~2026-11-25) source=db
+[profit] 写入 15 条（取消 0，未映射 0，出库未匹配 5），净销售合计 793.03 MXN，毛利合计 98.11 [模式=门户严格]
+[profit] shop=TK-49- 订单 6 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 3 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-46- 拉取 4 个订单，并发 4...
+[Open API 联盟佣金] 进度 4/4
+[Open API 联盟佣金] shop=TK-46- 完成: 4 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-46- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 4 条（取消 0，未映射 0，出库未匹配 3），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] 警告: DB 中 1 笔有效单无销售额，毛利会接近 -仓操作费；请用 Open API 重算或重新 ingest 订单
+[profit] shop=TK-5-WaveBump 订单 85 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 5 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=TK-44- 拉取 8 个订单，并发 8...
+[Open API 联盟佣金] 进度 8/8
+[Open API 联盟佣金] shop=TK-44- 完成: 8 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-44- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 10 条（取消 2，未映射 0，出库未匹配 2），净销售合计 376.00 MXN，毛利合计 68.97 [模式=门户严格]
+[profit] shop=TK-50-KISSALONE-MX 订单 8 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-49- 拉取 6 个订单，并发 6...
+[Open API 联盟佣金] 进度 6/6
+[Open API 联盟佣金] shop=TK-49- 完成: 6 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-49- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 6 条（取消 0，未映射 0，出库未匹配 3），净销售合计 429.00 MXN，毛利合计 43.38 [模式=门户严格]
+[profit] shop=TK-51- 订单 3 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 1 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-51- 拉取 3 个订单，并发 3...
+[Open API 联盟佣金] 进度 3/3
+[Open API 联盟佣金] shop=TK-51- 完成: 3 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-51- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 3 条（取消 0，未映射 0，出库未匹配 1），净销售合计 199.00 MXN，毛利合计 22.52 [模式=门户严格]
+[profit] shop=TK-53- 订单 9 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 10 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-40-IRAML 拉取 13 个订单，并发 13...
+[Open API 联盟佣金] 进度 13/13
+[Open API 联盟佣金] shop=TK-40-IRAML 完成: 13 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-40-IRAML 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 13 条（取消 0，未映射 0，出库未匹配 10），净销售合计 688.00 MXN，毛利合计 70.39 [模式=门户严格]
+[profit] shop=TK-54- 订单 10 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 5 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-50-KISSALONE-MX 拉取 8 个订单，并发 8...
+[Open API 联盟佣金] 进度 8/8
+[Open API 联盟佣金] shop=TK-50-KISSALONE-MX 完成: 8 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-50-KISSALONE-MX 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 8 条（取消 0，未映射 0，出库未匹配 5），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-55- 订单 19 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 5 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-53- 拉取 8 个订单，并发 8...
+[profit] 蓝舸 JMX waybill 纠偏：请求 12 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=TK-48- 拉取 16 个订单，并发 16...
+[Open API 联盟佣金] 进度 8/8
+[Open API 联盟佣金] shop=TK-53- 完成: 8 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-53- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 9 条（取消 1，未映射 0，出库未匹配 5），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-56- 订单 15 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 16/16
+[Open API 联盟佣金] shop=TK-48- 完成: 16 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-48- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 16 条（取消 0，未映射 0，出库未匹配 10），净销售合计 537.00 MXN，毛利合计 66.93 [模式=门户严格]
+[profit] shop=TK-57- 订单 12 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 15 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=TK-45- 拉取 18 个订单，并发 18...
+[Open API 联盟佣金] 进度 18/18
+[Open API 联盟佣金] shop=TK-45- 完成: 18 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-45- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 21 条（取消 3，未映射 0，出库未匹配 6），净销售合计 1240.99 MXN，毛利合计 224.75 [模式=门户严格]
+[profit] shop=tk-58 订单 7 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 6 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-54- 拉取 10 个订单，并发 10...
+[Open API 联盟佣金] 进度 10/10
+[Open API 联盟佣金] shop=TK-54- 完成: 10 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-54- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 10 条（取消 0，未映射 0，出库未匹配 6），净销售合计 259.00 MXN，毛利合计 28.94 [模式=门户严格]
+[profit] shop=TK-59-Kissalone77 订单 14 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 44 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=TK-27UTOGRU.MX 拉取 83 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/83
+[Open API 联盟佣金] 进度 40/83
+[Open API 联盟佣金] 进度 60/83
+[Open API 联盟佣金] 进度 80/83
+[Open API 联盟佣金] 进度 83/83
+[Open API 联盟佣金] shop=TK-27UTOGRU.MX 完成: 83 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-27UTOGRU.MX 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 22 单，蓝舸命中 4，回写 4 条
+[Open API 联盟佣金] shop=TK-43- 拉取 31 个订单，并发 30...
+[profit] 写入 91 条（取消 8，未映射 0，出库未匹配 22），净销售合计 2778.63 MXN，毛利合计 174.81 [模式=门户严格]
+[profit] 警告: DB 中 19 笔有效单无销售额，毛利会接近 -仓操作费；请用 Open API 重算或重新 ingest 订单
+[profit] shop=tk-6 订单 65 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] shop=tk-6 拉取 63 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/31
+[Open API 联盟佣金] 进度 20/63
+[Open API 联盟佣金] 进度 40/63
+[profit] 蓝舸 JMX waybill 纠偏：请求 5 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=tk-58 拉取 7 个订单，并发 7...
+[Open API 联盟佣金] 进度 60/63
+[Open API 联盟佣金] 进度 63/63
+[Open API 联盟佣金] shop=tk-6 完成: 63 单，有佣金 0，失败置 0: 0
+[profit] shop=tk-6 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 7/7
+[Open API 联盟佣金] shop=tk-58 完成: 7 单，有佣金 0，失败置 0: 0
+[profit] shop=tk-58 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 7 单，蓝舸命中 1，回写 1 条
+[profit] 芯宏平台单/tracking 本地索引匹配 2 条
+[Open API 联盟佣金] shop=TK-57- 拉取 11 个订单，并发 11...
+[profit] 写入 65 条（取消 2，未映射 1，出库未匹配 42），净销售合计 385.12 MXN，毛利合计 -150.35 [模式=门户严格]
+[profit] shop=TK-60- 订单 17 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 31/31
+[Open API 联盟佣金] shop=TK-43- 完成: 31 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-43- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 7 条（取消 0，未映射 0，出库未匹配 5），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] 警告: DB 中 1 笔有效单无销售额，毛利会接近 -仓操作费；请用 Open API 重算或重新 ingest 订单
+[profit] shop=TK-61- 订单 66 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 11 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=TK-55- 拉取 19 个订单，并发 19...
+[profit] 写入 35 条（取消 4，未映射 0，出库未匹配 17），净销售合计 1245.01 MXN，毛利合计 147.19 [模式=门户严格]
+[profit] shop=TK-62- 订单 13 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 11/11
+[Open API 联盟佣金] shop=TK-57- 完成: 11 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-57- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 12 条（取消 1，未映射 1，出库未匹配 7），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-63- 订单 7 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 10 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=TK-56- 拉取 15 个订单，并发 15...
+[Open API 联盟佣金] 进度 19/19
+[Open API 联盟佣金] shop=TK-55- 完成: 19 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-55- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 19 条（取消 0，未映射 0，出库未匹配 8），净销售合计 1216.95 MXN，毛利合计 54.81 [模式=门户严格]
+[profit] shop=TK-64- 订单 4 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 6 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-59-Kissalone77 拉取 14 个订单，并发 14...
+[Open API 联盟佣金] 进度 15/15
+[Open API 联盟佣金] shop=TK-56- 完成: 15 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-56- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 15 条（取消 0，未映射 1，出库未匹配 6），净销售合计 837.00 MXN，毛利合计 82.93 [模式=门户严格]
+[profit] shop=TK-65- 订单 5 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 14/14
+[Open API 联盟佣金] shop=TK-59-Kissalone77 完成: 14 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-59-Kissalone77 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 14 条（取消 0，未映射 0，出库未匹配 6），净销售合计 428.00 MXN，毛利合计 50.06 [模式=门户严格]
+[profit] shop=TK-66- 订单 14 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 2 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-64- 拉取 4 个订单，并发 4...
+[Open API 联盟佣金] 进度 4/4
+[Open API 联盟佣金] shop=TK-64- 完成: 4 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-64- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 4 条（取消 0，未映射 0，出库未匹配 2），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-67- 订单 9 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 2 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-65- 拉取 5 个订单，并发 5...
+[Open API 联盟佣金] 进度 5/5
+[Open API 联盟佣金] shop=TK-65- 完成: 5 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-65- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 5 条（取消 0，未映射 0，出库未匹配 2），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-68- 订单 6 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 5 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-63- 拉取 7 个订单，并发 7...
+[Open API 联盟佣金] 进度 7/7
+[Open API 联盟佣金] shop=TK-63- 完成: 7 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-63- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 7 条（取消 0，未映射 0，出库未匹配 5），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-69- 订单 10 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 6 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-67- 拉取 9 个订单，并发 9...
+[Open API 联盟佣金] 进度 9/9
+[Open API 联盟佣金] shop=TK-67- 完成: 9 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-67- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 9 条（取消 0，未映射 0，出库未匹配 5），净销售合计 327.00 MXN，毛利合计 47.01 [模式=门户严格]
+[profit] shop=TK-7-PataFeliz 订单 10 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 6 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=TK-68- 拉取 5 个订单，并发 5...
+[Open API 联盟佣金] 进度 5/5
+[Open API 联盟佣金] shop=TK-68- 完成: 5 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-68- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 11 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-62- 拉取 13 个订单，并发 13...
+[profit] 写入 6 条（取消 1，未映射 0，出库未匹配 3），净销售合计 1157.00 MXN，毛利合计 124.94 [模式=门户严格]
+[profit] shop=TK-70- 订单 4 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 12 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=TK-60- 拉取 14 个订单，并发 14...
+[Open API 联盟佣金] 进度 13/13
+[Open API 联盟佣金] shop=TK-62- 完成: 13 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-62- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 10 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-66- 拉取 13 个订单，并发 13...
+[profit] 写入 13 条（取消 0，未映射 0，出库未匹配 10），净销售合计 269.00 MXN，毛利合计 28.29 [模式=门户严格]
+[Open API 联盟佣金] 进度 14/14
+[Open API 联盟佣金] shop=TK-60- 完成: 14 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-60- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] shop=TK-71- 订单 15 条 (2026-11-25~2026-11-25) source=db
+[profit] 写入 17 条（取消 3，未映射 0，出库未匹配 10），净销售合计 1186.00 MXN，毛利合计 115.55 [模式=门户严格]
+[profit] shop=TK-72- 订单 15 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 4 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-7-PataFeliz 拉取 10 个订单，并发 10...
+[Open API 联盟佣金] 进度 13/13
+[Open API 联盟佣金] shop=TK-66- 完成: 13 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-66- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 14 条（取消 1，未映射 0，出库未匹配 9），净销售合计 239.00 MXN，毛利合计 29.74 [模式=门户严格]
+[profit] shop=TK-74- 订单 9 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 7 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-69- 拉取 9 个订单，并发 9...
+[Open API 联盟佣金] 进度 9/9
+[Open API 联盟佣金] shop=TK-69- 完成: 9 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-69- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 10 条（取消 1，未映射 0，出库未匹配 8），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-75- 订单 12 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 10/10
+[Open API 联盟佣金] shop=TK-7-PataFeliz 完成: 10 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-7-PataFeliz 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 3 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-70- 拉取 3 个订单，并发 3...
+[profit] 写入 10 条（取消 0，未映射 1，出库未匹配 3），净销售合计 368.00 MXN，毛利合计 30.48 [模式=门户严格]
+[profit] shop=TK-76- 订单 8 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 3/3
+[Open API 联盟佣金] shop=TK-70- 完成: 3 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-70- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 4 条（取消 1，未映射 0，出库未匹配 3），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-77- 订单 4 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 2 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-77- 拉取 4 个订单，并发 4...
+[Open API 联盟佣金] 进度 4/4
+[Open API 联盟佣金] shop=TK-77- 完成: 4 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-77- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 4 条（取消 0，未映射 0，出库未匹配 2），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-78- 订单 13 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 8 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=TK-71- 拉取 13 个订单，并发 13...
+[profit] 蓝舸 JMX waybill 纠偏：请求 6 单，蓝舸命中 0，回写 0 条
+[profit] 蓝舸 JMX waybill 纠偏：请求 6 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-74- 拉取 9 个订单，并发 9...
+[Open API 联盟佣金] shop=TK-75- 拉取 10 个订单，并发 10...
+[Open API 联盟佣金] 进度 13/13
+[Open API 联盟佣金] shop=TK-71- 完成: 13 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-71- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 8 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=TK-72- 拉取 15 个订单，并发 15...
+[profit] 写入 15 条（取消 2，未映射 0，出库未匹配 6），净销售合计 707.00 MXN，毛利合计 69.45 [模式=门户严格]
+[profit] shop=TK-79- 订单 13 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 9/9
+[Open API 联盟佣金] shop=TK-74- 完成: 9 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-74- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 9 条（取消 0，未映射 0，出库未匹配 6），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-8-MAYRABags 订单 29 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 15/15
+[Open API 联盟佣金] shop=TK-72- 完成: 15 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-72- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] shop=TK-8-MAYRABags 拉取 28 个订单，并发 28...
+[Open API 联盟佣金] 进度 10/10
+[Open API 联盟佣金] shop=TK-75- 完成: 10 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-75- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 15 条（取消 0，未映射 0，出库未匹配 6），净销售合计 208.00 MXN，毛利合计 23.46 [模式=门户严格]
+[profit] shop=TK-80- 订单 5 条 (2026-11-25~2026-11-25) source=db
+[profit] 写入 12 条（取消 2，未映射 0，出库未匹配 6），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-81- 订单 1 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 7 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=TK-76- 拉取 8 个订单，并发 8...
+[Open API 联盟佣金] 进度 20/28
+[Open API 联盟佣金] 进度 28/28
+[Open API 联盟佣金] shop=TK-8-MAYRABags 完成: 28 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-8-MAYRABags 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 8/8
+[Open API 联盟佣金] shop=TK-76- 完成: 8 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-76- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 29 条（取消 1，未映射 0，出库未匹配 20），净销售合计 836.00 MXN，毛利合计 94.75 [模式=门户严格]
+[profit] shop=TK-82- 订单 3 条 (2026-11-25~2026-11-25) source=db
+[profit] 写入 8 条（取消 0，未映射 0，出库未匹配 5），净销售合计 487.00 MXN，毛利合计 60.45 [模式=门户严格]
+[profit] shop=TK-83- 订单 23 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 1 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-81- 拉取 1 个订单，并发 1...
+[Open API 联盟佣金] 进度 1/1
+[Open API 联盟佣金] shop=TK-81- 完成: 1 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-81- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 1 条（取消 0，未映射 0，出库未匹配 1），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] shop=TK-84- 订单 3 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 3 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-80- 拉取 4 个订单，并发 4...
+[Open API 联盟佣金] 进度 4/4
+[Open API 联盟佣金] shop=TK-80- 完成: 4 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-80- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 3 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-82- 拉取 3 个订单，并发 3...
+[profit] 写入 5 条（取消 1，未映射 0，出库未匹配 2），净销售合计 189.00 MXN，毛利合计 24.02 [模式=门户严格]
+[profit] shop=TK-85-AFANSO 订单 39 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 3/3
+[Open API 联盟佣金] shop=TK-82- 完成: 3 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-82- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 3 条（取消 0，未映射 0，出库未匹配 2），净销售合计 100.01 MXN，毛利合计 13.92 [模式=门户严格]
+[profit] shop=TK-86-AFANSO 订单 30 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 3 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-84- 拉取 3 个订单，并发 3...
+[Open API 联盟佣金] 进度 3/3
+[Open API 联盟佣金] shop=TK-84- 完成: 3 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-84- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 3 条（取消 0，未映射 0，出库未匹配 2），净销售合计 129.00 MXN，毛利合计 16.53 [模式=门户严格]
+[profit] shop=TK-87-AFANSO 订单 15 条 (2026-11-25~2026-11-25) source=db
+[profit] 蓝舸 JMX waybill 纠偏：请求 9 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=TK-79- 拉取 13 个订单，并发 13...
+[Open API 联盟佣金] 进度 13/13
+[Open API 联盟佣金] shop=TK-79- 完成: 13 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-79- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 10 单，蓝舸命中 0，回写 0 条
+[Open API 联盟佣金] shop=TK-78- 拉取 13 个订单，并发 13...
+[profit] 写入 13 条（取消 0，未映射 0，出库未匹配 6），净销售合计 1714.44 MXN，毛利合计 163.77 [模式=门户严格]
+[profit] shop=TK-9-Esencia 订单 11 条 (2026-11-25~2026-11-25) source=db
+[Open API 联盟佣金] 进度 13/13
+[Open API 联盟佣金] shop=TK-78- 完成: 13 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-78- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 13 条（取消 0，未映射 2，出库未匹配 9），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[profit] 蓝舸 JMX waybill 纠偏：请求 54 单，蓝舸命中 10，回写 10 条
+[Open API 联盟佣金] shop=TK-5-WaveBump 拉取 84 个订单，并发 30...
+[profit] 蓝舸 JMX waybill 纠偏：请求 16 单，蓝舸命中 7，回写 7 条
+[Open API 联盟佣金] shop=TK-83- 拉取 23 个订单，并发 23...
+[Open API 联盟佣金] 进度 20/84
+[Open API 联盟佣金] 进度 40/84
+[Open API 联盟佣金] 进度 60/84
+[Open API 联盟佣金] 进度 80/84
+[Open API 联盟佣金] 进度 20/23
+[Open API 联盟佣金] 进度 23/23
+[Open API 联盟佣金] shop=TK-83- 完成: 23 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-83- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 23 条（取消 0，未映射 0，出库未匹配 10），净销售合计 1762.00 MXN，毛利合计 219.57 [模式=门户严格]
+[profit] 蓝舸 JMX waybill 纠偏：请求 8 单，蓝舸命中 1，回写 1 条
+[Open API 联盟佣金] shop=TK-9-Esencia 拉取 10 个订单，并发 10...
+[profit] 蓝舸 JMX waybill 纠偏：请求 12 单，蓝舸命中 2，回写 2 条
+[profit] 芯宏平台单/tracking 本地索引匹配 4 条
+[Open API 联盟佣金] shop=TK-87-AFANSO 拉取 14 个订单，并发 14...
+[Open API 联盟佣金] 进度 10/10
+[Open API 联盟佣金] shop=TK-9-Esencia 完成: 10 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-9-Esencia 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 84/84
+[Open API 联盟佣金] shop=TK-5-WaveBump 完成: 84 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-5-WaveBump 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 11 条（取消 1，未映射 0，出库未匹配 7），净销售合计 229.98 MXN，毛利合计 16.64 [模式=门户严格]
+[profit] 写入 85 条（取消 1，未映射 0，出库未匹配 44），净销售合计 1924.90 MXN，毛利合计 61.57 [模式=门户严格]
+[profit] 蓝舸 JMX waybill 纠偏：请求 19 单，蓝舸命中 2，回写 2 条
+[Open API 联盟佣金] shop=TK-86-AFANSO 拉取 29 个订单，并发 29...
+[profit] 蓝舸 JMX waybill 纠偏：请求 46 单，蓝舸命中 3，回写 3 条
+[Open API 联盟佣金] shop=TK-61- 拉取 63 个订单，并发 30...
+[Open API 联盟佣金] 进度 20/29
+[Open API 联盟佣金] 进度 29/29
+[Open API 联盟佣金] shop=TK-86-AFANSO 完成: 29 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-86-AFANSO 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[Open API 联盟佣金] 进度 20/63
+[profit] 写入 30 条（取消 1，未映射 0，出库未匹配 17），净销售合计 765.00 MXN，毛利合计 90.45 [模式=门户严格]
+[Open API 联盟佣金] 进度 14/14
+[Open API 联盟佣金] shop=TK-87-AFANSO 完成: 14 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-87-AFANSO 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 蓝舸 JMX waybill 纠偏：请求 25 单，蓝舸命中 5，回写 5 条
+[Open API 联盟佣金] shop=TK-85-AFANSO 拉取 38 个订单，并发 30...
+[Open API 联盟佣金] 进度 40/63
+[Open API 联盟佣金] 进度 60/63
+[Open API 联盟佣金] 进度 63/63
+[Open API 联盟佣金] shop=TK-61- 完成: 63 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-61- 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 15 条（取消 1，未映射 4，出库未匹配 8），净销售合计 0.00 MXN，毛利合计 0.00 [模式=门户严格]
+[Open API 联盟佣金] 进度 20/38
+[profit] 写入 66 条（取消 3，未映射 0，出库未匹配 43），净销售合计 1429.99 MXN，毛利合计 236.64 [模式=门户严格]
+[Open API 联盟佣金] 进度 38/38
+[Open API 联盟佣金] shop=TK-85-AFANSO 完成: 38 单，有佣金 0，失败置 0: 0
+[profit] shop=TK-85-AFANSO 佣金率=0.06 (exempt=False) 账号费=关/0.0
+[profit] 写入 39 条（取消 1，未映射 0，出库未匹配 21），净销售合计 1803.00 MXN，毛利合计 217.72 [模式=门户严格]
+[profit] 完成 written=3055 profit_sum=11155.077 sales_sum=98749.34 failed=None

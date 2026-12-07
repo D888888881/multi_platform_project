@@ -5,6 +5,7 @@ import type { EChartsCoreOption } from 'echarts/core'
 import EChart from '../../components/EChart.vue'
 import Pagination from '../../components/Pagination.vue'
 import MexicoClock from '../../components/MexicoClock.vue'
+import DateRangePicker from '../../components/DateRangePicker.vue'
 import { usePlatform, type PlatformId } from '../../stores/platform'
 import { useAuth } from '../../stores/auth'
 import {
@@ -16,6 +17,7 @@ import {
   type HomeShopStatRow,
 } from '../../api/client'
 import { clampMexicoDateRange, mexicoToday } from '../../time'
+import { isInactiveProfitOrderStatus } from '../../utils/tkOrderStatus'
 
 const POLL_MS = 8 * 60_000 // 今日 KPI 与防超卖同频；近7日趋势数据一日一更，页面仅复读
 
@@ -74,6 +76,7 @@ const detailSortDir = ref<'asc' | 'desc'>('desc')
 const detailSellerSku = ref('')
 const detailLocalSku = ref('')
 const detailShopId = ref('')
+const detailShowInactive = ref(false)
 const mexicoTodayStr = ref(mexicoToday())
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -208,6 +211,7 @@ async function loadDetail() {
       shop_id: reqShopId || undefined,
       seller_sku: reqSellerSku || undefined,
       local_sku: reqLocalSku || undefined,
+      include_inactive: detailShowInactive.value || undefined,
       page: reqPage,
       page_size: reqSize,
       sort: detailSortParam(),
@@ -255,6 +259,7 @@ function openDetail() {
     detailSellerSku.value = ''
     detailLocalSku.value = ''
     detailShopId.value = ''
+    detailShowInactive.value = false
     detailPage.value = 1
   } finally {
     detailSyncing = false
@@ -326,7 +331,7 @@ watch([detailStart, detailEnd], () => {
   }, 250)
 })
 
-watch([detailSellerSku, detailLocalSku, detailShopId], () => {
+watch([detailSellerSku, detailLocalSku, detailShopId, detailShowInactive], () => {
   if (!detailOpen.value || detailSyncing) return
   if (detailSkuTimer) clearTimeout(detailSkuTimer)
   detailSkuTimer = setTimeout(() => {
@@ -1159,24 +1164,12 @@ onUnmounted(() => {
         </header>
 
         <div class="drawer-filters">
-          <label>
-            开始
-            <input
-              v-model="detailStart"
-              type="date"
-              :max="mexicoTodayStr"
-              aria-label="开始日期"
-            />
-          </label>
-          <label>
-            结束
-            <input
-              v-model="detailEnd"
-              type="date"
-              :max="mexicoTodayStr"
-              aria-label="结束日期"
-            />
-          </label>
+          <DateRangePicker
+            v-model:start="detailStart"
+            v-model:end="detailEnd"
+            label="区间"
+            :max="mexicoTodayStr"
+          />
           <label>
             店铺
             <select v-model="detailShopId" aria-label="按店铺筛选">
@@ -1208,6 +1201,10 @@ onUnmounted(() => {
               aria-label="本地SKU筛选"
             />
           </label>
+          <label v-if="detailGroupBy === 'order'" class="checkbox-inline">
+            <input v-model="detailShowInactive" type="checkbox" />
+            显示无效订单（取消/未付）
+          </label>
           <button type="button" class="btn btn-sm" @click="setDetailToday">今天</button>
           <button type="button" class="btn btn-sm btn-primary" @click="toggleGroupBy">
             {{ detailGroupBy === 'order' ? '切换店铺维度' : '切换订单维度' }}
@@ -1225,6 +1222,7 @@ onUnmounted(() => {
                 <th>订单号</th>
                 <th>卖家SKU</th>
                 <th>本地SKU</th>
+                <th>物流追踪</th>
                 <th>日期</th>
                 <th>状态</th>
                 <th class="num-col sortable" @click="toggleDetailSort('sales')">
@@ -1237,9 +1235,13 @@ onUnmounted(() => {
             </thead>
             <tbody>
               <tr v-if="!detailLoading && displayDetailRows.length === 0">
-                <td colspan="8" class="empty muted">所选区间暂无毛利明细</td>
+                <td colspan="9" class="empty muted">所选区间暂无毛利明细</td>
               </tr>
-              <tr v-for="(r, i) in displayDetailRows" :key="`ord-${r.shop_id}-${r.order_id}-${i}`">
+              <tr
+                v-for="(r, i) in displayDetailRows"
+                :key="`ord-${r.shop_id}-${r.order_id}-${i}`"
+                :class="{ 'row-inactive': r.is_inactive || isInactiveProfitOrderStatus(r.status) }"
+              >
                 <td>
                   <div class="shop">{{ shopDisplayName(r.shop_name || '', r.shop_id || '') }}</div>
                   <div class="muted mono">{{ r.shop_id }}</div>
@@ -1247,6 +1249,7 @@ onUnmounted(() => {
                 <td class="mono">{{ r.order_id || '—' }}</td>
                 <td class="mono">{{ r.seller_sku || '—' }}</td>
                 <td class="mono">{{ r.local_sku || '—' }}</td>
+                <td class="mono">{{ r.tracking_id || '—' }}</td>
                 <td class="mono">{{ r.create_date || '—' }}</td>
                 <td>
                   {{ r.status || '—' }}
@@ -2017,6 +2020,27 @@ onUnmounted(() => {
 .drawer-filters select {
   min-width: 160px;
   max-width: 220px;
+}
+
+.drawer-filters .checkbox-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.drawer-filters .checkbox-inline input {
+  margin: 0;
+}
+
+.data-table tr.row-inactive td {
+  color: #a1a1a6;
+}
+
+.data-table tr.row-inactive td.num-col {
+  opacity: 0.75;
 }
 
 .drawer-body {

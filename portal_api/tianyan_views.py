@@ -10,7 +10,13 @@ from typing import Any
 from django.db.models import Count, Q, Sum
 from django.views.decorators.http import require_GET
 
-from accounts.authz import is_finance, is_super_admin, require_login, visible_shop_ids
+from accounts.authz import (
+    is_finance,
+    is_super_admin,
+    is_team_admin,
+    overview_visible_shop_ids,
+    require_login,
+)
 from oversell_app.models import (
     MapSellerSku,
     MapTracking,
@@ -102,6 +108,67 @@ def _accum_tag_bucket(
     row["v_sum"] = round(float(row["v_sum"]) + float(v), 2)
 
 
+def _normalize_sales_tag(raw: str | None) -> str:
+    tag = str(raw or "").strip()
+    if tag == "清尾":
+        return "滞销"
+    return tag or "未分类"
+
+
+def _sales_tag_distribution(
+    cost_map: dict[str, dict[str, Any]],
+) -> tuple[dict[str, int], dict[str, dict[str, Any]]]:
+    """
+    系统销量标签：与防超卖 oversell_summary 同口径（SkuMetrics + 共同体去重，不按产品标签过滤）。
+    """
+    from oversell.sku_alias import CommunityIndex
+
+    idx = CommunityIndex()
+    rows = list(
+        SkuMetrics.objects.values(
+            "local_sku", "sales_tag", "avail", "sold_7d", "v"
+        )
+    )
+    by_canon: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        sku = str(row.get("local_sku") or "").strip()
+        if not sku:
+            continue
+        key = idx.canonical(sku).lower()
+        tag = _normalize_sales_tag(row.get("sales_tag"))
+        if key not in by_canon:
+            by_canon[key] = {
+                "sales_tag": tag,
+                "local_sku": sku,
+                "avail": int(row.get("avail") or 0),
+                "sold_7d": float(row.get("sold_7d") or 0),
+                "v": float(row.get("v") or 0),
+            }
+        else:
+            g = by_canon[key]
+            if not g.get("sales_tag") or g.get("sales_tag") == "未分类":
+                if tag:
+                    g["sales_tag"] = tag
+
+    by_tag: dict[str, int] = {}
+    by_detail: dict[str, dict[str, Any]] = {}
+    for g in by_canon.values():
+        tag = _normalize_sales_tag(g.get("sales_tag"))
+        by_tag[tag] = by_tag.get(tag, 0) + 1
+        sku = str(g.get("local_sku") or "")
+        avail = int(g.get("avail") or 0)
+        price = _unit_landed_cost(cost_map.get(sku))
+        _accum_tag_bucket(
+            by_detail,
+            tag,
+            units=avail,
+            value=avail * price,
+            sold_7d=float(g.get("sold_7d") or 0),
+            v=float(g.get("v") or 0),
+        )
+    return by_tag, by_detail
+
+
 def _unit_landed_cost(cost_row: dict[str, Any] | None) -> float:
     """单件到岸成本：优先 total_cost，否则采购价 + 头程。"""
     if not cost_row:
@@ -115,7 +182,7 @@ def _unit_landed_cost(cost_row: dict[str, Any] | None) -> float:
 
 
 def _visible_shop_list(user) -> list[str]:
-    ids = visible_shop_ids(user)
+    ids = overview_visible_shop_ids(user)
     from oversell_app.models import Shop
 
     qs = Shop.objects.filter(enabled=True)
@@ -124,12 +191,65 @@ def _visible_shop_list(user) -> list[str]:
     return list(qs.values_list("shop_id", flat=True))
 
 
-def _inventory_kpis() -> dict[str, Any]:
+def _primary_warehouse_key(slot_map: dict[str, int]) -> str | None:
+    from oversell.warehouse_slots import WAREHOUSE_SLOTS
+
+    best_key: str | None = None
+    best_qty = 0
+    for slot in WAREHOUSE_SLOTS:
+        qty = int(slot_map.get(slot.key) or 0)
+        if qty > best_qty:
+            best_qty = qty
+            best_key = slot.key
+    return best_key
+
+
+def _warehouse_slot_map_with_fallback(
+    *,
+    langex_avail: int,
+    lingxing_avail: int,
+    xinhong_avail: int,
+    warehouse_avail: dict[str, Any] | None,
+    total_avail: int,
+) -> dict[str, int]:
+    from oversell.warehouse_slots import (
+        WAREHOUSE_SLOTS,
+        resolve_warehouse_slots_for_snapshot,
+        slots_from_legacy_columns,
+    )
+
+    slot_map = resolve_warehouse_slots_for_snapshot(
+        langex_avail=langex_avail,
+        lingxing_avail=lingxing_avail,
+        xinhong_avail=xinhong_avail,
+        warehouse_avail=warehouse_avail,
+    )
+    if total_avail > 0 and sum(int(slot_map.get(s.key) or 0) for s in WAREHOUSE_SLOTS) <= 0:
+        slot_map = slots_from_legacy_columns(
+            langex_avail, lingxing_avail, xinhong_avail
+        )
+        if sum(int(slot_map.get(s.key) or 0) for s in WAREHOUSE_SLOTS) <= 0:
+            slot_map = {s.key: 0 for s in WAREHOUSE_SLOTS}
+            slot_map["langex"] = int(total_avail)
+    return slot_map
+
+
+INVENTORY_KPIS_CACHE_KEY = "home:inventory_kpis:v6"
+
+
+def invalidate_inventory_kpis_cache() -> None:
     from django.core.cache import cache
 
-    cached = cache.get("home:inventory_kpis:v2")
-    if cached:
-        return cached
+    cache.delete(INVENTORY_KPIS_CACHE_KEY)
+
+
+def _inventory_kpis(*, force: bool = False) -> dict[str, Any]:
+    from django.core.cache import cache
+
+    if not force:
+        cached = cache.get(INVENTORY_KPIS_CACHE_KEY)
+        if cached:
+            return cached
 
     from oversell.warehouse_slots import (
         WAREHOUSE_SLOTS,
@@ -148,15 +268,6 @@ def _inventory_kpis() -> dict[str, Any]:
     clearance = managed_qs.filter(is_clearance=True).count()
     backlog = managed_qs.filter(sales_tag__in=("滞销", "清尾", "积压")).count()
 
-    by_tag: dict[str, int] = {}
-    for tag, n in (
-        managed_qs.exclude(sales_tag="")
-        .values("sales_tag")
-        .annotate(n=Count("local_sku"))
-        .values_list("sales_tag", "n")
-    ):
-        by_tag[str(tag)] = int(n)
-
     from django.db.models import Q
 
     bucket_agg = managed_qs.aggregate(
@@ -174,6 +285,9 @@ def _inventory_kpis() -> dict[str, Any]:
 
     wh_avail_totals = {s.key: 0 for s in WAREHOUSE_SLOTS}
     wh_value_totals = {s.key: 0.0 for s in WAREHOUSE_SLOTS}
+    wh_sku_sets: dict[str, set[str]] = {s.key: set() for s in WAREHOUSE_SLOTS}
+    wh_sku_unassigned: set[str] = set()
+    in_stock_sku_ids: set[str] = set()
     breakdown_ready = False
 
     cost_map: dict[str, dict[str, Any]] = {}
@@ -198,7 +312,6 @@ def _inventory_kpis() -> dict[str, Any]:
     }
 
     inventory_value = 0.0
-    by_sales_tag_detail: dict[str, dict[str, Any]] = {}
     by_product_tag_detail: dict[str, dict[str, Any]] = {}
     seen_skus: set[str] = set()
 
@@ -230,32 +343,30 @@ def _inventory_kpis() -> dict[str, Any]:
         wh_raw = getattr(snap, "warehouse_avail", None) or {}
         if warehouse_breakdown_ready(wh_raw):
             breakdown_ready = True
-        slot_map = resolve_warehouse_slots_for_snapshot(
+        slot_map = _warehouse_slot_map_with_fallback(
             langex_avail=la,
             lingxing_avail=li,
             xinhong_avail=xh,
             warehouse_avail=wh_raw,
+            total_avail=avail,
         )
         for slot in WAREHOUSE_SLOTS:
             qty = int(slot_map.get(slot.key) or 0)
             wh_avail_totals[slot.key] += qty
             wh_value_totals[slot.key] += qty * price
+        if avail > 0:
+            in_stock_sku_ids.add(sku)
+            primary_key = _primary_warehouse_key(slot_map)
+            if primary_key:
+                wh_sku_sets[primary_key].add(sku)
+            else:
+                wh_sku_unassigned.add(sku)
 
         m = metrics_map.get(sku)
         sold_7d = float(m.sold_7d or 0) if m else 0.0
         v = float(m.v or 0) if m else 0.0
-        sales_tag = (m.sales_tag if m else "").strip() or "未分类"
         product_tag = (cost_map.get(sku) or {}).get("product_tag") or "未匹配"
 
-        if is_inventory_managed_product_tag(product_tag):
-            _accum_tag_bucket(
-                by_sales_tag_detail,
-                sales_tag,
-                units=avail,
-                value=value,
-                sold_7d=sold_7d,
-                v=v,
-            )
         _accum_tag_bucket(
             by_product_tag_detail,
             product_tag,
@@ -272,19 +383,12 @@ def _inventory_kpis() -> dict[str, Any]:
         price = _unit_landed_cost(cost_map.get(sku))
         value = avail * price
         inventory_value += value
-        sales_tag = (m.sales_tag or "").strip() or "未分类"
+        if avail > 0:
+            in_stock_sku_ids.add(sku)
+            wh_sku_unassigned.add(sku)
         product_tag = (cost_map.get(sku) or {}).get("product_tag") or "未匹配"
         sold_7d = float(m.sold_7d or 0)
         v = float(m.v or 0)
-        if is_inventory_managed_product_tag(product_tag):
-            _accum_tag_bucket(
-                by_sales_tag_detail,
-                sales_tag,
-                units=avail,
-                value=value,
-                sold_7d=sold_7d,
-                v=v,
-            )
         _accum_tag_bucket(
             by_product_tag_detail,
             product_tag,
@@ -294,12 +398,20 @@ def _inventory_kpis() -> dict[str, Any]:
             v=v,
         )
 
+    by_tag, by_sales_tag_detail = _sales_tag_distribution(cost_map)
+
+    wh_sku_totals = {k: len(v) for k, v in wh_sku_sets.items()}
+    in_stock_sku_count = len(in_stock_sku_ids)
+    warehouse_unassigned_sku = len(wh_sku_unassigned)
+
     sku_with_price = sum(
         1 for c in cost_map.values() if _unit_landed_cost(c) > 0
     )
 
     payload = {
         "total_avail": int(total_avail or 0),
+        "in_stock_sku_count": in_stock_sku_count,
+        "warehouse_unassigned_sku": warehouse_unassigned_sku,
         "inventory_value": round(inventory_value, 2),
         "sku_with_price": sku_with_price,
         "low_stock_sku": low_stock,
@@ -318,10 +430,12 @@ def _inventory_kpis() -> dict[str, Any]:
                 "label": s.label,
                 "avail": int(wh_avail_totals[s.key]),
                 "value": round(wh_value_totals[s.key], 2),
+                "sku_count": int(wh_sku_totals[s.key]),
             }
             for s in WAREHOUSE_SLOTS
         ],
         "warehouse_avail": {s.key: int(wh_avail_totals[s.key]) for s in WAREHOUSE_SLOTS},
+        "warehouse_sku": {s.key: int(wh_sku_totals[s.key]) for s in WAREHOUSE_SLOTS},
         "warehouse_value": {
             s.key: round(wh_value_totals[s.key], 2) for s in WAREHOUSE_SLOTS
         },
@@ -332,7 +446,7 @@ def _inventory_kpis() -> dict[str, Any]:
             else None
         ),
     }
-    cache.set("home:inventory_kpis:v2", payload, 300)
+    cache.set(INVENTORY_KPIS_CACHE_KEY, payload, 300)
     return payload
 
 
@@ -414,6 +528,23 @@ def _action_todos(user, shop_ids: list[str] | None) -> list[dict[str, Any]]:
                 "summary": (m.body or "")[:120],
                 "level": m.level or "info",
                 "href": f"/app/tiktok/messages?id={m.id}",
+            }
+        )
+
+    try:
+        from oversell.stock_zero_list import count_unseen_stock_zero_events
+
+        unseen_zero = count_unseen_stock_zero_events()
+    except Exception:
+        unseen_zero = 0
+    if unseen_zero:
+        todos.append(
+            {
+                "kind": "stock_zero",
+                "title": f"断货清单新增 {unseen_zero} 个 SKU",
+                "summary": "共同体库存已归零，请安排虚拟库存调零",
+                "level": "warn",
+                "href": "/app/tiktok/stock-zero?status=unseen",
             }
         )
 
@@ -500,7 +631,13 @@ def _action_todos(user, shop_ids: list[str] | None) -> list[dict[str, Any]]:
 def home_risk_stats(request):
     """首页：供应链 + 链路风险 + 今日待办。"""
     shop_ids = _visible_shop_list(request.user)
-    visible = None if is_super_admin(request.user) or is_finance(request.user) else shop_ids
+    visible = (
+        None
+        if is_super_admin(request.user)
+        or is_finance(request.user)
+        or is_team_admin(request.user)
+        else shop_ids
+    )
 
     inv = _inventory_kpis()
     link = _link_health_kpis(visible)

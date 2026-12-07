@@ -20,12 +20,14 @@ from .db import (
     bump_seller_sku_map,
     bulk_upsert_tracking_maps,
     count_active_pending_maps,
+    count_recent_pending_outbound,
     get_cursor,
     init_db,
     list_order_dates,
     list_pending_order_maps,
     load_tracking_maps,
     mark_cancelled_orders_skip_map,
+    pending_outbound_row_recent,
     rebuild_seller_sku_maps_from_orders,
     set_cursor,
     update_order_create_date,
@@ -34,7 +36,83 @@ from .db import (
 )
 
 
-def apply_existing_maps(*, verbose: bool = True) -> set[str]:
+def _langex_tracking_keys(entries: list[dict]) -> set[str]:
+    keys: set[str] = set()
+    for entry in entries:
+        for raw in (
+            entry.get("tracking_id"),
+            entry.get("waybill_no"),
+            entry.get("track_no"),
+        ):
+            tid = normalize_tracking_id(raw)
+            if tid:
+                keys.add(tid)
+    return keys
+
+
+def _collect_langex_waybill_candidates(
+    *,
+    indexed_keys: set[str],
+    recent_only: bool,
+    max_lookups: int,
+    verbose: bool,
+) -> list[str]:
+    """近期 pending 且不在本轮索引内的运单，带上限。"""
+    cap = max(0, int(max_lookups))
+    if cap <= 0:
+        return []
+    pending = list_pending_order_maps(for_outbound=True)
+    waybills: list[str] = []
+    seen_wb: set[str] = set()
+    skipped_old = 0
+
+    def _try_add(raw: str) -> bool:
+        tid = normalize_tracking_id(raw) or ""
+        if not tid or tid in indexed_keys or tid in seen_wb:
+            return False
+        seen_wb.add(tid)
+        waybills.append(tid)
+        return len(waybills) >= cap
+
+    for row in pending:
+        if recent_only and not pending_outbound_row_recent(
+            row, max_days=cfg.PENDING_OUTBOUND_RECENT_DAYS
+        ):
+            skipped_old += 1
+            continue
+        if _try_add(str(row.get("tracking_id") or "")):
+            break
+
+    if len(waybills) < cap:
+        try:
+            init_db()
+            from oversell_app.models import MapTracking
+
+            for tid in (
+                MapTracking.objects.filter(
+                    source="xinhong", tracking_id__istartswith="JMX"
+                )
+                .values_list("tracking_id", flat=True)
+                .order_by("-updated_at")[:50]
+            ):
+                if _try_add(str(tid)):
+                    break
+        except Exception:
+            pass
+
+    if verbose and (waybills or skipped_old):
+        print(
+            f"[oversell] 蓝舸 waybill 候选 {len(waybills)} 个"
+            f"（上限 {cap}，近期过滤跳过 {skipped_old} 条 pending）"
+        )
+    return waybills
+
+
+def apply_existing_maps(
+    *,
+    rebuild_seller_maps: bool = False,
+    verbose: bool = True,
+) -> set[str]:
     """
     映射回填优先级：
 
@@ -58,7 +136,9 @@ def apply_existing_maps(*, verbose: bool = True) -> set[str]:
 
     ensure_alias_seeded()
     skipped_cancelled = mark_cancelled_orders_skip_map()
-    rebuilt = rebuild_seller_sku_maps_from_orders()
+    rebuilt = (
+        rebuild_seller_sku_maps_from_orders() if rebuild_seller_maps else 0
+    )
 
     from .sku_naming import has_seller_mark_prefix
 
@@ -286,6 +366,7 @@ def _refresh_one_outbound_source(
     force_full: bool,
     lookback_days: int | None,
     verbose: bool,
+    langex_skip_page: bool = False,
 ) -> int:
     start, end_d, mode = _resolve_outbound_window(
         cursor_key=cursor_key,
@@ -304,12 +385,42 @@ def _refresh_one_outbound_source(
         )
 
     if label == "蓝舸":
-        entries = fetch_langex_outbound_index(
-            start.isoformat(),
-            end_d.isoformat(),
-            page_workers=cfg.PAGE_WORKERS,
+        from langex_open_api import fetch_langex_outbound_entries_by_waybills
+
+        entries: list[dict] = []
+        if langex_skip_page:
+            if verbose:
+                print(
+                    "[oversell] 蓝舸出库分页跳过（仅 stale pending），"
+                    "仅有限 waybill 补查"
+                )
+        else:
+            entries = fetch_langex_outbound_index(
+                start.isoformat(),
+                end_d.isoformat(),
+                page_workers=cfg.PAGE_WORKERS,
+                verbose=verbose,
+            )
+        indexed_keys = _langex_tracking_keys(entries)
+        waybills = _collect_langex_waybill_candidates(
+            indexed_keys=indexed_keys,
+            recent_only=True,
+            max_lookups=cfg.LANGEX_WAYBILL_LOOKUP_MAX_PER_RUN,
             verbose=verbose,
         )
+        if waybills:
+            extra = fetch_langex_outbound_entries_by_waybills(
+                waybills,
+                verbose=verbose,
+            )
+            if extra:
+                entries.extend(extra)
+                indexed_keys |= _langex_tracking_keys(extra)
+                if verbose:
+                    print(
+                        f"[oversell] 蓝舸 waybill 补查追加 {len(extra)} 条"
+                        f"（请求 {len(waybills)} 单）"
+                    )
     elif label == "领星":
         st, et = _date_range_to_datetime(start, end_d)
         entries = fetch_lingxing_outbound_index(
@@ -325,10 +436,13 @@ def _refresh_one_outbound_source(
         return 0
 
     written = bulk_upsert_tracking_maps(_entries_to_tracking_rows(entries))
-    set_cursor(cursor_key, end_d.isoformat())
+    advance_cursor = not (label == "蓝舸" and langex_skip_page)
+    if advance_cursor:
+        set_cursor(cursor_key, end_d.isoformat())
     if verbose:
+        cursor_note = end_d.isoformat() if advance_cursor else "（分页跳过，游标不变）"
         print(
-            f"[oversell] {label} 出库映射写入 {written} 条，游标 → {end_d.isoformat()}"
+            f"[oversell] {label} 出库映射写入 {written} 条，游标 → {cursor_note}"
         )
     return written
 
@@ -353,6 +467,7 @@ def refresh_outbound_maps(
 
     end = date.today()
     pending_active = count_active_pending_maps()
+    recent_pending = count_recent_pending_outbound()
     any_cursor = any(
         get_cursor(key, "")
         for key in (
@@ -368,33 +483,79 @@ def refresh_outbound_maps(
                 "[oversell] 无有效待映射订单，跳过三仓出库拉取"
                 "（用 --full-outbound 可强制）"
             )
-        apply_existing_maps(verbose=verbose)
         return 0
 
+    stale_only = pending_active > 0 and recent_pending == 0 and not force_full
     if verbose:
-        print(f"[oversell] 三仓出库刷新（有效待映射={pending_active}）")
+        print(
+            f"[oversell] 三仓出库刷新（待映射={pending_active}，"
+            f"近期={recent_pending}，仅老单={stale_only}）"
+        )
 
+    # MapTracking 以蓝舸为准（bulk_upsert_tracking_maps 来源优先级：蓝舸 > 领星 > 芯宏）
     sources: list[tuple[str, str]] = [
-        ("蓝舸", cfg.LANGEX_OUTBOUND_LAST_DATE),
         ("领星", cfg.LINGXING_OUTBOUND_LAST_DATE),
         ("芯宏", cfg.XINHONG_OUTBOUND_LAST_DATE),
+        ("蓝舸", cfg.LANGEX_OUTBOUND_LAST_DATE),
     ]
-    total_written = 0
+    jobs: list[tuple[str, str, bool]] = []
     for label, cursor_key in sources:
+        if stale_only and label in ("领星", "芯宏"):
+            if verbose:
+                print(
+                    f"[oversell] {label} 出库跳过（无近期待映射，"
+                    f"不拉增量分页）"
+                )
+            continue
+        langex_skip_page = stale_only and label == "蓝舸"
+        jobs.append((label, cursor_key, langex_skip_page))
+
+    total_written = 0
+    parallel = bool(getattr(cfg, "OUTBOUND_WAREHOUSE_PARALLEL", True))
+
+    def _run_one(job: tuple[str, str, bool]) -> tuple[str, int, Exception | None]:
+        from django.db import close_old_connections
+
+        label, cursor_key, langex_skip_page = job
+        close_old_connections()
         try:
-            total_written += _refresh_one_outbound_source(
+            n = _refresh_one_outbound_source(
                 label,
                 cursor_key,
                 end=end,
                 force_full=force_full,
                 lookback_days=lookback_days,
                 verbose=verbose,
+                langex_skip_page=langex_skip_page,
             )
+            return label, int(n), None
         except Exception as exc:
-            if verbose:
+            return label, 0, exc
+        finally:
+            close_old_connections()
+
+    if parallel and len(jobs) > 1:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        if verbose:
+            print(
+                f"[oversell] 三仓出库并行拉取 workers={len(jobs)} "
+                f"（{'/'.join(j[0] for j in jobs)}）"
+            )
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futures = [pool.submit(_run_one, job) for job in jobs]
+            for fut in as_completed(futures):
+                label, n, exc = fut.result()
+                total_written += n
+                if exc is not None and verbose:
+                    print(f"⚠️ [oversell] {label} 出库拉取失败，已跳过: {exc}")
+    else:
+        for job in jobs:
+            label, n, exc = _run_one(job)
+            total_written += n
+            if exc is not None and verbose:
                 print(f"⚠️ [oversell] {label} 出库拉取失败，已跳过: {exc}")
 
-    apply_existing_maps(verbose=verbose)
     if verbose:
         print(f"[oversell] 三仓出库映射合计写入 {total_written} 条")
     return total_written

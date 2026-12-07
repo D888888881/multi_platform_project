@@ -31,3 +31,21 @@ export const TK_STATUS_FILTER_OPTIONS = [
   '',
   ...Array.from(KNOWN_CN),
 ] as const
+
+const INACTIVE_PROFIT_STATUSES = new Set([
+  'CANCELLED',
+  '已取消',
+  'UNPAID',
+  'ON_HOLD',
+  '待付款',
+  '挂起',
+])
+
+/** 毛利明细：取消 / 未付等无效订单 */
+export function isInactiveProfitOrderStatus(raw?: string | null): boolean {
+  const s = String(raw ?? '').trim()
+  if (!s) return false
+  if (INACTIVE_PROFIT_STATUSES.has(s)) return true
+  const upper = s.toUpperCase()
+  return upper === 'CANCELLED' || upper === 'UNPAID' || upper === 'ON_HOLD'
+}

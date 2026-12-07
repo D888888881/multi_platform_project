@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { RouterLink } from 'vue-router'
 import Pagination from '../../components/Pagination.vue'
+import DateRangePicker from '../../components/DateRangePicker.vue'
 import MexicoClock from '../../components/MexicoClock.vue'
 import {
   api,
@@ -12,13 +13,15 @@ import {
   type OversellRuleField,
   type OversellStatus,
   type OversellSummary,
+  type PendingReplenishAttemptHistoryItem,
   type PendingReplenishDetail,
+  type PendingReplenishExecuteFilter,
   type PendingReplenishItem,
   type SkuMetric,
   type StockSyncJob,
 } from '../../api/client'
 import { useAuth } from '../../stores/auth'
-import { formatBeijingTime } from '../../time'
+import { beijingToday, formatBeijingTime } from '../../time'
 
 const { isSuperAdmin } = useAuth()
 
@@ -53,8 +56,62 @@ const pendingTotal = ref(0)
 const pendingTotalAll = ref(0)
 const pendingEligibleAll = ref(0)
 const pendingEligibleTotal = ref(0)
+const pendingEligibleNotExecutedAll = ref(0)
+const pendingEligibleExecutedAll = ref(0)
+
+const pendingAttemptStart = ref('')
+const pendingAttemptEnd = ref('')
+const pendingHistoryStart = ref('')
+const pendingHistoryEnd = ref('')
+const bjToday = ref(beijingToday())
+
+const pendingAttemptFilterActive = computed(
+  () =>
+    pendingExecuteFilter.value === 'executed' &&
+    !!(pendingAttemptStart.value && pendingAttemptEnd.value),
+)
+
+const pendingExecuteEligibleCount = computed(() => {
+  if (pendingView.value === 'history') return 0
+  if (pendingAttemptFilterActive.value) return pendingEligibleTotal.value
+  if (pendingExecuteFilter.value === 'executed') return pendingEligibleExecutedAll.value
+  if (pendingExecuteFilter.value === 'all') return pendingEligibleAll.value
+  return pendingEligibleNotExecutedAll.value
+})
+
+const pendingAttemptRangeLabel = computed(() => {
+  const s = pendingAttemptStart.value
+  const e = pendingAttemptEnd.value
+  if (!s || !e) return ''
+  return s === e ? s : `${s} ~ ${e}`
+})
+
+const pendingHistoryFilterActive = computed(
+  () => !!(pendingHistoryStart.value && pendingHistoryEnd.value),
+)
+
+const pendingHistoryRangeLabel = computed(() => {
+  const s = pendingHistoryStart.value
+  const e = pendingHistoryEnd.value
+  if (!s || !e) return ''
+  return s === e ? s : `${s} ~ ${e}`
+})
+
+const pendingExecuteFilterLabel = computed(() => {
+  if (pendingExecuteFilter.value === 'executed') return '已执行仍待补'
+  if (pendingExecuteFilter.value === 'all') return '全部待补'
+  return '未执行'
+})
 const pendingFilterDraft = ref('')
 const pendingFilterQ = ref('')
+const pendingExecuteFilter = ref<PendingReplenishExecuteFilter>('not_executed')
+const pendingView = ref<'list' | 'history'>('list')
+const pendingNotExecutedAll = ref(0)
+const pendingExecutedAll = ref(0)
+const pendingHistoryItems = ref<PendingReplenishAttemptHistoryItem[]>([])
+const pendingHistoryTotal = ref(0)
+const pendingHistoryPage = ref(1)
+const pendingHistoryPageSize = ref(20)
 const pendingLoading = ref(false)
 const pendingExecuteBusy = ref(false)
 const pendingDismissBusy = ref(false)
@@ -129,7 +186,7 @@ const feishuDir = ref<{
 const feishuDirRefreshing = ref(false)
 const productCatalog = ref<NonNullable<OversellRuleConfig['product_catalog']> | null>(null)
 
-const SALES_TAG_ORDER = ['畅销', '正常', '滞销'] as const
+const SALES_TAG_ORDER = ['畅销', '正常', '暂无库存', '滞销'] as const
 
 const tagFilters = computed(() => {
   const by = summary.value?.by_sales_tag || {}
@@ -231,18 +288,55 @@ function shouldClearSyncTodoHint(job: StockSyncJob) {
   return !qJob && !qSrc
 }
 
+async function onReplenishJobFinished(_job: StockSyncJob) {
+  if (pendingModalOpen.value) {
+    await refreshPendingModalData()
+  } else {
+    await loadPendingReplenish()
+  }
+}
+
+function pendingAttemptLabel(status: string | null | undefined) {
+  const s = String(status || '').trim()
+  if (s === 'success') return '推送成功'
+  if (s === 'dry_ok') return '演练成功'
+  if (s === 'partial') return '部分成功'
+  if (s === 'failed') return '失败'
+  if (s === 'skipped') return '已跳过'
+  if (s === 'dismissed') return '人工已补'
+  return s || ''
+}
+
+function pendingAttemptClass(status: string | null | undefined) {
+  const s = String(status || '').trim()
+  if (s === 'success') return 'pending-tag success'
+  if (s === 'dry_ok') return 'pending-tag dry-ok'
+  if (s === 'partial') return 'pending-tag partial'
+  if (s === 'failed') return 'pending-tag failed'
+  if (s === 'skipped') return 'pending-tag skipped'
+  if (s === 'dismissed') return 'pending-tag dismissed'
+  return 'pending-tag'
+}
+
 async function onStockJobTerminal(job: StockSyncJob) {
   stopStockJobPoll()
   applyStockJob(job)
   stockSyncBusy.value = false
+  const src = String(job.stock_source || '').trim().toLowerCase()
   if (job.status === 'succeeded') {
     stockSyncMsg.value = job.message || `${stockSourceLabel(job.stock_source)}库存同步完成`
     if (shouldClearSyncTodoHint(job)) clearTodoHint()
     await loadAll()
+    if (src === 'replenish') {
+      await onReplenishJobFinished(job)
+    }
   } else if (job.status === 'cancelled') {
     stockSyncMsg.value = job.message || '同步已取消'
   } else if (job.status === 'failed') {
     error.value = job.error || job.message || `${stockSourceLabel(job.stock_source)}库存同步失败`
+    if (src === 'replenish') {
+      await onReplenishJobFinished(job)
+    }
   }
 }
 
@@ -495,6 +589,7 @@ function fmtTime(iso: string | null | undefined) {
 function tagClass(tag: string) {
   if (tag.includes('畅销')) return 'pill pill-hot'
   if (tag.includes('正常')) return 'pill pill-normal'
+  if (tag.includes('暂无库存')) return 'pill pill-out'
   if (tag.includes('滞销')) return 'pill pill-slow'
   if (tag.includes('clearance') || tag.includes('清尾')) return 'pill pill-clear'
   return 'pill'
@@ -503,9 +598,15 @@ function tagClass(tag: string) {
 function tagChipTone(tag: string) {
   if (tag.includes('畅销')) return 'tone-hot'
   if (tag.includes('正常')) return 'tone-normal'
+  if (tag.includes('暂无库存')) return 'tone-out'
   if (tag.includes('滞销')) return 'tone-slow'
   return ''
 }
+
+const isAuthError = computed(() => {
+  const msg = error.value || ''
+  return msg.includes('未登录') || msg.includes('401')
+})
 
 function daysTone(days: number | null | undefined) {
   if (days == null || Number.isNaN(days)) return ''
@@ -541,6 +642,11 @@ function toggleStockoutFilter() {
 function onSearch(e: Event) {
   e.preventDefault()
   q.value = qDraft.value.trim()
+  if (page.value !== 1) {
+    page.value = 1
+  } else {
+    void reloadTable()
+  }
 }
 
 async function toggleClearance(m: SkuMetric) {
@@ -718,21 +824,49 @@ function clearTodoHint() {
   router.replace({ path: route.path, query: q })
 }
 
+function pendingAttemptListParams() {
+  if (pendingExecuteFilter.value !== 'executed') return {}
+  if (!pendingAttemptStart.value || !pendingAttemptEnd.value) return {}
+  return {
+    attempt_start: pendingAttemptStart.value,
+    attempt_end: pendingAttemptEnd.value,
+  }
+}
+
+function pendingHistoryListParams() {
+  if (!pendingHistoryStart.value || !pendingHistoryEnd.value) return {}
+  return {
+    executed_start: pendingHistoryStart.value,
+    executed_end: pendingHistoryEnd.value,
+  }
+}
+
+async function fetchPendingReplenish() {
+  bjToday.value = beijingToday()
+  const r = await api.oversellPendingReplenishList({
+    limit: 500,
+    q: pendingFilterQ.value || undefined,
+    execute_filter: pendingExecuteFilter.value,
+    ...pendingAttemptListParams(),
+  })
+  pendingItems.value = r.items
+  pendingTotal.value = r.total
+  pendingTotalAll.value = r.total_all ?? r.total
+  pendingNotExecutedAll.value = r.not_executed_all ?? pendingTotalAll.value
+  pendingExecutedAll.value = r.executed_all ?? 0
+  pendingEligibleAll.value = r.eligible_all ?? 0
+  pendingEligibleTotal.value = r.eligible_total ?? 0
+  pendingEligibleNotExecutedAll.value = r.eligible_not_executed_all ?? 0
+  pendingEligibleExecutedAll.value = r.eligible_executed_all ?? 0
+  if (summary.value) {
+    summary.value = { ...summary.value, pending_replenish_count: pendingTotalAll.value }
+  }
+}
+
 async function loadPendingReplenish() {
   pendingLoading.value = true
   try {
-    const r = await api.oversellPendingReplenishList({
-      limit: 500,
-      q: pendingFilterQ.value || undefined,
-    })
-    pendingItems.value = r.items
-    pendingTotal.value = r.total
-    pendingTotalAll.value = r.total_all ?? r.total
-    pendingEligibleAll.value = r.eligible_all ?? 0
-    pendingEligibleTotal.value = r.eligible_total ?? 0
-    if (summary.value) {
-      summary.value = { ...summary.value, pending_replenish_count: pendingTotalAll.value }
-    }
+    await fetchPendingReplenish()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载待补货清单失败'
   } finally {
@@ -740,22 +874,127 @@ async function loadPendingReplenish() {
   }
 }
 
+async function fetchPendingHistory(resetPage = true) {
+  if (resetPage) pendingHistoryPage.value = 1
+  const offset = (pendingHistoryPage.value - 1) * pendingHistoryPageSize.value
+  const r = await api.oversellPendingReplenishHistory({
+    q: pendingFilterQ.value || undefined,
+    limit: pendingHistoryPageSize.value,
+    offset,
+    ...pendingHistoryListParams(),
+  })
+  pendingHistoryItems.value = r.items
+  pendingHistoryTotal.value = r.total
+  const maxPage = Math.max(1, Math.ceil(r.total / pendingHistoryPageSize.value) || 1)
+  if (pendingHistoryPage.value > maxPage) {
+    pendingHistoryPage.value = maxPage
+    if (!resetPage && maxPage >= 1 && r.total > 0) {
+      return fetchPendingHistory(false)
+    }
+  }
+}
+
+async function loadPendingHistoryMeta() {
+  const r = await api.oversellPendingReplenishHistory({
+    q: pendingFilterQ.value || undefined,
+    limit: 1,
+    offset: 0,
+  })
+  pendingHistoryTotal.value = r.total
+}
+
+async function loadPendingHistory(resetOffset = true) {
+  pendingLoading.value = true
+  try {
+    await fetchPendingHistory(resetOffset)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载执行记录失败'
+  } finally {
+    pendingLoading.value = false
+  }
+}
+
+async function refreshPendingModalData() {
+  pendingLoading.value = true
+  try {
+    if (pendingView.value === 'history') {
+      await fetchPendingHistory(true)
+    } else {
+      await Promise.all([fetchPendingReplenish(), loadPendingHistoryMeta()])
+    }
+  } catch (e) {
+    error.value =
+      e instanceof Error
+        ? e.message
+        : pendingView.value === 'history'
+          ? '加载执行记录失败'
+          : '加载待补货清单失败'
+  } finally {
+    pendingLoading.value = false
+  }
+}
+
+async function loadPendingPanel() {
+  await refreshPendingModalData()
+}
+
+function setPendingView(view: 'list' | 'history') {
+  if (pendingView.value === view && view === 'history') {
+    void refreshPendingModalData()
+    return
+  }
+  pendingView.value = view
+  void loadPendingPanel()
+}
+
+function setPendingExecuteFilter(filter: PendingReplenishExecuteFilter) {
+  const onSameListTab =
+    pendingView.value === 'list' && pendingExecuteFilter.value === filter
+  if (onSameListTab) return
+  pendingExecuteFilter.value = filter
+  pendingView.value = 'list'
+  if (filter !== 'executed') {
+    pendingAttemptStart.value = ''
+    pendingAttemptEnd.value = ''
+  }
+  void refreshPendingModalData()
+}
+
+function onPendingAttemptRangeChange() {
+  if (pendingExecuteFilter.value !== 'executed' || pendingView.value !== 'list') return
+  void loadPendingReplenish()
+}
+
+function onPendingHistoryRangeChange() {
+  if (pendingView.value !== 'history') return
+  void loadPendingHistory(true)
+}
+
 function searchPendingFilter() {
   pendingFilterQ.value = pendingFilterDraft.value.trim()
-  void loadPendingReplenish()
+  void loadPendingPanel()
 }
 
 function clearPendingFilter() {
   pendingFilterDraft.value = ''
   pendingFilterQ.value = ''
-  void loadPendingReplenish()
+  void loadPendingPanel()
+}
+
+async function onPendingHistoryPageChange() {
+  if (pendingView.value !== 'history') return
+  await loadPendingHistory(false)
 }
 
 async function refreshPendingAfterDismiss(cleared: number) {
   if (cleared > 0) {
     stockSyncMsg.value = `已标记 ${cleared} 个 SKU 为人工已补货`
   }
-  await loadPendingReplenish()
+  if (pendingModalOpen.value) {
+    await refreshPendingModalData()
+  } else {
+    await loadPendingReplenish()
+  }
   await loadMeta()
   if (pendingTotalAll.value <= 0) {
     clearTodoHint()
@@ -824,7 +1063,14 @@ function closePendingDetail() {
 async function openPendingModal() {
   pendingModalOpen.value = true
   pendingFilterDraft.value = pendingFilterQ.value
-  await loadPendingReplenish()
+  pendingView.value = 'list'
+  pendingExecuteFilter.value = 'not_executed'
+  pendingAttemptStart.value = ''
+  pendingAttemptEnd.value = ''
+  pendingHistoryStart.value = ''
+  pendingHistoryEnd.value = ''
+  pendingHistoryPage.value = 1
+  await refreshPendingModalData()
 }
 
 function closePendingModal() {
@@ -834,29 +1080,47 @@ function closePendingModal() {
 
 async function onExecutePendingReplenish() {
   if (pendingExecuteBusy.value || stockJobActive.value || stockSyncBusy.value) return
-  if (!pendingEligibleAll.value) {
-    error.value = pendingTotalAll.value
-      ? '当前待补 SKU 均不满足「原蓝舸库存为 0」条件，无法执行补货'
+  if (pendingView.value === 'history') return
+  const n = pendingExecuteEligibleCount.value
+  if (!n) {
+    error.value = pendingTotal.value
+      ? `当前「${pendingExecuteFilterLabel.value}」下没有可补货 SKU（需原蓝舸库存为 0）`
       : '当前没有待补货 SKU'
     return
   }
+  const scopeTotal = pendingAttemptFilterActive.value
+    ? pendingTotal.value
+    : pendingExecuteFilter.value === 'executed'
+      ? pendingExecutedAll.value
+      : pendingExecuteFilter.value === 'all'
+        ? pendingTotalAll.value
+        : pendingNotExecutedAll.value
   const skipNote =
-    pendingTotalAll.value > pendingEligibleAll.value
-      ? `\n其中 ${pendingTotalAll.value - pendingEligibleAll.value} 个原蓝舸≠0，将不参与补货。`
+    scopeTotal > n
+      ? `\n当前 Tab 共 ${scopeTotal} 个 SKU，其中 ${scopeTotal - n} 个原蓝舸≠0 不参与。`
       : ''
+  const searchNote = pendingFilterQ.value
+    ? `\nSKU 筛选：「${pendingFilterQ.value}」。`
+    : ''
+  const attemptNote = pendingAttemptFilterActive.value
+    ? `\n执行日：${pendingAttemptRangeLabel.value}（北京）。`
+    : ''
   const okConfirm = window.confirm(
-    `确认对 ${pendingEligibleAll.value} 个可补货 SKU 推送 TikTok 虚拟库存？${skipNote}\n执行前将拉取蓝舸实时库存并重算增量；实时无货或已回落的 SKU 会自动跳过。仍受 DRY_RUN 约束。`,
+    `确认对「${pendingExecuteFilterLabel.value}」范围内 ${n} 个可补货 SKU 推送 TikTok？${searchNote}${attemptNote}${skipNote}\n执行前将拉蓝舸实时库存并重算增量。仍受 DRY_RUN 约束。`,
   )
   if (!okConfirm) return
   pendingExecuteBusy.value = true
   stockSyncMsg.value = null
   error.value = null
   try {
-    const r = await api.oversellPendingReplenishExecute()
+    const r = await api.oversellPendingReplenishExecute({
+      execute_filter: pendingExecuteFilter.value,
+      q: pendingFilterQ.value || undefined,
+      ...pendingAttemptListParams(),
+    })
     applyStockJob(r.job)
     stockSyncBusy.value = true
-    stockSyncMsg.value = `已提交待补货推送 #${r.job_id}`
-    pendingModalOpen.value = false
+    stockSyncMsg.value = `已提交待补货推送 #${r.job_id}（完成后将刷新清单与执行状态）`
     clearTodoHint()
     startStockJobPoll()
   } catch (e) {
@@ -888,6 +1152,10 @@ watch(
   () => [route.query.sync_failed, route.query.job_id, route.query.source, route.query.pending_replenish],
   () => applyTodoRouteHint(),
 )
+
+watch([pendingHistoryPage, pendingHistoryPageSize], () => {
+  void onPendingHistoryPageChange()
+})
 
 onUnmounted(() => {
   if (statusTimer) clearInterval(statusTimer)
@@ -926,7 +1194,7 @@ onUnmounted(() => {
       <button type="button" @click="clearTodoHint">知道了</button>
     </div>
 
-    <div v-if="error" class="banner-error fade-up" role="alert">
+    <div v-if="error && !isAuthError" class="banner-error fade-up" role="alert">
       {{ error }}
       <span
         v-if="!error.includes('超时') && !error.includes('待办')"
@@ -1415,18 +1683,46 @@ onUnmounted(() => {
           </button>
         </header>
 
-        <p v-if="pendingLoading" class="muted pending-body-pad">加载中…</p>
-        <p v-else-if="!pendingTotalAll" class="muted pending-body-pad">
-          当前没有待补货 SKU。请先「刷新蓝舸库存」同步真库存。
-        </p>
-        <div v-else class="pending-table-wrap">
+        <div class="pending-table-wrap">
           <div class="pending-toolbar">
+            <div class="pending-segments" role="tablist" aria-label="待补货视图">
+              <button
+                type="button"
+                role="tab"
+                class="pending-seg-btn"
+                :class="{ active: pendingView === 'list' && pendingExecuteFilter === 'not_executed' }"
+                @click="setPendingExecuteFilter('not_executed')"
+              >
+                未执行
+                <span class="pending-seg-count">{{ pendingNotExecutedAll }}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="pending-seg-btn"
+                :class="{ active: pendingView === 'list' && pendingExecuteFilter === 'executed' }"
+                @click="setPendingExecuteFilter('executed')"
+              >
+                已执行仍待补
+                <span class="pending-seg-count">{{ pendingExecutedAll }}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="pending-seg-btn"
+                :class="{ active: pendingView === 'history' }"
+                @click="setPendingView('history')"
+              >
+                执行记录
+                <span class="pending-seg-count">{{ pendingHistoryTotal }}</span>
+              </button>
+            </div>
             <form class="pending-search" @submit.prevent="searchPendingFilter">
               <input
                 v-model="pendingFilterDraft"
                 type="search"
-                placeholder="筛选 SKU"
-                aria-label="筛选待补 SKU"
+                :placeholder="pendingView === 'history' ? '筛选执行记录 SKU' : '筛选 SKU'"
+                :aria-label="pendingView === 'history' ? '筛选执行记录 SKU' : '筛选待补 SKU'"
               />
               <button type="submit" class="btn btn-sm btn-primary">筛选</button>
               <button
@@ -1438,17 +1734,122 @@ onUnmounted(() => {
                 清除
               </button>
             </form>
-            <p class="muted pending-summary">
+            <DateRangePicker
+              v-if="pendingView === 'list' && pendingExecuteFilter === 'executed'"
+              v-model:start="pendingAttemptStart"
+              v-model:end="pendingAttemptEnd"
+              label="执行日"
+              placeholder="按标记执行日筛选"
+              calendar-tz="beijing"
+              compact
+              clearable
+              :max="bjToday"
+              @change="onPendingAttemptRangeChange"
+            />
+            <DateRangePicker
+              v-if="pendingView === 'history'"
+              v-model:start="pendingHistoryStart"
+              v-model:end="pendingHistoryEnd"
+              label="执行时间"
+              placeholder="按北京日筛选执行记录"
+              calendar-tz="beijing"
+              compact
+              clearable
+              :max="bjToday"
+              @change="onPendingHistoryRangeChange"
+            />
+            <p v-if="pendingView === 'list'" class="muted pending-summary">
               待补 {{ pendingTotalAll }} 个 SKU
+              <template v-if="!pendingTotalAll && !pendingLoading">
+                · 清单为空时可查看「执行记录」
+              </template>
               <template v-if="pendingEligibleAll !== pendingTotalAll">
                 · 可补货 {{ pendingEligibleAll }} 个
               </template>
-              <template v-if="pendingFilterQ">
+              <template v-if="pendingExecuteFilter === 'not_executed'">
+                · 未执行 {{ pendingNotExecutedAll }} 个，可补货 {{ pendingEligibleNotExecutedAll }} 个
+              </template>
+              <template v-else-if="pendingExecuteFilter === 'executed'">
+                <template v-if="pendingAttemptFilterActive">
+                  · 执行日 {{ pendingAttemptRangeLabel }} 匹配 {{ pendingTotal }} 个，可补货
+                  {{ pendingEligibleTotal }} 个
+                </template>
+                <template v-else>
+                  · 已执行仍待补 {{ pendingExecutedAll }} 个，可补货 {{ pendingEligibleExecutedAll }} 个
+                </template>
+              </template>
+              <template
+                v-if="pendingFilterQ && !(pendingExecuteFilter === 'executed' && pendingAttemptFilterActive)"
+              >
                 · 筛选「{{ pendingFilterQ }}」匹配 {{ pendingTotal }} 个
+              </template>
+              <template
+                v-else-if="
+                  pendingFilterQ && pendingExecuteFilter === 'executed' && pendingAttemptFilterActive
+                "
+              >
+                · SKU「{{ pendingFilterQ }}」在上述范围内
+              </template>
+            </p>
+            <p v-else class="muted pending-summary">
+              <template v-if="pendingHistoryFilterActive">
+                执行时间 {{ pendingHistoryRangeLabel }} 共 {{ pendingHistoryTotal }} 条
+              </template>
+              <template v-else>
+                共 {{ pendingHistoryTotal }} 条执行记录（按时间倒序，同一 SKU 可有多条）
+              </template>
+              <template v-if="pendingFilterQ">
+                · SKU「{{ pendingFilterQ }}」
               </template>
             </p>
           </div>
-          <table class="pending-table">
+          <table v-if="pendingView === 'history'" class="pending-table">
+            <thead>
+              <tr>
+                <th>执行时间</th>
+                <th>SKU</th>
+                <th>结果</th>
+                <th>+Δ</th>
+                <th>原→标记</th>
+                <th>链接</th>
+                <th>任务</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!pendingHistoryItems.length">
+                <td colspan="8" class="muted">{{ pendingLoading ? '加载中…' : '无匹配记录' }}</td>
+              </tr>
+              <tr v-for="row in pendingHistoryItems" :key="row.id">
+                <td class="muted small">
+                  {{ row.executed_at ? formatBeijingTime(row.executed_at) : '—' }}
+                </td>
+                <td class="mono">{{ row.local_sku }}</td>
+                <td>
+                  <span :class="pendingAttemptClass(row.status)">{{ pendingAttemptLabel(row.status) }}</span>
+                  <span v-if="row.dry_run" class="muted small block">DRY_RUN</span>
+                </td>
+                <td>{{ row.delta != null ? `+${row.delta}` : '—' }}</td>
+                <td class="small">
+                  {{ row.from_langex ?? '—' }} → {{ row.to_langex ?? '—' }}
+                </td>
+                <td>{{ row.success_link_count ?? '—' }}</td>
+                <td class="mono small">{{ row.job_id ? `#${row.job_id}` : '—' }}</td>
+                <td class="small muted" :title="row.message || undefined">
+                  {{ row.message || '—' }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <Pagination
+            v-if="pendingView === 'history'"
+            v-model:page="pendingHistoryPage"
+            v-model:page-size="pendingHistoryPageSize"
+            class="pending-history-pager"
+            :total="pendingHistoryTotal"
+            :page-size-options="[10, 20, 50, 100]"
+          />
+          <table v-else-if="pendingView === 'list'" class="pending-table">
             <thead>
               <tr>
                 <th>SKU</th>
@@ -1457,13 +1858,22 @@ onUnmounted(() => {
                 <th>当前蓝舸</th>
                 <th>待补 +Δ</th>
                 <th>补货</th>
+                <th>最近执行</th>
                 <th>标记时间</th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody>
               <tr v-if="!pendingItems.length">
-                <td colspan="8" class="muted">无匹配 SKU</td>
+                <td colspan="9" class="muted">
+                  {{
+                    pendingLoading
+                      ? '加载中…'
+                      : pendingTotalAll
+                        ? '无匹配 SKU'
+                        : '当前没有待补货 SKU；可先「刷新蓝舸库存」同步真库存，或查看「执行记录」。'
+                  }}
+                </td>
               </tr>
               <tr
                 v-for="row in pendingItems"
@@ -1485,6 +1895,18 @@ onUnmounted(() => {
                     class="pending-tag ineligible"
                     :title="row.replenish_note || '不参与补货'"
                   >不参与补货</span>
+                </td>
+                <td class="pending-attempt">
+                  <template v-if="row.attempt_status">
+                    <span
+                      :class="pendingAttemptClass(row.attempt_status)"
+                      :title="row.attempt_msg || undefined"
+                    >{{ pendingAttemptLabel(row.attempt_status) }}</span>
+                    <span v-if="row.attempt_at" class="muted small block">
+                      {{ formatBeijingTime(row.attempt_at) }}
+                    </span>
+                  </template>
+                  <span v-else class="muted">—</span>
                 </td>
                 <td class="muted small">
                   {{ row.marked_at ? formatBeijingTime(row.marked_at) : '—' }}
@@ -1512,8 +1934,8 @@ onUnmounted(() => {
         </div>
 
         <footer class="rule-foot">
-          <button type="button" class="btn btn-sm btn-ghost-solid" @click="loadPendingReplenish">
-            刷新清单
+          <button type="button" class="btn btn-sm btn-ghost-solid" @click="loadPendingPanel">
+            {{ pendingView === 'history' ? '刷新记录' : '刷新清单' }}
           </button>
           <button
             type="button"
@@ -1524,12 +1946,22 @@ onUnmounted(() => {
             {{ pendingDismissBusy ? '处理中…' : `一键已补货（${pendingTotalAll}）` }}
           </button>
           <button
+            v-if="pendingView === 'list'"
             type="button"
             class="btn btn-primary btn-sm"
-            :disabled="!pendingEligibleAll || pendingExecuteBusy || stockJobActive || stockSyncBusy"
+            :disabled="
+              !pendingExecuteEligibleCount ||
+              pendingExecuteBusy ||
+              stockJobActive ||
+              stockSyncBusy
+            "
             @click="onExecutePendingReplenish"
           >
-            {{ pendingExecuteBusy ? '提交中…' : `执行补货（${pendingEligibleAll} SKU）` }}
+            {{
+              pendingExecuteBusy
+                ? '提交中…'
+                : `执行补货·${pendingExecuteFilterLabel}（${pendingExecuteEligibleCount} SKU）`
+            }}
           </button>
         </footer>
       </div>

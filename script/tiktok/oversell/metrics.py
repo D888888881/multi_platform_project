@@ -18,7 +18,7 @@ class SkuMetrics:
     sold_14d: float
     v: float
     days_left: float | None  # avail / V；V=0 时为 None（无穷）
-    sales_tag: str  # 畅销/正常/滞销（清尾为手动独立状态，不在此字段）
+    sales_tag: str  # 畅销/正常/滞销/暂无库存（清尾为手动独立状态，不在此字段）
     life_tag: str  # 新品/中品/老品
     first_sale_date: str | None
     v_band: str
@@ -128,11 +128,11 @@ def sales_tag_from_bands(v: float, d: float | None) -> str:
 
 
 def normalize_sales_tag(tag: str | None) -> str:
-    """销量标签只允许畅销/正常/滞销；历史「清尾」并入滞销。"""
+    """销量标签：畅销/正常/滞销/暂无库存/停售；历史「清尾」并入滞销。"""
     t = (tag or "").strip()
     if t == "清尾":
         return "滞销"
-    if t in {"畅销", "正常", "滞销"}:
+    if t in {"畅销", "正常", "滞销", "暂无库存", "停售"}:
         return t
     return t
 
@@ -194,8 +194,12 @@ def compute_sku_metrics(
     )
     d = days_left(decision_avail, v)
     first = parse_date(first_sale_date)
-    base_tag = normalize_sales_tag(sales_tag_from_bands(v, d))
-    final_tag = adjust_sales_tag_for_product_tag(base_tag, product_tag)
+    custom = (product_tag or "").strip()
+    if raw_avail <= 0:
+        final_tag = "停售" if custom == "停售" else "暂无库存"
+    else:
+        base_tag = normalize_sales_tag(sales_tag_from_bands(v, d))
+        final_tag = adjust_sales_tag_for_product_tag(base_tag, product_tag)
     return SkuMetrics(
         local_sku=local_sku,
         avail=decision_avail,  # 标签/动作用含缓冲后的可卖库存

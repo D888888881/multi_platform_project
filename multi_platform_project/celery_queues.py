@@ -26,6 +26,7 @@ CELERY_TASK_ROUTES: dict[str, dict[str, str]] = {
     "oversell.run_once": {"queue": QUEUE_LOOP},
     # profit：毛利 / 汇率
     "profit.run_portal_job": {"queue": QUEUE_PROFIT},
+    "profit.run_after_oversell": {"queue": QUEUE_PROFIT},
     "profit.run_recent": {"queue": QUEUE_PROFIT},
     "profit.run_daily_trend": {"queue": QUEUE_PROFIT},
     "profit.refresh_exchange_rate": {"queue": QUEUE_PROFIT},
@@ -33,6 +34,7 @@ CELERY_TASK_ROUTES: dict[str, dict[str, str]] = {
     "oversell.run_pending_add_inv_scan_job": {"queue": QUEUE_HEAVY},
     "oversell.run_stock_sync_job": {"queue": QUEUE_HEAVY},
     "oversell.run_bulk_zero_links_job": {"queue": QUEUE_HEAVY},
+    "finance.run_settlement_export_job": {"queue": QUEUE_HEAVY},
     "oversell.sync_product_catalog_full": {"queue": QUEUE_HEAVY},
     "oversell.sync_product_catalog_incremental": {"queue": QUEUE_HEAVY},
     "oversell.fix_listing_local_sku_conflicts": {"queue": QUEUE_HEAVY},

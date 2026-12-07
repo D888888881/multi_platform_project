@@ -83,6 +83,7 @@ onUnmounted(() => {
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  overflow-x: clip;
   padding: 20px 24px 32px;
   display: flex;
   flex-direction: column;

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
+import { TEAM_OPTIONS } from '../utils/teamOptions'
 
 const router = useRouter()
 
@@ -10,6 +11,11 @@ const password = ref('')
 const email = ref('')
 const displayName = ref('')
 const operatorType = ref('general')
+const team = ref('')
+const teamOptions = TEAM_OPTIONS
+const needsTeam = computed(
+  () => operatorType.value === 'shop_ops' || operatorType.value === 'general',
+)
 const emailCode = ref('')
 const captchaKey = ref('')
 const captchaCode = ref('')
@@ -70,6 +76,10 @@ async function sendCode() {
 async function onSubmit() {
   error.value = ''
   okMsg.value = ''
+  if (needsTeam.value && !team.value) {
+    error.value = '请选择所属团队'
+    return
+  }
   loading.value = true
   try {
     const r = await api.authRegister({
@@ -78,6 +88,7 @@ async function onSubmit() {
       email: email.value.trim(),
       display_name: displayName.value.trim() || username.value.trim(),
       operator_type: operatorType.value,
+      team: needsTeam.value ? team.value : '',
       email_code: emailCode.value.trim(),
       captcha_key: captchaKey.value,
       captcha_code: captchaCode.value,
@@ -117,6 +128,15 @@ async function onSubmit() {
         <span>账号类型</span>
         <select v-model="operatorType">
           <option v-for="t in typeOptions" :key="t.value" :value="t.value">
+            {{ t.label }}
+          </option>
+        </select>
+      </label>
+      <label v-if="needsTeam">
+        <span>所属团队</span>
+        <select v-model="team" required>
+          <option value="" disabled>请选择团队</option>
+          <option v-for="t in teamOptions" :key="t.value" :value="t.value">
             {{ t.label }}
           </option>
         </select>

@@ -26,7 +26,7 @@ AFTER_OVERSELL_LOCK_TTL_SECONDS = 20 * 60
 # 门户异步多店：较低并发，降低 Open API / 连接打满风险
 PORTAL_PROFIT_MAX_WORKERS = 3
 # running 超过该分钟无进度更新视为僵死
-PROFIT_JOB_STALE_MINUTES = 15
+PROFIT_JOB_STALE_MINUTES = 45
 
 
 def _profit_lock_heartbeat(token: str, *, ttl: int | None = None) -> None:
@@ -161,6 +161,19 @@ def profit_run_portal_job(self, job_id: int) -> dict[str, Any]:
 
     shop_ids = [str(s).strip() for s in (job.shop_ids or []) if str(s).strip()]
 
+    if job.cancel_requested:
+        now_ts = timezone.now()
+        job.status = ProfitJob.ST_CANCELLED
+        job.message = "已取消（任务开始前）"
+        job.finished_at = now_ts
+        job.updated_at = now_ts
+        job.save(
+            update_fields=["status", "message", "finished_at", "updated_at"]
+        )
+        if cache.get(PROFIT_LOCK_KEY) == token:
+            cache.delete(PROFIT_LOCK_KEY)
+        return {"ok": True, "cancelled": True, "job_id": job.id}
+
     def _should_cancel() -> bool:
         return bool(
             ProfitJob.objects.filter(pk=job.id, cancel_requested=True).exists()
@@ -174,9 +187,25 @@ def profit_run_portal_job(self, job_id: int) -> dict[str, Any]:
         if fresh is None:
             return
         now_ts = timezone.now()
+        if ev == "prep_start":
+            if not fresh.cancel_requested:
+                fresh.message = (
+                    "准备共享出库索引（芯宏/领星/蓝舸，店铺进度尚未开始）…"
+                )
+                fresh.updated_at = now_ts
+                fresh.save(update_fields=["message", "updated_at"])
+            return
+        if ev == "prep_step":
+            msg = str(event.get("message") or "").strip()
+            if msg and not fresh.cancel_requested:
+                fresh.message = msg
+            fresh.updated_at = now_ts
+            fresh.save(update_fields=["message", "updated_at"])
+            return
         if ev == "shop_start":
             fresh.current_shop_id = sid
-            fresh.message = f"计算中 {sid}（{event.get('index')}/{event.get('total')}）"
+            if not fresh.cancel_requested:
+                fresh.message = f"计算中 {sid}（{event.get('index')}/{event.get('total')}）"
             fresh.updated_at = now_ts
             fresh.save(
                 update_fields=["current_shop_id", "message", "updated_at"]
@@ -232,8 +261,17 @@ def profit_run_portal_job(self, job_id: int) -> dict[str, Any]:
             trigger="portal",
             progress_callback=_on_progress,
             should_cancel=_should_cancel,
+            portal_job_id=int(job.id),
         )
         fresh = ProfitJob.objects.get(pk=job.id)
+        if fresh.status not in ProfitJob.ACTIVE_STATUSES:
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "already_terminal",
+                "job_id": job.id,
+                "status": fresh.status,
+            }
         now_ts = timezone.now()
         fresh.finished_at = now_ts
         fresh.updated_at = now_ts
@@ -461,8 +499,21 @@ def _run_profit_recompute(
             cache.delete(PROFIT_LOCK_KEY)
 
 
+@shared_task(
+    name="profit.run_after_oversell",
+    bind=True,
+    ignore_result=False,
+    soft_time_limit=50 * 60,
+    time_limit=60 * 60,
+)
+def profit_run_after_oversell(self) -> dict[str, Any]:
+    """防超卖完成后（延迟投递）：增量重算今日毛利，走 profit 队列，不占用 loop worker。"""
+    parent = str(self.request.id or "scheduled")
+    return run_profit_after_oversell(parent)
+
+
 def run_profit_after_oversell(parent_token: str) -> dict[str, Any]:
-    """防超卖完成后：增量重算墨西哥今日毛利（缺口店分批，默认不拉联盟）。"""
+    """增量重算墨西哥今日毛利（缺口店分批；OrderLine 为准，不拉 TikTok 订单 API）。"""
     from profit.sync import recompute_after_oversell
 
     lock_token = f"{parent_token}:after_oversell"
@@ -677,7 +728,7 @@ def oversell_run_once(self) -> dict:
             "holder": holder,
         }
 
-    profit_result: dict[str, Any] = {"skipped": True, "reason": "not_run"}
+    profit_result: dict[str, Any] = {"skipped": True, "reason": "not_scheduled"}
     try:
         from oversell.runner import run_once
 
@@ -694,17 +745,37 @@ def oversell_run_once(self) -> dict:
             logger.info("[oversell] 已释放超卖锁 task_id=%s", token)
 
     try:
-        logger.info("[oversell] 开始后置毛利 task_id=%s", token)
-        profit_result = run_profit_after_oversell(token)
-        return {
-            "ok": True,
-            "skipped": False,
-            "task_id": token,
-            "profit": profit_result,
+        from multi_platform_project.celery_queues import QUEUE_PROFIT
+        from oversell import config as oversell_cfg
+
+        delay = max(0, int(getattr(oversell_cfg, "PROFIT_AFTER_OVERSELL_DELAY_SEC", 120) or 0))
+        async_res = profit_run_after_oversell.apply_async(
+            countdown=delay,
+            queue=QUEUE_PROFIT,
+        )
+        profit_result = {
+            "scheduled": True,
+            "delay_sec": delay,
+            "queue": QUEUE_PROFIT,
+            "celery_task_id": str(async_res.id or ""),
         }
+        logger.info(
+            "[oversell] 已投递后置毛利 delay=%ss queue=%s task_id=%s parent=%s",
+            delay,
+            QUEUE_PROFIT,
+            async_res.id,
+            token,
+        )
     except Exception:
-        logger.exception("[oversell] 后置毛利失败 task_id=%s", token)
-        raise
+        logger.exception("[oversell] 投递后置毛利失败 task_id=%s", token)
+        profit_result = {"scheduled": False, "error": "enqueue_failed"}
+
+    return {
+        "ok": True,
+        "skipped": False,
+        "task_id": token,
+        "profit": profit_result,
+    }
 
 
 CATALOG_LOCK_KEY = "oversell:product_catalog:lock"
@@ -958,15 +1029,23 @@ def enqueue_pending_replenish_job(
     created_by: str = "",
     created_by_user_id: int | None = None,
     local_skus: list[str] | None = None,
+    execute_filter: str | None = None,
+    scope_q: str | None = None,
 ) -> dict[str, Any]:
     """创建待补货推送任务（StockSyncJob stock_source=replenish）。"""
     from django.utils import timezone
-    from oversell.replenish import count_pending_replenish
+    from oversell.replenish import count_pending_replenish, list_pending_replenish_executable_skus
 
     from oversell_app.models import StockSyncJob
 
     mark_stale_stock_sync_jobs()
-    pending_n = count_pending_replenish()
+    sku_keys = [str(s).strip() for s in (local_skus or []) if str(s).strip()]
+    if not sku_keys and execute_filter:
+        sku_keys = list_pending_replenish_executable_skus(
+            q=str(scope_q or ""),
+            execute_filter=str(execute_filter or "not_executed"),
+        )
+    pending_n = len(sku_keys) if sku_keys else count_pending_replenish()
     if pending_n <= 0:
         return {
             "ok": True,
@@ -1000,10 +1079,12 @@ def enqueue_pending_replenish_job(
         }
 
     result_payload: dict[str, Any] = {}
-    if local_skus:
-        result_payload["local_skus"] = [
-            str(s).strip() for s in local_skus if str(s).strip()
-        ]
+    if sku_keys:
+        result_payload["local_skus"] = sku_keys
+    if execute_filter:
+        result_payload["execute_filter"] = str(execute_filter)
+    if scope_q:
+        result_payload["scope_q"] = str(scope_q)
 
     job = StockSyncJob.objects.create(
         status=StockSyncJob.ST_QUEUED,
@@ -1096,6 +1177,24 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
     is_lingxing = stock_source == "lingxing"
     is_xinhong = stock_source == "xinhong"
     is_replenish = stock_source == "replenish"
+
+    if is_replenish:
+        import socket
+
+        try:
+            from langex_open_api import resolve_langex_secret_file
+
+            sp = resolve_langex_secret_file()
+            logger.info(
+                "[stock-sync] replenish job #%s host=%s celery=%s langex_secret=%s exists=%s",
+                job.id,
+                socket.gethostname(),
+                str(getattr(self.request, "hostname", "") or ""),
+                sp,
+                sp.exists(),
+            )
+        except Exception as exc:
+            logger.warning("[stock-sync] replenish langex path probe failed: %s", exc)
 
     now = timezone.now()
     job.status = StockSyncJob.ST_RUNNING
@@ -1215,13 +1314,31 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
                     "total": max(1, n_before),
                 }
             )
+            from oversell import config as oversell_cfg
+            from oversell.rule_settings import ensure_runtime_config
+
+            ensure_runtime_config()
+            logger.info(
+                "[stock-sync] replenish job #%s DRY_RUN=%s (portal rule config)",
+                job.id,
+                bool(getattr(oversell_cfg, "DRY_RUN", True)),
+            )
+            effective_dry = bool(getattr(oversell_cfg, "DRY_RUN", True))
             replenish_info = apply_pending_replenish(
                 local_skus=local_skus or None,
+                dry_run=effective_dry,
                 verbose=True,
                 progress_callback=_on_replenish,
                 should_cancel=_should_cancel,
                 refresh_live_langex=True,
+                job_id=int(job.id),
             )
+            job.result = {
+                **(dict(job.result or {})),
+                "dry_run_effective": effective_dry,
+            }
+            job.updated_at = timezone.now()
+            job.save(update_fields=["result", "updated_at"])
             if replenish_info.get("cancelled") or _should_cancel():
                 now_ts = timezone.now()
                 fresh = StockSyncJob.objects.get(pk=job.id)
@@ -1288,14 +1405,53 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
                 except Exception as exc:
                     logger.warning("[stock-sync] 补货飞书通知失败: %s", exc)
                 return {"ok": False, "job_id": job.id, "error": live_err}
+            from oversell.feishu_notify import (
+                count_replenish_live_success_links,
+                notify_manual_inventory_action,
+            )
+
+            repl_dry = bool(replenish_info.get("dry_run"))
+            live_ok_links = count_replenish_live_success_links(
+                replenish_info, dry_run=repl_dry
+            )
+            had_push = bool(replenish_info.get("items")) and int(
+                replenish_info.get("sku_count") or 0
+            ) > 0
+            repl_cancelled = bool(replenish_info.get("cancelled"))
+            repl_partial_skus = int(replenish_info.get("partial_skus") or 0)
+            repl_failed_skus = int(replenish_info.get("failed_skus") or 0)
+            repl_success_skus = int(replenish_info.get("success_skus") or 0)
+            if repl_dry:
+                repl_ok = (
+                    not repl_cancelled
+                    and repl_success_skus > 0
+                    and repl_partial_skus == 0
+                    and repl_failed_skus == 0
+                )
+            else:
+                repl_ok = (
+                    not repl_cancelled
+                    and repl_partial_skus == 0
+                    and repl_failed_skus == 0
+                    and live_ok_links > 0
+                )
+            live_write_failed = (
+                not repl_dry and not repl_cancelled and had_push and live_ok_links == 0
+            )
+
             result = {
-                "ok": True,
+                "ok": not live_write_failed,
                 "stock_source": "replenish",
+                "dry_run": repl_dry,
                 "replenish_skus": int(replenish_info.get("sku_count") or 0),
                 "replenish_links": int(replenish_info.get("link_updates") or 0),
-                "replenish_success_skus": int(replenish_info.get("success_skus") or 0),
-                "replenish_failed_skus": int(replenish_info.get("failed_skus") or 0),
+                "replenish_live_ok_links": live_ok_links,
+                "replenish_success_skus": repl_success_skus,
+                "replenish_partial_skus": repl_partial_skus,
+                "replenish_failed_skus": repl_failed_skus,
+                "replenish_partial_success": bool(replenish_info.get("partial_success")),
                 "pending_cleared": int(replenish_info.get("pending_cleared") or 0),
+                "attempts_recorded": int(replenish_info.get("attempts_recorded") or 0),
                 "delta_capped": int(replenish_info.get("delta_capped") or 0),
                 "live_fetch": bool(replenish_info.get("live_fetch")),
                 "live_fetch_error": replenish_info.get("live_fetch_error"),
@@ -1303,23 +1459,39 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
                     :50
                 ],
             }
-            msg = (
-                f"待补货推送完成：成功 {result['replenish_success_skus']}/"
-                f"{result['replenish_skus']} SKU，"
-                f"链接 {result['replenish_links']}；"
-                f"清除待补标记 {result['pending_cleared']} 个"
-            )
+            if live_write_failed:
+                msg = (
+                    f"实改失败：已推送 {result['replenish_skus']} 个 SKU，"
+                    f"但 TikTok 链接实改成功 0 条（计划 {result['replenish_links']} 条）"
+                )
+                job_error = (
+                    "实改完成但未有任何链接写入 TikTok 成功，请查调整日志与 Excel 明细"
+                )
+                job_status = StockSyncJob.ST_FAILED
+            else:
+                msg = (
+                    f"待补货推送完成：全成功 {result['replenish_success_skus']}、"
+                    f"部分成功 {result['replenish_partial_skus']}、"
+                    f"全失败 {result['replenish_failed_skus']} / "
+                    f"{result['replenish_skus']} SKU，"
+                    f"链接实改成功 {live_ok_links}；"
+                    f"清除待补标记 {result['pending_cleared']} 个"
+                )
+                job_error = ""
+                job_status = StockSyncJob.ST_SUCCEEDED
+            if result["dry_run"]:
+                msg += "（演练 DRY_RUN：未改线上，清单内显示「演练成功」）"
             if result["delta_capped"]:
                 msg += f"；delta 重算收窄 {result['delta_capped']} 个"
             if result["live_fetch_error"]:
                 msg += f"；实时库存拉取异常：{result['live_fetch_error']}"
             now_ts = timezone.now()
             fresh = StockSyncJob.objects.get(pk=job.id)
-            fresh.status = StockSyncJob.ST_SUCCEEDED
+            fresh.status = job_status
             fresh.phase = StockSyncJob.PHASE_DONE
             fresh.progress_pct = 100.0
             fresh.message = msg[:512]
-            fresh.error = ""
+            fresh.error = job_error[:512]
             fresh.result = result
             fresh.finished_at = now_ts
             fresh.updated_at = now_ts
@@ -1336,22 +1508,21 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
                 ]
             )
             try:
-                from oversell.feishu_notify import notify_manual_inventory_action
-
-                repl_ok = (
-                    int(replenish_info.get("failed_skus") or 0) == 0
-                    and not bool(replenish_info.get("cancelled"))
-                )
                 notify_manual_inventory_action(
                     action="replenish",
                     ok=repl_ok,
+                    dry_run=repl_dry,
                     created_by=str(job.created_by or ""),
                     result=replenish_info,
                     job_id=job.id,
                 )
             except Exception as exc:
                 logger.warning("[stock-sync] 补货飞书通知失败: %s", exc)
-            return {"ok": True, "job_id": job.id, "result": result}
+            return {
+                "ok": not live_write_failed,
+                "job_id": job.id,
+                "result": result,
+            }
         if is_lingxing:
             sync_info = dict(empty_sync)
             lingxing_info = sync_lingxing_stock_baseline(
@@ -1521,6 +1692,15 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
                 f"待补货队列 {n_inc} 个"
             )
 
+        try:
+            from oversell.stock_zero_list import detect_stock_zero_events
+
+            zero_info = detect_stock_zero_events(verbose=False)
+            if int(zero_info.get("created") or 0) > 0:
+                result["stock_zero_created"] = int(zero_info.get("created") or 0)
+        except Exception:
+            pass
+
         now_ts = timezone.now()
         fresh = StockSyncJob.objects.get(pk=job.id)
         fresh.status = StockSyncJob.ST_SUCCEEDED
@@ -1545,9 +1725,13 @@ def oversell_run_stock_sync_job(self, job_id: int) -> dict[str, Any]:
         )
         logger.info("[stock-sync] job #%s succeeded upserted=%s", job.id, result["upserted"])
         try:
-            from portal_api.tianyan_views import _inventory_kpis
+            from portal_api.tianyan_views import (
+                _inventory_kpis,
+                invalidate_inventory_kpis_cache,
+            )
 
-            _inventory_kpis()
+            invalidate_inventory_kpis_cache()
+            _inventory_kpis(force=True)
         except Exception:
             logger.exception("[stock-sync] 预热首页库存 KPI 缓存失败")
         return {"ok": True, "job_id": job.id, **result}
@@ -1651,6 +1835,35 @@ def enqueue_inventory_adjust_job(
             "reason": f"message_already_{msg.status}",
             "job": None,
         }
+    if auto and msg.status == PortalMessage.ST_FAILED:
+        return {
+            "ok": False,
+            "enqueued": False,
+            "reason": "message_failed_manual_retry_only",
+            "job": None,
+        }
+    if auto:
+        from oversell.messages import message_auto_adjust_blocked
+
+        if message_auto_adjust_blocked(msg):
+            return {
+                "ok": False,
+                "enqueued": False,
+                "reason": "auto_adjust_blocked",
+                "job": None,
+            }
+
+    if auto:
+        from oversell.messages import message_fresh_for_auto_execute
+
+        fresh_ok, fresh_reason = message_fresh_for_auto_execute(msg)
+        if not fresh_ok:
+            return {
+                "ok": False,
+                "enqueued": False,
+                "reason": fresh_reason,
+                "job": None,
+            }
 
     active = (
         InventoryAdjustJob.objects.filter(
@@ -1798,6 +2011,16 @@ def oversell_run_inventory_adjust_job(self, job_id: int) -> dict[str, Any]:
         if msg is None:
             raise RuntimeError(f"message #{job.message_id} not found")
 
+        if job.auto:
+            from oversell.messages import message_fresh_for_auto_execute
+
+            fresh_ok, fresh_reason = message_fresh_for_auto_execute(msg)
+            if not fresh_ok:
+                raise RuntimeError(
+                    f"auto_execute_blocked:{fresh_reason} "
+                    f"(msg #{msg.id} 非 24h 内正常待办，不自动调库存)"
+                )
+
         def _on_progress(ev: dict[str, Any]) -> None:
             if job.cancel_requested:
                 return
@@ -1831,7 +2054,10 @@ def oversell_run_inventory_adjust_job(self, job_id: int) -> dict[str, Any]:
                 "created_by_user_id": job.created_by_user_id,
             },
         )
-        ok = bool(result.get("ok"))
+        from oversell.inventory_zero import inventory_adjust_terminal_ok
+
+        ok = inventory_adjust_terminal_ok(result)
+        partial = bool(result.get("partial_success"))
         now_ts = timezone.now()
         fresh = InventoryAdjustJob.objects.get(pk=job.id)
         fresh.status = (
@@ -1839,15 +2065,26 @@ def oversell_run_inventory_adjust_job(self, job_id: int) -> dict[str, Any]:
         )
         fresh.phase = InventoryAdjustJob.PHASE_DONE
         fresh.progress_pct = 100.0 if ok else float(fresh.progress_pct or 0)
-        fresh.message = (
-            f"调库存完成：保留 {len(result.get('kept') or [])}，"
-            f"调零 {len(result.get('zeroed') or result.get('to_zero') or [])}"
-            if ok
-            else f"调库存失败：{result.get('error') or '未知'}"
-        )[:512]
-        fresh.error = "" if ok else str(result.get("error") or "failed")[:1024]
+        kept_n = len(result.get("kept") or [])
+        zero_n = len(result.get("zeroed") or result.get("to_zero") or [])
+        if ok and partial:
+            fresh.message = (
+                f"部分成功：API 成功 {int(result.get('success_api_count') or 0)} · "
+                f"失败 {int(result.get('failed_api_count') or 0)} · "
+                f"保留 {kept_n} · 调零 {zero_n}"
+            )[:512]
+        elif ok:
+            fresh.message = f"调库存完成：保留 {kept_n}，调零 {zero_n}"[:512]
+        else:
+            fresh.message = f"调库存失败：{result.get('error') or '未知'}"[:512]
+        fresh.error = (
+            ""
+            if ok and not partial
+            else (str(result.get("error") or "") if partial or not ok else "")[:1024]
+        )
         fresh.result = {
             "ok": ok,
+            "partial_success": partial,
             "local_sku": result.get("local_sku"),
             "kept": len(result.get("kept") or []),
             "zeroed": len(result.get("zeroed") or result.get("to_zero") or []),
@@ -1944,6 +2181,7 @@ def enqueue_bulk_zero_links_job(
     trigger: str = "portal",
     created_by: str = "",
     created_by_user_id: int | None = None,
+    selected_links: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     from django.utils import timezone
     from oversell_app.models import BulkZeroLinksJob
@@ -1989,6 +2227,20 @@ def enqueue_bulk_zero_links_job(
             "job": None,
         }
 
+    result_init: dict[str, Any] = {}
+    if selected_links:
+        cleaned: list[dict[str, str]] = []
+        for row in selected_links:
+            sh = str(row.get("shop_id") or "").strip()
+            pid = str(row.get("product_id") or "").strip()
+            sid = str(row.get("sku_id") or "").strip()
+            if sh and pid and sid:
+                cleaned.append(
+                    {"shop_id": sh, "product_id": pid, "sku_id": sid}
+                )
+        if cleaned:
+            result_init["_selected_links"] = cleaned
+
     job = BulkZeroLinksJob.objects.create(
         status=BulkZeroLinksJob.ST_QUEUED,
         phase=BulkZeroLinksJob.PHASE_QUEUED,
@@ -2001,6 +2253,7 @@ def enqueue_bulk_zero_links_job(
         message="已排队，等待 Worker 执行调零",
         created_by=str(created_by or "")[:64],
         created_by_user_id=created_by_user_id,
+        result=result_init,
         updated_at=timezone.now(),
     )
     async_result = oversell_run_bulk_zero_links_job.delay(job.id)
@@ -2130,11 +2383,14 @@ def oversell_run_bulk_zero_links_job(self, job_id: int) -> dict[str, Any]:
             "created_by_user_id": job.created_by_user_id,
         }
         if job.mode == BulkZeroLinksJob.MODE_ONE:
+            selected = (job.result or {}).get("_selected_links")
+            link_filter = selected if isinstance(selected, list) and selected else None
             result = zero_links_for_local_sku(
                 job.local_sku,
                 dry_run=bool(job.dry_run),
                 require_empty_community=True,
                 skip_already_zero=True,
+                link_filter=link_filter,
                 progress_callback=_on_progress,
                 log_meta=job_log_meta,
             )
@@ -2530,3 +2786,245 @@ def oversell_fix_listing_local_sku_conflicts(
         limit=int(limit or 5000),
         fix_maps=bool(fix_maps),
     )
+
+
+FINANCE_SETTLEMENT_JOB_STALE_MINUTES = 45
+
+
+def mark_stale_finance_settlement_jobs(*, minutes: int | None = None) -> int:
+    """将长时间无更新的结算单导出任务标为失败。"""
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from oversell_app.models import FinanceSettlementExportJob
+
+    mins = int(minutes if minutes is not None else FINANCE_SETTLEMENT_JOB_STALE_MINUTES)
+    cutoff = timezone.now() - timedelta(minutes=max(10, mins))
+    qs = FinanceSettlementExportJob.objects.filter(
+        status__in=FinanceSettlementExportJob.ACTIVE_STATUSES,
+        updated_at__lt=cutoff,
+    )
+    n = 0
+    now = timezone.now()
+    for job in qs.iterator():
+        job.status = FinanceSettlementExportJob.ST_FAILED
+        job.error = (
+            job.error
+            or f"任务超时无进度（>{mins} 分钟），已自动标记失败；可重新发起导出"
+        )
+        job.message = "已超时失败"
+        job.finished_at = now
+        job.updated_at = now
+        job.save(
+            update_fields=[
+                "status",
+                "error",
+                "message",
+                "finished_at",
+                "updated_at",
+            ]
+        )
+        n += 1
+    return n
+
+
+@shared_task(
+    name="finance.run_settlement_export_job",
+    bind=True,
+    ignore_result=False,
+    soft_time_limit=90 * 60,
+    time_limit=100 * 60,
+)
+def finance_run_settlement_export_job(self, job_id: int) -> dict[str, Any]:
+    """异步导出结算单按订单明细 Excel。"""
+    from pathlib import Path
+
+    from django.conf import settings
+    from django.db.models import F
+    from django.utils import timezone
+    from oversell_app.models import FinanceSettlementExportJob, Shop
+    from finance.settlement_api import (
+        build_settlement_orders_workbook,
+        run_settlement_export_for_shops,
+    )
+    from tiktok_open_api_client import TikTokOpenAPIClient
+
+    mark_stale_finance_settlement_jobs()
+    try:
+        job = FinanceSettlementExportJob.objects.get(pk=int(job_id))
+    except FinanceSettlementExportJob.DoesNotExist:
+        logger.error("[finance-settlement] job #%s 不存在", job_id)
+        return {"ok": False, "error": "job not found"}
+
+    if job.status in (
+        FinanceSettlementExportJob.ST_SUCCEEDED,
+        FinanceSettlementExportJob.ST_FAILED,
+        FinanceSettlementExportJob.ST_CANCELLED,
+    ):
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": "already_finished",
+            "job_id": job.id,
+        }
+
+    def _open_client(shop_id: str):
+        client = TikTokOpenAPIClient.from_shop(shop_id)
+        if not client.shop_cipher:
+            client.ensure_ready()
+        return client
+
+    def _should_cancel() -> bool:
+        try:
+            fresh = FinanceSettlementExportJob.objects.filter(pk=job.id).only(
+                "cancel_requested"
+            ).first()
+            return bool(fresh and fresh.cancel_requested)
+        except Exception:
+            return False
+
+    if _should_cancel():
+        fin = timezone.now()
+        FinanceSettlementExportJob.objects.filter(pk=job.id).update(
+            status=FinanceSettlementExportJob.ST_CANCELLED,
+            message="已取消",
+            finished_at=fin,
+            updated_at=fin,
+        )
+        return {"ok": False, "job_id": job.id, "cancelled": True}
+
+    now = timezone.now()
+    job.status = FinanceSettlementExportJob.ST_RUNNING
+    job.started_at = job.started_at or now
+    job.message = "开始拉取结算单…"
+    job.updated_at = now
+    job.save(
+        update_fields=["status", "started_at", "message", "updated_at"]
+    )
+
+    shop_pairs: list[tuple[str, str]] = []
+    for sid in list(job.shop_ids or []):
+        sid = str(sid or "").strip()
+        if not sid:
+            continue
+        shop = Shop.objects.filter(pk=sid).first()
+        shop_pairs.append((sid, (shop.name if shop else None) or sid))
+
+    def _on_shop_start(shop_id: str) -> None:
+        FinanceSettlementExportJob.objects.filter(pk=job.id).update(
+            current_shop_id=str(shop_id or "")[:64],
+            message=f"正在处理 {shop_id}…",
+            updated_at=timezone.now(),
+        )
+
+    def _on_shop_progress(ev: dict[str, Any]) -> None:
+        if _should_cancel():
+            return
+        total = int(ev.get("total_statements") or 0)
+        done = int(ev.get("done_statements") or 0)
+        if total > 0:
+            fresh = FinanceSettlementExportJob.objects.filter(pk=job.id).only(
+                "total_statements"
+            ).first()
+            prev_total = int(fresh.total_statements or 0) if fresh else 0
+            FinanceSettlementExportJob.objects.filter(pk=job.id).update(
+                total_statements=max(prev_total, total),
+                done_statements=done,
+                message=(
+                    f"{ev.get('shop_id')}: 结算单 {done}/{total}"
+                )[:512],
+                updated_at=timezone.now(),
+            )
+
+    def _on_shop_done(item: dict[str, Any]) -> None:
+        if _should_cancel():
+            return
+        ok = bool(item.get("ok"))
+        FinanceSettlementExportJob.objects.filter(pk=job.id).update(
+            done_shops=F("done_shops") + 1,
+            failed_shops=F("failed_shops") + (0 if ok else 1),
+            message=(
+                f"已完成 {item.get('shop_id')}"
+                + ("" if ok else "（失败）")
+            )[:512],
+            updated_at=timezone.now(),
+        )
+
+    try:
+        rows, warnings, _workers, total_stmts = run_settlement_export_for_shops(
+            shop_pairs,
+            settle_start=job.settle_start,
+            settle_end=job.settle_end,
+            open_client=_open_client,
+            on_shop_start=_on_shop_start,
+            on_shop_progress=_on_shop_progress,
+            on_shop_done=_on_shop_done,
+            should_cancel=_should_cancel,
+        )
+        if _should_cancel():
+            FinanceSettlementExportJob.objects.filter(pk=job.id).update(
+                status=FinanceSettlementExportJob.ST_CANCELLED,
+                message="已取消",
+                finished_at=timezone.now(),
+                updated_at=timezone.now(),
+            )
+            return {"ok": False, "job_id": job.id, "cancelled": True}
+
+        scope_label = (
+            f"全店 ({len(shop_pairs)} 店)"
+            if job.is_all_shops
+            else (job.shop_id or "")
+        )
+        exported_at = timezone.now().astimezone(
+            __import__("zoneinfo").ZoneInfo("America/Mexico_City")
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        wb = build_settlement_orders_workbook(
+            settle_start=job.settle_start,
+            settle_end=job.settle_end,
+            rows=rows,
+            exported_at=exported_at,
+            scope_label=scope_label,
+        )
+        rel_dir = Path("finance_settlement")
+        abs_dir = Path(settings.MEDIA_ROOT) / rel_dir
+        abs_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"settlement_{job.id}_{job.settle_start}_{job.settle_end}.xlsx"
+        abs_path = abs_dir / filename
+        wb.save(abs_path)
+        rel_path = str(rel_dir / filename).replace("\\", "/")
+        total_amount = round(
+            sum(float(r.get("settlement_amount") or 0) for r in rows),
+            4,
+        )
+        currency = "MXN"
+        for r in rows:
+            cur = str(r.get("currency") or "").strip()
+            if cur:
+                currency = cur
+                break
+        fin = timezone.now()
+        FinanceSettlementExportJob.objects.filter(pk=job.id).update(
+            status=FinanceSettlementExportJob.ST_SUCCEEDED,
+            file_path=rel_path,
+            row_count=len(rows),
+            total_amount=total_amount,
+            currency=currency,
+            total_statements=max(int(total_stmts or 0), int(job.total_statements or 0)),
+            warnings=list(warnings or [])[:100],
+            message=f"导出完成，共 {len(rows)} 行",
+            error="",
+            finished_at=fin,
+            updated_at=fin,
+        )
+        return {"ok": True, "job_id": job.id, "rows": len(rows)}
+    except Exception as exc:
+        logger.exception("[finance-settlement] job #%s failed", job.id)
+        fin = timezone.now()
+        FinanceSettlementExportJob.objects.filter(pk=job.id).update(
+            status=FinanceSettlementExportJob.ST_FAILED,
+            error=str(exc)[:1024],
+            message="导出失败",
+            finished_at=fin,
+            updated_at=fin,
+        )
+        return {"ok": False, "job_id": job.id, "error": str(exc)}

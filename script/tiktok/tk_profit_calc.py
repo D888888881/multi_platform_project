@@ -729,6 +729,45 @@ def build_profit_cost_lines(
         warehouse = match.get("warehouse", DEFAULT_WAREHOUSE_LABEL) or DEFAULT_WAREHOUSE_LABEL
 
     lines: list[ProfitCostLine] = []
+    outbound_lines = match.get("outbound_lines") if match else None
+    if isinstance(outbound_lines, list) and len(outbound_lines) > 1:
+        state_ok = True
+        try:
+            from langex_pack_state import (
+                is_langex_pack_counted,
+                normalize_langex_pack_state,
+            )
+
+            state_ok = is_langex_pack_counted(
+                normalize_langex_pack_state(
+                    (match or {}).get("pack_state") or (match or {}).get("state")
+                )
+            )
+        except ImportError:
+            state_ok = True
+        if state_ok:
+            for item in outbound_lines:
+                if not isinstance(item, dict):
+                    continue
+                sku = str(item.get("local_sku") or "").strip()
+                if not sku:
+                    continue
+                try:
+                    pq = max(1, int(float(item.get("qty") or 1)))
+                except (TypeError, ValueError):
+                    pq = 1
+                lines.append(
+                    ProfitCostLine(
+                        part_sku=seller_sku or sku,
+                        local_sku=sku,
+                        physical_qty=pq,
+                    )
+                )
+            if lines:
+                display = "+".join(ln.local_sku for ln in lines if ln.local_sku)
+                physical_qty = sum(ln.physical_qty for ln in lines)
+                return lines, display, warehouse, order_qty, physical_qty
+
     if len(targets) == 1:
         part, phys_qty = targets[0]
         if tracked:

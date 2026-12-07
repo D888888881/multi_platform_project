@@ -1,15 +1,13 @@
-"""芯宏出库（美妆3号仓）：OMS 网页接口 list + detail（抓包 JWT token）。
+"""芯宏出库（美妆3号仓）。
 
-WMS `/v2/scmorder/OrderSearch` 无法用于 tracking→SKU 匹配，出库仅走 OMS 网页抓包。
+出库同步：**仅 WMS Open API** `POST /v2/scmorder/OrderSearch`（detailList 含 SKU/件数）。
 
-配置：
-  - `script/tiktok/file/芯宏OMS密钥.txt`（见 example）
-  - 环境变量 XINHONG_OMS_TOKEN（可选 XINHONG_OMS_COOKIES JSON）
-  - JWT 过期：F12 重新复制 token；或填 mobile/password/authCode 尝试自动登录
+配置：`script/tiktok/file/芯宏密钥.txt`（clientCode / secretId / secretKey）。
 
-接口：
-  - POST oms.xhsnw.com/.../proxy/list       按日期列出库单 → tracking_number
-  - POST oms.xhsnw.com/.../query/order/product  未映射卖家 SKU 时取 customerSku + realQty
+平台单号来自本地 OrderLine / ProfitOrder 日期窗 → 每批最多 20 单 OrderSearch；
+未命中时轮换 platformCode，**不再请求 OMS 网页**。
+
+下列 OMS 网页函数仍保留供商品主数据等模块使用，出库索引不再调用。
 """
 
 from __future__ import annotations
@@ -19,7 +17,6 @@ import os
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +57,10 @@ _OMS_SECRET_CANDIDATES = (
 
 _oms_token_lock = threading.Lock()
 _cached_oms_jwt: str | None = None
+
+OMS_HTTP_TIMEOUT = (15, 90)
+OMS_HTTP_RETRIES = 2
+OMS_HTTP_RETRY_BACKOFF_SEC = 1.5
 
 _BASE_HEADERS = {
     "accept": "application/json, text/plain, */*",
@@ -213,7 +214,7 @@ def login_oms_portal(*, force: bool = False, verbose: bool = True) -> str:
     resp = requests.post(
         OMS_LOGIN_URL,
         json={"mobile": mobile, "password": password, "authCode": auth_code},
-        timeout=(10, 40),
+        timeout=OMS_HTTP_TIMEOUT,
     )
     resp.raise_for_status()
     body = resp.json()
@@ -307,6 +308,62 @@ def _build_list_payload(
     return json.dumps(payload, separators=(",", ":"))
 
 
+def _oms_transport_retryable(exc: BaseException) -> bool:
+    if isinstance(
+        exc,
+        (
+            requests.Timeout,
+            requests.ConnectionError,
+            requests.exceptions.ChunkedEncodingError,
+        ),
+    ):
+        return True
+    return False
+
+
+def _oms_http_post(
+    url: str,
+    *,
+    headers: dict[str, str],
+    cookies: dict[str, str],
+    data: str,
+    label: str = "OMS",
+) -> requests.Response:
+    last: BaseException | None = None
+    short = url.split("/api/", 1)[-1][:48] if "/api/" in url else url[-48:]
+    for attempt in range(1, max(1, OMS_HTTP_RETRIES) + 1):
+        try:
+            response = requests.post(
+                url,
+                headers=headers,
+                cookies=cookies,
+                data=data,
+                timeout=OMS_HTTP_TIMEOUT,
+            )
+            if response.status_code >= 500 and attempt < OMS_HTTP_RETRIES:
+                delay = min(12.0, OMS_HTTP_RETRY_BACKOFF_SEC * attempt)
+                print(
+                    f"[芯宏-3号仓] {label} HTTP {response.status_code} ({short})，"
+                    f"{delay:.1f}s 后重试 ({attempt}/{OMS_HTTP_RETRIES})"
+                )
+                time.sleep(delay)
+                continue
+            response.raise_for_status()
+            return response
+        except Exception as exc:
+            if _oms_transport_retryable(exc) and attempt < OMS_HTTP_RETRIES:
+                last = exc
+                delay = min(12.0, OMS_HTTP_RETRY_BACKOFF_SEC * attempt)
+                print(
+                    f"[芯宏-3号仓] {label} 传输异常 {type(exc).__name__} ({short})，"
+                    f"{delay:.1f}s 后重试 ({attempt}/{OMS_HTTP_RETRIES})"
+                )
+                time.sleep(delay)
+                continue
+            raise
+    raise RuntimeError(f"芯宏 {label} 传输失败 ({short}): {last}") from last
+
+
 def _oms_post_json(
     url: str,
     payload: str | dict[str, Any],
@@ -316,25 +373,15 @@ def _oms_post_json(
     data = payload if isinstance(payload, str) else json.dumps(payload, separators=(",", ":"))
     headers = _load_oms_headers()
     cookies = _load_oms_cookies()
-    response = requests.post(
-        url,
-        headers=headers,
-        cookies=cookies,
-        data=data,
-        timeout=(10, 40),
+    response = _oms_http_post(
+        url, headers=headers, cookies=cookies, data=data, label="出库"
     )
-    response.raise_for_status()
     result = response.json()
     if _is_oms_auth_error(result) and retry_on_auth:
         headers = _load_oms_headers(force_refresh=True)
-        response = requests.post(
-            url,
-            headers=headers,
-            cookies=cookies,
-            data=data,
-            timeout=(10, 40),
+        response = _oms_http_post(
+            url, headers=headers, cookies=cookies, data=data, label="出库(刷新JWT)"
         )
-        response.raise_for_status()
         result = response.json()
     if _is_oms_auth_error(result):
         raise RuntimeError(f"芯宏 OMS 出库列表失败: {result}")
@@ -547,6 +594,38 @@ def _ship_qty_from_seller_sku(seller_sku: str) -> int:
         return 1
 
 
+def _seller_sku_from_oms_item(item: dict[str, Any]) -> str:
+    """列表行上的卖家 SKU（若有则可用于映射表短路，免打详情）。"""
+    for key in (
+        "seller_sku",
+        "sellerSku",
+        "shop_sku",
+        "shopSku",
+        "platform_sku",
+        "platformSku",
+        "sku_code",
+        "skuCode",
+        "merchant_sku",
+        "merchantSku",
+    ):
+        raw = item.get(key)
+        if raw:
+            s = str(raw).strip()
+            if s:
+                return s
+    products = item.get("products") or item.get("product_list") or item.get("items")
+    if isinstance(products, list) and products:
+        first = products[0]
+        if isinstance(first, dict):
+            for key in ("seller_sku", "sellerSku", "shop_sku", "shopSku"):
+                raw = first.get(key)
+                if raw:
+                    s = str(raw).strip()
+                    if s:
+                        return s
+    return ""
+
+
 def _resolve_outbound_products_from_oms_item(
     item: dict[str, Any],
     *,
@@ -557,12 +636,28 @@ def _resolve_outbound_products_from_oms_item(
     出库单 → [(local_sku, qty), ...]。
 
     - 卖家 SKU **已有映射**：不打详情 API；local=映射，件数=命名规则（MX-FHM03→3）
-    - **未映射**：打详情 API 取 customerSku + realQty
+    - 列表已带 **customerSku**：不打详情 API
+    - **未映射且无列表 SKU**：打详情 API 取 customerSku + realQty
     """
     seller = str(seller_sku or "").strip()
     mapped_local = _lookup_seller_mapped_local(seller, shop_id=shop_id)
     if seller and mapped_local:
         return [(mapped_local, _ship_qty_from_seller_sku(seller))]
+
+    list_sku = _local_sku_from_oms_list_item(item)
+    if list_sku:
+        embedded = _products_from_oms_list_item(item)
+        if embedded and _lines_have_real_qty(embedded):
+            lines = _normalize_outbound_product_lines(embedded)
+            if lines:
+                return lines
+        return [(list_sku, max(1, _coerce_product_qty(item)))]
+
+    embedded = _products_from_oms_list_item(item)
+    if embedded and _lines_have_real_qty(embedded):
+        lines = _normalize_outbound_product_lines(embedded)
+        if lines:
+            return lines
 
     outbound_code = item.get("outbound_order_code") or item.get("outboundOrderCode")
     if outbound_code:
@@ -573,12 +668,6 @@ def _resolve_outbound_products_from_oms_item(
                 return lines
         except requests.RequestException:
             pass
-
-    embedded = _products_from_oms_list_item(item)
-    if embedded and _lines_have_real_qty(embedded):
-        lines = _normalize_outbound_product_lines(embedded)
-        if lines:
-            return lines
 
     if outbound_code:
         return []
@@ -643,6 +732,8 @@ def _oms_entry_from_item(
     if not tracking_id:
         return None
     seller = str(seller_sku or preferred_local_sku or "").strip()
+    if not seller:
+        seller = _seller_sku_from_oms_item(item)
     product_lines = _resolve_outbound_products_from_oms_item(
         item, seller_sku=seller, shop_id=shop_id
     )
@@ -709,27 +800,46 @@ def fetch_outbound_items_by_platform_order(
     *,
     verbose: bool = False,
 ) -> list[dict[str, Any]]:
-    """按 TikTok 平台单号查芯宏 OMS 出库列表。"""
+    """按 TikTok 平台单号查芯宏出库（WMS OrderSearch）。"""
+    _ = start_time, end_time
     code = str(platform_order_id or "").strip()
     if not code:
         return []
-    for code_key in _PLATFORM_ORDER_CODE_KEYS:
-        try:
-            result = _oms_post_json(
-                LIST_URL,
-                _build_list_payload(
-                    1, 50, start_time, end_time, code_key=code_key, code_value=code
-                ),
-            )
-        except requests.RequestException:
-            continue
-        data = result.get("data") or {}
-        items = data.get("list") or []
-        if items:
+    from xinhong_open_api import (
+        PLATFORM_CODE_FALLBACKS,
+        fetch_xinhong_outbound_by_platform_orders,
+    )
+
+    for platform_code in PLATFORM_CODE_FALLBACKS:
+        entries = fetch_xinhong_outbound_by_platform_orders(
+            [code],
+            platform_code=platform_code,
+            verbose=verbose,
+        )
+        if entries:
             if verbose:
-                print(f"[芯宏-3号仓] 平台单 {code} ({code_key}) 命中 {len(items)} 条")
-            return items
+                print(
+                    f"[芯宏-3号仓] 平台单 {code} OrderSearch 命中 "
+                    f"{len(entries)} 条 ({platform_code})"
+                )
+            return [_api_entry_as_list_row(e) for e in entries]
     return []
+
+
+def _api_entry_as_list_row(entry: dict[str, Any]) -> dict[str, Any]:
+    """OrderSearch 解析条目 → 兼容旧 OMS list 字段名。"""
+    state = str(entry.get("pack_state") or entry.get("state") or "").strip()
+    return {
+        "tracking_number": entry.get("tracking_id"),
+        "trackingNumber": entry.get("tracking_id"),
+        "platform_order_code": entry.get("platform_order_code") or entry.get("order_no"),
+        "platformOrderCode": entry.get("platform_order_code") or entry.get("order_no"),
+        "outbound_order_code": entry.get("outbound_order_code"),
+        "outboundOrderCode": entry.get("outbound_order_code"),
+        "outbound_order_status_name": state,
+        "local_sku": entry.get("local_sku"),
+        "customer_sku": entry.get("local_sku"),
+    }
 
 
 def enrich_index_with_platform_orders(
@@ -740,31 +850,34 @@ def enrich_index_with_platform_orders(
     *,
     verbose: bool = False,
 ) -> list[dict[str, Any]]:
-    """毛利重算：按 TikTok 订单号补拉芯宏出库（含 realQty）。"""
+    """毛利重算：在已拉取的出库索引上按 TikTok 平台单号本地匹配（不再逐单查 OMS）。"""
     from langex_pack_state import merge_pack_entries_into_index, pack_index_row
 
     entries: list[dict[str, Any]] = []
     seen_orders: set[str] = set()
     for hint in order_hints:
         code = str(hint.get("order_id") or hint.get("main_order_id") or "").strip()
-        seller = str(hint.get("seller_sku") or hint.get("sku") or "").strip()
         if not code or code in seen_orders:
             continue
         seen_orders.add(code)
-        items = fetch_outbound_items_by_platform_order(
-            code, start_time, end_time, verbose=verbose
-        )
-        for item in items:
-            entry = _oms_entry_from_item(
-                item,
-                seller_sku=seller,
-                shop_id=str(hint.get("shop_id") or "").strip(),
-            )
-            if not entry:
-                continue
-            if not entry.get("order_no"):
-                entry["order_no"] = code
-            entries.append(entry)
+        hit = index.get(code)
+        if not hit:
+            from outbound_tracking import normalize_tracking_id
+
+            code_n = normalize_tracking_id(code)
+            if code_n:
+                hit = index.get(code_n)
+        if not hit:
+            if verbose:
+                print(
+                    f"[芯宏-3号仓] 平台单 {code} 未在增量出库索引中命中"
+                    "（请先拉取近端出库列表）"
+                )
+            continue
+        entry = dict(hit)
+        if not entry.get("order_no"):
+            entry["order_no"] = code
+        entries.append(entry)
     if entries:
         merge_pack_entries_into_index(index, entries, overwrite=True)
         for entry in entries:
@@ -772,7 +885,9 @@ def enrich_index_with_platform_orders(
             if oid:
                 index[oid] = pack_index_row(entry)
         if verbose:
-            print(f"[芯宏-3号仓] 平台单补拉 {len(seen_orders)} 单 → 索引条目 {len(entries)}")
+            print(
+                f"[芯宏-3号仓] 平台单本地匹配 {len(seen_orders)} 单 → 命中 {len(entries)} 条"
+            )
     return entries
 
 
@@ -861,6 +976,79 @@ def _parse_xinhong_oms_pack_state(item: dict[str, Any]) -> str:
     return ""
 
 
+def _merge_order_search_entry(
+    item: dict[str, Any],
+    api_entry: dict[str, Any],
+) -> dict[str, Any]:
+    entry = dict(api_entry)
+    tid = str(
+        item.get("tracking_number")
+        or item.get("trackingNumber")
+        or entry.get("tracking_id")
+        or ""
+    ).strip()
+    if tid:
+        entry["tracking_id"] = tid
+    list_state = _parse_xinhong_oms_pack_state(item)
+    if list_state:
+        entry["pack_state"] = list_state
+        entry["state"] = list_state
+    platform_order = _platform_order_from_oms_item(item)
+    if platform_order:
+        entry["order_no"] = platform_order
+    code = item.get("outbound_order_code") or item.get("outboundOrderCode")
+    if code:
+        entry["outbound_order_code"] = code
+    return entry
+
+
+def _order_search_index_by_platform(
+    items: list[dict[str, Any]],
+    *,
+    verbose: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """从 OMS 列表收集平台单号 → WMS OrderSearch（含 detailList）。"""
+    codes: list[str] = []
+    seen: set[str] = set()
+    default_platform = "TikTok"
+    for item in items:
+        po = _platform_order_from_oms_item(item)
+        if not po or po in seen:
+            continue
+        seen.add(po)
+        codes.append(po)
+    if not codes:
+        return {}
+    try:
+        from xinhong_open_api import (
+            DEFAULT_PLATFORM_CODE,
+            fetch_xinhong_outbound_by_platform_orders,
+        )
+    except ImportError:
+        return {}
+
+    by_platform: dict[str, dict[str, Any]] = {}
+    try:
+        rows = fetch_xinhong_outbound_by_platform_orders(
+            codes,
+            platform_code=DEFAULT_PLATFORM_CODE,
+            verbose=verbose,
+        )
+    except Exception as exc:
+        if verbose:
+            print(f"[芯宏-3号仓] OrderSearch 批量失败，回退 OMS detail: {exc}")
+        return {}
+    for row in rows:
+        po = str(row.get("platform_order_code") or row.get("order_no") or "").strip()
+        if po:
+            by_platform[po] = row
+    if verbose and codes:
+        print(
+            f"[芯宏-3号仓] OrderSearch 平台单 {len(codes)} → 命中 {len(by_platform)}"
+        )
+    return by_platform
+
+
 def fetch_xinhong_outbound_oms_index(
     start_time: str,
     end_time: str,
@@ -869,28 +1057,9 @@ def fetch_xinhong_outbound_oms_index(
     detail_workers: int = DETAIL_WORKERS,
     verbose: bool = True,
 ) -> list[dict[str, Any]]:
-    """OMS 网页：按日期列出库单 → tracking（JWT 过期时尝试自动登录）。"""
-    items = fetch_all_outbound_list(
-        start_time,
-        end_time,
-        page_size=page_size,
-        verbose=verbose,
-    )
-    entries: list[dict[str, Any]] = []
-
-    def _build_entry(item: dict[str, Any]) -> dict[str, Any] | None:
-        return _oms_entry_from_item(item)
-
-    with ThreadPoolExecutor(max_workers=detail_workers) as executor:
-        futures = [executor.submit(_build_entry, item) for item in items]
-        for future in as_completed(futures):
-            entry = future.result()
-            if entry:
-                entries.append(entry)
-
-    if verbose:
-        print(f"[芯宏-3号仓] OMS 解析完成，有效 tracking 匹配 {len(entries)} 条")
-    return entries
+    """兼容旧名；实际走 WMS OrderListPage（见 fetch_xinhong_outbound_index）。"""
+    _ = page_size, detail_workers
+    return fetch_xinhong_outbound_index(start_time, end_time, verbose=verbose)
 
 
 def fetch_xinhong_outbound_index(
@@ -901,14 +1070,26 @@ def fetch_xinhong_outbound_index(
     detail_workers: int = DETAIL_WORKERS,
     verbose: bool = True,
 ) -> list[dict[str, Any]]:
-    """OMS 网页：tracking_id → local_sku（customerSku）。"""
-    return fetch_xinhong_outbound_oms_index(
+    """WMS OrderListPage + 可选 OrderSearch 补查；detailList → local_sku，不走 OMS 网页。"""
+    _ = page_size, detail_workers
+    from xinhong_open_api import fetch_xinhong_outbound_for_window
+
+    entries, _missed = fetch_xinhong_outbound_for_window(
         start_time,
         end_time,
-        page_size=page_size,
-        detail_workers=detail_workers,
         verbose=verbose,
     )
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        local = _resolve_entry_local_sku(str(entry.get("local_sku") or ""))
+        if not local:
+            continue
+        row = dict(entry)
+        row["local_sku"] = local
+        if row.get("pack_state"):
+            row["state"] = row["pack_state"]
+        out.append(row)
+    return out
 
 
 __all__ = [

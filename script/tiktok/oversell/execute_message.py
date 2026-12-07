@@ -22,7 +22,7 @@ def execute_oversell_message(
 
     from . import config as cfg
     from .feishu_notify import notify_inventory_result
-    from .inventory_zero import execute_allocate_and_zero
+    from .inventory_zero import execute_allocate_and_zero, inventory_adjust_terminal_ok
     from .messages import refresh_message_plan_before_execute
     from .rule_settings import ensure_runtime_config
 
@@ -39,6 +39,17 @@ def execute_oversell_message(
     status = str(getattr(msg, "status", "") or "")
     if status in {"executed", "dismissed"}:
         return {"ok": False, "error": f"message already {status}"}
+
+    if auto:
+        from .messages import message_fresh_for_auto_execute
+
+        fresh_ok, fresh_reason = message_fresh_for_auto_execute(msg)
+        if not fresh_ok:
+            return {
+                "ok": False,
+                "error": f"auto_execute_blocked:{fresh_reason}",
+                "skipped_auto": True,
+            }
 
     def _emit(ev: dict) -> None:
         if progress_callback:
@@ -67,6 +78,10 @@ def execute_oversell_message(
     adj_meta = dict(log_meta or {})
     adj_meta.setdefault("message_id", int(getattr(msg, "id", 0) or 0) or None)
     adj_meta.setdefault("trigger", "oversell_loop" if auto else "portal")
+    adj_meta.setdefault(
+        "action_code",
+        str(getattr(msg, "action_code", "") or "allocate")[:32],
+    )
     try:
         result = execute_allocate_and_zero(
             msg.local_sku,
@@ -81,6 +96,7 @@ def execute_oversell_message(
         result = {"ok": False, "error": str(e), "dry_run": bool(dry_run)}
 
     result = dict(result or {})
+    result["action_code"] = str(getattr(msg, "action_code", "") or "")
     result["auto_executed"] = bool(auto)
     result["dry_run"] = bool(dry_run)
     if plan_meta.get("refreshed"):
@@ -100,22 +116,40 @@ def execute_oversell_message(
     }
     msg.payload = payload
     msg.updated_at = timezone.now()
-    if result.get("ok"):
+    terminal_ok = inventory_adjust_terminal_ok(result)
+    if terminal_ok:
+        payload.pop("auto_adjust_blocked", None)
+        payload.pop("auto_adjust_block_reason", None)
+        payload.pop("auto_adjust_blocked_at", None)
         msg.status = msg.ST_EXECUTED
         msg.executed_at = timezone.now()
+        msg.payload = payload
         msg.save(update_fields=["status", "payload", "updated_at", "executed_at"])
     else:
         msg.status = msg.ST_FAILED
         msg.save(update_fields=["status", "payload", "updated_at"])
+        if auto:
+            from .messages import set_message_auto_adjust_blocked
+
+            set_message_auto_adjust_blocked(
+                msg,
+                reason=str(result.get("error") or "auto_execute_failed"),
+            )
 
     # 飞书：自动执行时推送；人工确认也可推（有配置就发）
     kept_n = len(result.get("kept") or [])
     zero_n = len(result.get("zeroed") or result.get("to_zero") or [])
-    detail = (
-        f"汇总: 保留链接 {kept_n} · 调零 {zero_n}"
-        if result.get("ok")
-        else f"错误: {result.get('error') or '未知'}"
-    )
+    if result.get("ok"):
+        detail = f"汇总: 保留链接 {kept_n} · 调零 {zero_n}"
+    elif result.get("partial_success"):
+        detail = (
+            f"部分成功: API 成功 {int(result.get('success_api_count') or 0)} 条 · "
+            f"失败 {int(result.get('failed_api_count') or 0)} 条 · "
+            f"保留 {kept_n} · 调零 {zero_n} · "
+            f"{result.get('error') or '见失败原因'}"
+        )
+    else:
+        detail = f"错误: {result.get('error') or '未知'}"
     try:
         feishu = notify_inventory_result(
             local_sku=str(msg.local_sku or ""),
@@ -127,6 +161,7 @@ def execute_oversell_message(
             payload=payload,
             result=result,
             message_id=int(getattr(msg, "id", 0) or 0) or None,
+            auto=bool(auto),
         )
         payload["feishu_notify"] = feishu
         msg.payload = payload

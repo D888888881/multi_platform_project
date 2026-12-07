@@ -13,7 +13,7 @@ const error = ref<string | null>(null)
 const shops = ref<Array<{ shop_id: string; shop_name: string }>>([])
 
 const shopFilter = ref('')
-const actionKindFilter = ref<'replenish' | 'zero' | ''>('')
+const actionCodeFilter = ref('')
 const localSkuDraft = ref('')
 const sellerSkuDraft = ref('')
 const productIdDraft = ref('')
@@ -32,7 +32,7 @@ async function load() {
       local_sku: localSku.value || undefined,
       seller_sku: sellerSku.value || undefined,
       product_id: productId.value || undefined,
-      action_kind: actionKindFilter.value || undefined,
+      action_code: actionCodeFilter.value || undefined,
     })
     items.value = data.items
     total.value = data.total
@@ -80,6 +80,11 @@ const ACTION_LABELS: Record<string, string> = {
   bulk_set: '批量设库存',
 }
 
+const ACTION_OPTIONS = Object.entries(ACTION_LABELS).map(([code, label]) => ({
+  code,
+  label,
+}))
+
 function actionLabel(row: InventoryAdjustLogRow) {
   return ACTION_LABELS[row.action_code] || row.action_code || '—'
 }
@@ -87,15 +92,16 @@ function actionLabel(row: InventoryAdjustLogRow) {
 function actionClass(row: InventoryAdjustLogRow) {
   if (row.action_code === 'replenish') return 'act-replenish'
   if (['zero_one', 'zero_empty', 'allocate'].includes(row.action_code)) return 'act-zero'
+  if (['manual_one', 'bulk_set'].includes(row.action_code)) return 'act-manual'
   return 'act-other'
 }
 
-watch(shopFilter, () => {
+watch(actionCodeFilter, () => {
   page.value = 1
   void load()
 })
 
-watch(actionKindFilter, () => {
+watch(shopFilter, () => {
   page.value = 1
   void load()
 })
@@ -118,7 +124,7 @@ onMounted(() => {
         <p class="hero-desc">
           记录每一次被调整的 TikTok 商品链接
           <span class="dot">·</span>
-          可按「补货 / 库存调零」筛选查看
+          可按操作类型、店铺与 SKU 筛选查看
         </p>
       </div>
       <button type="button" class="btn btn-sm btn-primary" :disabled="loading" @click="load()">
@@ -136,10 +142,11 @@ onMounted(() => {
         </div>
         <div class="filters">
           <label class="field compact">
-            <select v-model="actionKindFilter" aria-label="按操作类型筛选">
+            <select v-model="actionCodeFilter" aria-label="按操作类型筛选">
               <option value="">全部操作</option>
-              <option value="replenish">补货</option>
-              <option value="zero">库存调零</option>
+              <option v-for="opt in ACTION_OPTIONS" :key="opt.code" :value="opt.code">
+                {{ opt.label }}
+              </option>
             </select>
           </label>
           <label class="field compact">
@@ -452,6 +459,11 @@ th {
 .action-tag.act-zero {
   background: rgba(239, 68, 68, 0.12);
   color: #b91c1c;
+}
+
+.action-tag.act-manual {
+  background: rgba(99, 102, 241, 0.12);
+  color: #4338ca;
 }
 
 .action-tag.act-other {

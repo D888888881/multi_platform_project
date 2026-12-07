@@ -541,6 +541,18 @@ def upsert_tracking_map(tracking_id: str, local_sku: str, source: str = "langex"
     )
 
 
+_TRACKING_SOURCE_RANK = {
+    "langex": 30,
+    "lingxing": 20,
+    "xinhong": 10,
+}
+
+
+def _tracking_source_rank(source: str | None) -> int:
+    key = str(source or "").strip().lower()
+    return _TRACKING_SOURCE_RANK.get(key, 0)
+
+
 def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
     if not rows:
         return 0
@@ -570,6 +582,11 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
             except (TypeError, ValueError):
                 outbound_qty = None
         prev = merged.get(tid)
+        new_source = str(r.get("source") or "langex")
+        if prev is not None and _tracking_source_rank(new_source) < _tracking_source_rank(
+            prev.get("source")
+        ):
+            continue
         # 同 tracking 后写覆盖；若新行无 state 则保留已有 state
         if prev is not None and not pack_state and prev.get("pack_state"):
             pack_state = prev["pack_state"]
@@ -578,7 +595,7 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
         merged[tid] = {
             "tracking_id": tid,
             "local_sku": sku,
-            "source": str(r.get("source") or "langex"),
+            "source": new_source,
             "pack_state": pack_state,
             "outbound_qty": outbound_qty,
         }
@@ -593,6 +610,7 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
     to_update: list[MapTracking] = []
     for tid, r in merged.items():
         obj = existing.get(tid)
+        new_rank = _tracking_source_rank(r.get("source"))
         if obj is None:
             row = MapTracking(
                 tracking_id=tid,
@@ -605,6 +623,10 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
                 row.outbound_qty = r.get("outbound_qty")
             to_create.append(row)
         else:
+            old_rank = _tracking_source_rank(obj.source)
+            if new_rank < old_rank:
+                # 低优先级来源（如芯宏）不得覆盖蓝舸/领星已确认的 tracking
+                continue
             obj.local_sku = r["local_sku"]
             obj.source = r["source"]
             if r["pack_state"]:
@@ -819,6 +841,8 @@ def list_pending_order_maps(
             "tracking_id",
             "local_sku",
             "status",
+            "create_date",
+            "paid_at",
         )
     )
 
@@ -933,10 +957,48 @@ def count_active_pending_maps() -> int:
     return len(list_pending_order_maps(for_outbound=True))
 
 
+def pending_outbound_row_recent(row: dict[str, Any], *, max_days: int) -> bool:
+    """待映射行是否在近期（create_date 或 paid_at）。"""
+    from datetime import date, timedelta
+
+    span = max(1, int(max_days))
+    cutoff = date.today() - timedelta(days=span - 1)
+    for field in ("create_date", "paid_at"):
+        raw = str(row.get(field) or "").replace("/", "-").strip()
+        day = raw[:10] if len(raw) >= 10 else ""
+        if not day:
+            continue
+        try:
+            if date.fromisoformat(day) >= cutoff:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def count_recent_pending_outbound(*, max_days: int | None = None) -> int:
+    from . import config as cfg
+
+    span = int(max_days if max_days is not None else cfg.PENDING_OUTBOUND_RECENT_DAYS)
+    rows = list_pending_order_maps(for_outbound=True)
+    return sum(1 for r in rows if pending_outbound_row_recent(r, max_days=span))
+
+
 def list_platform_order_ids_between(start_time: str, end_time: str) -> list[str]:
     """日期窗口内 TikTok 平台单号（去重），供芯宏 WMS OrderSearch 出库匹配。"""
+    return list_platform_order_ids_for_xinhong_outbound(start_time, end_time)
+
+
+def list_platform_order_ids_for_xinhong_outbound(
+    start_time: str,
+    end_time: str,
+) -> list[str]:
+    """
+    芯宏 OrderSearch 用的 TikTok 平台单号集合：
+    OrderLine create_date / paid_at、ProfitOrder create_date 窗口内去重。
+    """
     setup_django()
-    from oversell_app.models import OrderLine
+    from oversell_app.models import OrderLine, ProfitOrder
 
     from . import config as cfg
 
@@ -944,20 +1006,38 @@ def list_platform_order_ids_between(start_time: str, end_time: str) -> list[str]
     end_d = str(end_time or "")[:10]
     if not start_d or not end_d:
         return []
+    seen: set[str] = set()
+    out: list[str] = []
+
+    def _add(oid: Any) -> None:
+        s = str(oid or "").strip()
+        if not s or s in seen:
+            return
+        seen.add(s)
+        out.append(s)
+
     qs = OrderLine.objects.filter(
         create_date__gte=start_d,
         create_date__lte=end_d,
     ).exclude(order_id="")
     if cfg.CANCELLED_STATUSES:
         qs = qs.exclude(status__in=list(cfg.CANCELLED_STATUSES))
-    seen: set[str] = set()
-    out: list[str] = []
     for oid in qs.values_list("order_id", flat=True).iterator():
-        s = str(oid or "").strip()
-        if not s or s in seen:
-            continue
-        seen.add(s)
-        out.append(s)
+        _add(oid)
+
+    paid_qs = OrderLine.objects.exclude(order_id="").exclude(paid_at="")
+    for oid, paid_at in paid_qs.values_list("order_id", "paid_at").iterator():
+        pd = str(paid_at or "").replace("/", "-")[:10]
+        if pd and start_d <= pd <= end_d:
+            _add(oid)
+
+    po_qs = ProfitOrder.objects.filter(
+        create_date__gte=start_d,
+        create_date__lte=end_d,
+    ).exclude(order_id="")
+    for oid in po_qs.values_list("order_id", flat=True).iterator():
+        _add(oid)
+
     return out
 
 
@@ -1064,6 +1144,17 @@ def stock_avail_map() -> dict[str, int]:
     from oversell_app.models import StockSnapshot
 
     return {r.local_sku: int(r.avail or 0) for r in StockSnapshot.objects.all()}
+
+
+def langex_avail_map() -> dict[str, int]:
+    setup_django()
+    from oversell_app.models import StockSnapshot
+
+    return {
+        str(r.local_sku or "").strip(): int(r.langex_avail or 0)
+        for r in StockSnapshot.objects.all()
+        if str(r.local_sku or "").strip()
+    }
 
 
 def upsert_sku_metrics(m: Any) -> None:
