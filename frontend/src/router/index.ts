@@ -30,6 +30,7 @@ import StockoutLogs from '../pages/tiktok/StockoutLogs.vue'
 import AdjustmentLogs from '../pages/tiktok/AdjustmentLogs.vue'
 import ShopManage from '../pages/tiktok/ShopManage.vue'
 import Leaderboard from '../pages/tiktok/Leaderboard.vue'
+import SellingPrice from '../pages/tiktok/SellingPrice.vue'
 import Approvals from '../pages/Approvals.vue'
 import RegistrationApprovalsHistory from '../pages/RegistrationApprovalsHistory.vue'
 import Users from '../pages/Users.vue'
@@ -100,6 +101,12 @@ export const router = createRouter({
           name: 'tiktok-leaderboard',
           component: Leaderboard,
           meta: { title: '今日榜单', platform: 'tiktok' },
+        },
+        {
+          path: 'selling-price',
+          name: 'tiktok-selling-price',
+          component: SellingPrice,
+          meta: { title: '限价管理', platform: 'tiktok' },
         },
         {
           path: 'oversell',

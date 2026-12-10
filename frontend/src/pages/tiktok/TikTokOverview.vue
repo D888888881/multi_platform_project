@@ -198,6 +198,8 @@ let ageDetailQTimer: ReturnType<typeof setTimeout> | null = null
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let visHandler: (() => void) | null = null
+/** 避免 KeepAlive 返回时立刻重打整页接口 */
+let lastSoftLoadAt = 0
 let detailRangeTimer: ReturnType<typeof setTimeout> | null = null
 let detailSkuTimer: ReturnType<typeof setTimeout> | null = null
 let detailSyncing = false
@@ -557,7 +559,7 @@ async function load(silent = false) {
   const bizDate = selectedDate.value || mexicoTodayStr.value || mexicoToday()
   void loadInventoryKpis()
   try {
-    const data = await api.homeShopStats({ date: bizDate })
+    const data = await api.homeShopStats({ date: bizDate, include_trend: false })
     date.value = data.date
     if (data.mexico_today) mexicoTodayStr.value = data.mexico_today
     if (!bizDateManual.value && data.mexico_today) {
@@ -567,6 +569,7 @@ async function load(silent = false) {
     }
     items.value = data.items
     totals.value = { ...totals.value, ...data.totals }
+    lastSoftLoadAt = Date.now()
     // 趋势/运营业绩依赖业务日，须在 date 同步后再拉，避免用到过期 date
     void Promise.all([
       loadTrend(),
@@ -2004,8 +2007,15 @@ onActivated(() => {
       return
     }
   }
-  if (items.value.length && isTodayView.value) void load(true)
-  else if (items.value.length === 0) void load()
+  if (items.value.length === 0) {
+    void load()
+  } else if (isTodayView.value) {
+    const now = Date.now()
+    if (now - lastSoftLoadAt > 60_000) {
+      lastSoftLoadAt = now
+      void load(true)
+    }
+  }
   openDetailFromRoute()
 })
 watch(isTodayView, (today) => {

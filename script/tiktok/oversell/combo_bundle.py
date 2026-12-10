@@ -310,8 +310,9 @@ class ComboBundleIndex:
 
     def _build(self) -> None:
         _setup_django()
-        from oversell_app.models import MapSellerSku, OrderLine, ShopListingSku
+        from oversell_app.models import MapSellerSku, ShopListingSku
 
+        # 目录 + 映射已覆盖组合卖家 SKU；不再扫 OrderLine（icontains 全表偏慢）
         sellers: set[str] = set()
         for raw in (
             ShopListingSku.objects.filter(seller_sku__icontains="ZH-(")
@@ -325,15 +326,6 @@ class ComboBundleIndex:
             MapSellerSku.objects.filter(seller_sku__icontains="ZH-(")
             .values_list("seller_sku", flat=True)
             .distinct()
-        ):
-            s = str(raw or "").strip()
-            if s:
-                sellers.add(s)
-        for raw in (
-            OrderLine.objects.filter(seller_sku__icontains="ZH-(")
-            .exclude(seller_sku="")
-            .values_list("seller_sku", flat=True)
-            .distinct()[:5000]
         ):
             s = str(raw or "").strip()
             if s:

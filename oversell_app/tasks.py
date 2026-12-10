@@ -778,6 +778,39 @@ def oversell_run_once(self) -> dict:
     }
 
 
+@shared_task(
+    name="oversell.selling_price_sync",
+    bind=True,
+    ignore_result=False,
+    soft_time_limit=20 * 60,
+    time_limit=25 * 60,
+)
+def selling_price_sync_task(self, which: str = "all") -> dict:
+    """同步飞书限价表 / 物流表（可被 Beat 或门户触发）。"""
+    from oversell.selling_price.sync import (
+        sync_all,
+        sync_logistics_from_feishu,
+        sync_price_from_feishu,
+    )
+
+    which_n = str(which or "all").strip().lower()
+    logger.info("[selling_price] sync start which=%s task_id=%s", which_n, self.request.id)
+    try:
+        if which_n == "price":
+            out = {"ok": False, "price": sync_price_from_feishu(updated_by="celery")}
+            out["ok"] = bool(out["price"].get("ok"))
+        elif which_n == "logistics":
+            out = {"ok": False, "logistics": sync_logistics_from_feishu()}
+            out["ok"] = bool(out["logistics"].get("ok"))
+        else:
+            out = sync_all(updated_by="celery")
+        logger.info("[selling_price] sync done ok=%s", out.get("ok"))
+        return out
+    except Exception:
+        logger.exception("[selling_price] sync failed")
+        raise
+
+
 CATALOG_LOCK_KEY = "oversell:product_catalog:lock"
 CATALOG_LOCK_TTL_SECONDS = 90 * 60
 

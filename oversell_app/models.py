@@ -1479,3 +1479,110 @@ class FeishuDirectoryCache(models.Model):
         obj, _ = cls.objects.get_or_create(pk=1)
         return obj
 
+
+class SkuSellingPriceLimit(models.Model):
+    """飞书定价表同步的 SKU 销售限价（对比订单成交价用）。"""
+
+    SOURCE_FEISHU = "feishu"
+    SOURCE_UPLOAD = "upload"
+    SOURCE_PORTAL = "portal"
+    SOURCE_CHOICES = (
+        (SOURCE_FEISHU, "飞书"),
+        (SOURCE_UPLOAD, "上传"),
+        (SOURCE_PORTAL, "门户"),
+    )
+
+    local_sku = models.CharField(max_length=128, primary_key=True)
+    multi_sku = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    tk_sku = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    supplier_sku = models.CharField(max_length=128, blank=True, default="")
+    product_name = models.CharField(max_length=512, blank=True, default="")
+    project_group = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    status = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    in_transit_qty = models.IntegerField(null=True, blank=True)
+    selling_price_mxn = models.FloatField(null=True, blank=True, db_index=True)
+    cost_cny = models.FloatField(null=True, blank=True)
+    source = models.CharField(
+        max_length=16, blank=True, default=SOURCE_FEISHU, choices=SOURCE_CHOICES
+    )
+    row_hash = models.CharField(max_length=64, blank=True, default="")
+    synced_at = models.DateTimeField(null=True, blank=True)
+    # 仅当销售限价数值变化时刷新（手工改价 / 飞书价变）
+    price_changed_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    updated_by = models.CharField(max_length=64, blank=True, default="")
+    updated_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "oversell_sku_selling_price_limit"
+        indexes = [
+            models.Index(fields=["project_group", "status"]),
+            models.Index(fields=["-synced_at"]),
+            models.Index(fields=["-price_changed_at"]),
+        ]
+        ordering = ["local_sku"]
+
+    def __str__(self) -> str:
+        return f"{self.local_sku}={self.selling_price_mxn}"
+
+
+class SkuLogisticsShipment(models.Model):
+    """飞书出货明细：起飞/开船 → 预计到货（默认 +2 个月）。"""
+
+    id = models.BigAutoField(primary_key=True)
+    local_sku = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    raw_sku = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    product_name = models.CharField(max_length=512, blank=True, default="")
+    batch_date = models.DateField(null=True, blank=True, db_index=True)
+    depart_at = models.DateField(null=True, blank=True, db_index=True)
+    eta_at = models.DateField(null=True, blank=True, db_index=True)
+    eta_from_sheet = models.DateField(null=True, blank=True)
+    eta_is_default = models.BooleanField(default=True)
+    qty = models.FloatField(null=True, blank=True)
+    piece_qty = models.FloatField(null=True, blank=True)
+    weight_kg = models.FloatField(null=True, blank=True)
+    volume_m3 = models.FloatField(null=True, blank=True)
+    remark = models.CharField(max_length=512, blank=True, default="")
+    source = models.CharField(max_length=16, blank=True, default="feishu")
+    feishu_row_key = models.CharField(max_length=128, blank=True, default="", unique=True)
+    synced_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "oversell_sku_logistics_shipment"
+        indexes = [
+            models.Index(fields=["local_sku", "eta_at"]),
+            models.Index(fields=["depart_at"]),
+            models.Index(fields=["-synced_at"]),
+        ]
+        ordering = ["-depart_at", "-id"]
+
+    def __str__(self) -> str:
+        return f"{self.local_sku or self.raw_sku} depart={self.depart_at}"
+
+
+class SellingPriceSyncState(models.Model):
+    """限价/物流飞书同步水位（按 source_key 分表）。"""
+
+    KEY_PRICE = "price"
+    KEY_LOGISTICS = "logistics"
+
+    source_key = models.CharField(max_length=32, primary_key=True)
+    spreadsheet_token = models.CharField(max_length=128, blank=True, default="")
+    sheet_id = models.CharField(max_length=64, blank=True, default="")
+    last_ok = models.BooleanField(default=False)
+    last_started_at = models.DateTimeField(null=True, blank=True)
+    last_finished_at = models.DateTimeField(null=True, blank=True)
+    last_row_count = models.IntegerField(default=0)
+    last_upserted = models.IntegerField(default=0)
+    last_error = models.CharField(max_length=1024, blank=True, default="")
+    last_stats = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "oversell_selling_price_sync_state"
+
+    def __str__(self) -> str:
+        return f"SellingPriceSync[{self.source_key}] ok={self.last_ok}"
+

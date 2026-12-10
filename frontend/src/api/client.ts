@@ -501,6 +501,181 @@ export type Sku360Data = {
   stockout_open: boolean
 }
 
+export type SellingPriceRow = {
+  local_sku: string
+  cost_id?: number | null
+  image_url?: string
+  multi_sku?: string
+  tk_sku?: string
+  product_name: string
+  project_group: string
+  product_tag?: string
+  spu?: string
+  spu_name?: string
+  status: string
+  weight_kg?: number
+  length_cm?: number
+  width_cm?: number
+  height_cm?: number
+  size_cm?: string
+  pack_info?: string
+  selling_price_mxn: number | null
+  pre_sale_price_mxn: number | null
+  cost_cny?: number | null
+  headway_cny?: number | null
+  in_transit_qty?: number | null
+  avail: number | null
+  lock_qty?: number
+  broken?: number
+  over_age_qty?: number
+  stock_age_days?: number | null
+  storage_fee_today?: number | null
+  sold_yesterday?: number | null
+  sold_7d: number | null
+  sold_14d: number | null
+  daily_sales_7d?: Array<{ date: string; qty: number }>
+  trend_7d?: number[]
+  arrival_14d_qty?: number
+  latest_arrival_date?: string | null
+  forecast_7d?: number | null
+  sales_tag?: string
+  days_left?: number | null
+  depart_at?: string | null
+  eta_at?: string | null
+  eta_is_default?: boolean
+  listing_count: number
+  low_count: number
+  high_count: number
+  priced_link_count: number
+  price_changed_at?: string | null
+  price_synced_at?: string | null
+  batch_count?: number
+  open_batch_count?: number
+  next_batch_qty?: number
+  logistics_in_transit_qty?: number
+  source?: string
+}
+
+export type SellingPriceShopRow = {
+  shop_id: string
+  shop_name?: string
+  team?: string
+  team_label?: string
+  seller_sku?: string
+  product_title?: string
+  status: 'listed' | 'missing' | string
+}
+
+export type SellingPriceShopsData = {
+  ok?: boolean
+  local_sku?: string
+  listed_shops?: SellingPriceShopRow[]
+  missing_shops?: SellingPriceShopRow[]
+  shops?: SellingPriceShopRow[]
+  listed_shop_count?: number
+  missing_shop_count?: number
+  bound_shop_count?: number
+  community_avail?: number | null
+  days_left?: number | null
+  reason?: string
+  actionable?: boolean
+  error?: string
+  team?: string
+}
+
+export type SellingPriceSyncState = {
+  source_key: string
+  last_ok: boolean
+  last_error: string
+  last_finished_at: string | null
+  last_upserted: number
+  last_row_count: number
+  last_stats?: Record<string, unknown>
+}
+
+export type SellingPriceSyncPayload = {
+  price: SellingPriceSyncState
+  logistics: SellingPriceSyncState
+  eta_months: number
+  order_lookback_days: number
+  pre_sale_divisor: number
+}
+
+export type SellingPriceListData = {
+  items: SellingPriceRow[]
+  total: number
+  priced_total?: number
+  page: number
+  page_size: number
+  day_keys?: string[]
+  filter_options: {
+    project_groups: string[]
+    product_tags?: string[]
+    statuses: string[]
+  }
+  sync: SellingPriceSyncPayload
+}
+
+export type SellingPriceLinkRow = {
+  shop_id: string
+  product_id: string
+  sku_id: string
+  seller_sku: string
+  product_name: string
+  local_sku: string
+  unit_price_mxn: number
+  min_price_mxn?: number
+  max_price_mxn?: number
+  sample_count?: number
+  order_count?: number
+  last_order_date?: string
+  limit_price_mxn?: number
+  diff_mxn?: number
+}
+
+export type SellingPriceLinksData = {
+  local_sku: string
+  side: string
+  limit_price_mxn: number | null
+  product_name: string
+  links: SellingPriceLinkRow[]
+  low_count: number
+  high_count: number
+  priced_link_count: number
+  lookback_days?: number
+  note?: string
+}
+
+export type SellingPriceAlertCard = {
+  local_sku: string
+  raw_sku?: string
+  product_name?: string
+  product_tag?: string
+  product_status?: string
+  project_group?: string
+  image_url?: string
+  selling_price_mxn?: number | null
+  price_changed_at?: string | null
+  synced_at?: string | null
+  changed_at?: string | null
+  updated_by?: string
+  source?: string
+  depart_at?: string | null
+  eta_at?: string | null
+  eta_is_default?: boolean
+  qty?: number | null
+  batch_count?: number
+}
+
+export type SellingPriceAlertsData = {
+  arrival_alerts: SellingPriceAlertCard[]
+  arrival_alert_days: number
+  arrival_sku_count?: number
+  price_update_alerts: SellingPriceAlertCard[]
+  price_update_alert_days: number
+  price_update_sku_count?: number
+}
+
 export type TagDimensionRow = {
   sku_count: number
   units: number
@@ -3402,9 +3577,10 @@ export const api = {
       }>
     }>('/api/tiktok/shops/operators/'),
 
-  homeShopStats: (params: { date?: string } = {}) => {
+  homeShopStats: (params: { date?: string; include_trend?: boolean } = {}) => {
     const sp = new URLSearchParams()
     if (params.date) sp.set('date', params.date)
+    if (params.include_trend === false) sp.set('include_trend', '0')
     const qs = sp.toString()
     return request<{
       date: string
@@ -3716,5 +3892,128 @@ export const api = {
   sku360: (local_sku: string) => {
     const sp = new URLSearchParams({ local_sku })
     return request<Sku360Data>(`/api/tiktok/sku-360/?${sp}`)
+  },
+
+  sellingPriceList: (params: {
+    q?: string
+    skus?: string
+    project_group?: string
+    product_tag?: string
+    status?: string
+    has_price?: string
+    has_low?: string
+    has_high?: string
+    arrival_soon?: string
+    page?: number
+    page_size?: number
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.skus) sp.set('skus', params.skus)
+    if (params.project_group) sp.set('project_group', params.project_group)
+    if (params.product_tag) sp.set('product_tag', params.product_tag)
+    if (params.status) sp.set('status', params.status)
+    if (params.has_price) sp.set('has_price', params.has_price)
+    if (params.has_low) sp.set('has_low', params.has_low)
+    if (params.has_high) sp.set('has_high', params.has_high)
+    if (params.arrival_soon) sp.set('arrival_soon', params.arrival_soon)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    return request<SellingPriceListData>(`/api/tiktok/selling-price/?${sp}`)
+  },
+  sellingPriceLinks: (local_sku: string, side: 'low' | 'high' | 'equal' = 'low') => {
+    const sp = new URLSearchParams({ local_sku, side })
+    return request<SellingPriceLinksData>(`/api/tiktok/selling-price/links/?${sp}`)
+  },
+  sellingPriceShops: (local_sku: string, team?: string) => {
+    const sp = new URLSearchParams({ local_sku })
+    if (team) sp.set('team', team)
+    return request<SellingPriceShopsData>(`/api/tiktok/selling-price/shops/?${sp}`)
+  },
+  sellingPriceUpdate: (payload: {
+    local_sku: string
+    selling_price_mxn?: number | null
+    product_name?: string
+    project_group?: string
+    product_tag?: string
+    spu?: string
+    spu_name?: string
+  }) =>
+    request<Partial<SellingPriceRow>>('/api/tiktok/selling-price/update/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  sellingPriceUploadImage: async (local_sku: string, file: File) => {
+    const fd = new FormData()
+    fd.append('local_sku', local_sku)
+    fd.append('file', file)
+    const res = await fetch('/api/tiktok/selling-price/upload-image/', {
+      method: 'POST',
+      credentials: 'include',
+      body: fd,
+    })
+    const body = (await res.json()) as ApiResult<{
+      local_sku: string
+      cost_id: number
+      image_url: string
+      image_file?: string
+    }>
+    if (!res.ok || !body.ok) {
+      throw new ApiRequestError(!body.ok ? body.error : `HTTP ${res.status}`, res.status)
+    }
+    return body.data
+  },
+  sellingPriceSyncStatus: () =>
+    request<SellingPriceSyncPayload>('/api/tiktok/selling-price/sync-status/'),
+  sellingPriceAlerts: () =>
+    request<SellingPriceAlertsData>('/api/tiktok/selling-price/alerts/'),
+  sellingPriceSync: (which: 'all' | 'price' | 'logistics' = 'all') =>
+    request<{
+      ok: boolean
+      price?: Record<string, unknown> | null
+      logistics?: Record<string, unknown> | null
+    }>('/api/tiktok/selling-price/sync/', {
+      method: 'POST',
+      body: JSON.stringify({ which }),
+    }),
+  sellingPriceUpload: async (file: File, kind: 'price' | 'logistics') => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('kind', kind)
+    const res = await fetch('/api/tiktok/selling-price/upload/', {
+      method: 'POST',
+      credentials: 'include',
+      body: fd,
+    })
+    const body = (await res.json()) as ApiResult<Record<string, unknown>>
+    if (!res.ok || !body.ok) {
+      throw new ApiRequestError(!body.ok ? body.error : `HTTP ${res.status}`, res.status)
+    }
+    return body.data
+  },
+  sellingPriceExport: (params: {
+    q?: string
+    skus?: string
+    project_group?: string
+    product_tag?: string
+    status?: string
+    has_price?: string
+    has_low?: string
+    has_high?: string
+    arrival_soon?: string
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.skus) sp.set('skus', params.skus)
+    if (params.project_group) sp.set('project_group', params.project_group)
+    if (params.product_tag) sp.set('product_tag', params.product_tag)
+    if (params.status) sp.set('status', params.status)
+    if (params.has_price) sp.set('has_price', params.has_price)
+    if (params.has_low) sp.set('has_low', params.has_low)
+    if (params.has_high) sp.set('has_high', params.has_high)
+    if (params.arrival_soon) sp.set('arrival_soon', params.arrival_soon)
+    return request<{ filename: string; csv: string }>(
+      `/api/tiktok/selling-price/export/?${sp}`,
+    )
   },
 }

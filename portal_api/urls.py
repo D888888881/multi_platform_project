@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import account_views, tianyan_views, views
+from . import account_views, selling_price_views, tianyan_views, views
 
 urlpatterns = [
     path("health/", views.health, name="api_health"),
@@ -622,5 +622,61 @@ urlpatterns = [
         "tiktok/seller-sku-maps/fix-all-shops/",
         views.seller_sku_maps_fix_all_shops,
         name="seller_sku_maps_fix_all_shops",
+    ),
+    # 限价管理（经营概览）
+    path(
+        "tiktok/selling-price/",
+        selling_price_views.selling_price_list,
+        name="selling_price_list",
+    ),
+    path(
+        "tiktok/selling-price/links/",
+        selling_price_views.selling_price_links,
+        name="selling_price_links",
+    ),
+    path(
+        "tiktok/selling-price/image/<int:item_id>/",
+        selling_price_views.selling_price_image,
+        name="selling_price_image",
+    ),
+    path(
+        "tiktok/selling-price/upload-image/",
+        selling_price_views.selling_price_upload_image,
+        name="selling_price_upload_image",
+    ),
+    path(
+        "tiktok/selling-price/shops/",
+        selling_price_views.selling_price_shops,
+        name="selling_price_shops",
+    ),
+    path(
+        "tiktok/selling-price/update/",
+        selling_price_views.selling_price_update,
+        name="selling_price_update",
+    ),
+    path(
+        "tiktok/selling-price/sync-status/",
+        selling_price_views.selling_price_sync_status,
+        name="selling_price_sync_status",
+    ),
+    path(
+        "tiktok/selling-price/alerts/",
+        selling_price_views.selling_price_alerts,
+        name="selling_price_alerts",
+    ),
+    path(
+        "tiktok/selling-price/sync/",
+        selling_price_views.selling_price_sync,
+        name="selling_price_sync",
+    ),
+    path(
+        "tiktok/selling-price/upload/",
+        selling_price_views.selling_price_upload,
+        name="selling_price_upload",
+    ),
+    path(
+        "tiktok/selling-price/export/",
+        selling_price_views.selling_price_export,
+        name="selling_price_export",
     ),
 ]

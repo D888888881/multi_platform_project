@@ -458,6 +458,8 @@ def home_inventory_kpis(request):
 
 
 def _link_health_kpis(shop_ids: list[str] | None) -> dict[str, int]:
+    from datetime import date, timedelta
+
     from oversell.seller_sku_maps import _cross_shop_conflict_sellers
 
     conflict_sellers = _cross_shop_conflict_sellers()
@@ -466,14 +468,22 @@ def _link_health_kpis(shop_ids: list[str] | None) -> dict[str, int]:
         map_qs = map_qs.filter(shop_id__in=shop_ids)
     conflict_rows = map_qs.filter(seller_sku__in=conflict_sellers).count()
 
+    # 全表扫未映射行极慢；首页待办只看近 90 天
+    lookback_start = (date.today() - timedelta(days=90)).isoformat()
     cancelled = ("CANCELLED", "已取消")
-    pending_map = OrderLine.objects.filter(Q(local_sku__isnull=True) | Q(local_sku=""))
-    pending_map = pending_map.exclude(map_status="cancelled_skip").exclude(status__in=cancelled)
+    pending_map = (
+        OrderLine.objects.filter(create_date__gte=lookback_start)
+        .filter(Q(local_sku__isnull=True) | Q(local_sku=""))
+        .exclude(map_status="cancelled_skip")
+        .exclude(status__in=cancelled)
+    )
     if shop_ids is not None:
         pending_map = pending_map.filter(shop_id__in=shop_ids)
 
-    tracking_pending = OrderLine.objects.exclude(tracking_id="").filter(
-        Q(local_sku__isnull=True) | Q(local_sku="")
+    tracking_pending = (
+        OrderLine.objects.filter(create_date__gte=lookback_start)
+        .exclude(tracking_id="")
+        .filter(Q(local_sku__isnull=True) | Q(local_sku=""))
     )
     if shop_ids is not None:
         tracking_pending = tracking_pending.filter(shop_id__in=shop_ids)
@@ -590,23 +600,22 @@ def _action_todos(user, shop_ids: list[str] | None) -> list[dict[str, Any]]:
         )
 
     try:
-        from oversell.seller_sku_maps import list_seller_sku_maps
+        from django.core.cache import cache as _dj_cache
 
-        suspicious_total = int(
-            list_seller_sku_maps(suspicious_only=True, page=1, page_size=1).get("total") or 0
-        )
+        # 全表可疑映射扫描可达数十秒；总览待办只读缓存，未命中则跳过
+        suspicious_total = _dj_cache.get("home:todos:suspicious_maps:v1")
+        if suspicious_total is not None and int(suspicious_total or 0) > 0:
+            todos.append(
+                {
+                    "kind": "mapping",
+                    "title": f"可疑映射 {int(suspicious_total)} 条",
+                    "summary": "命名/出库推断与当前映射不一致，请核对",
+                    "level": "warn",
+                    "href": "/app/tiktok/config/seller-sku-maps?suspicious=1",
+                }
+            )
     except Exception:
-        suspicious_total = 0
-    if suspicious_total:
-        todos.append(
-            {
-                "kind": "mapping",
-                "title": f"可疑映射 {suspicious_total} 条",
-                "summary": "命名/出库推断与当前映射不一致，请核对",
-                "level": "warn",
-                "href": "/app/tiktok/config/seller-sku-maps?suspicious=1",
-            }
-        )
+        pass
 
     for failed_job in _unresolved_stock_sync_failures()[:3]:
         src = _stock_source_label(failed_job.stock_source)
@@ -630,6 +639,8 @@ def _action_todos(user, shop_ids: list[str] | None) -> list[dict[str, Any]]:
 @require_login
 def home_risk_stats(request):
     """首页：供应链 + 链路风险 + 今日待办。"""
+    from django.core.cache import cache
+
     shop_ids = _visible_shop_list(request.user)
     visible = (
         None
@@ -638,18 +649,28 @@ def home_risk_stats(request):
         or is_team_admin(request.user)
         else shop_ids
     )
+    if visible is None:
+        scope_tag = "all"
+    else:
+        import hashlib
+
+        raw = ",".join(sorted(str(s) for s in visible))
+        scope_tag = hashlib.md5(raw.encode("utf-8")).hexdigest()[:16]
+    cache_key = f"home:risk_stats:v2:{scope_tag}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return ok(cached)
 
     inv = _inventory_kpis()
     link = _link_health_kpis(visible)
     todos = _action_todos(request.user, visible)
-
-    return ok(
-        {
-            "inventory": inv,
-            "link_health": link,
-            "todos": todos,
-        }
-    )
+    payload = {
+        "inventory": inv,
+        "link_health": link,
+        "todos": todos,
+    }
+    cache.set(cache_key, payload, 60)
+    return ok(payload)
 
 
 def _shop_health_batch(shop_ids: list[str]) -> dict[str, dict[str, int]]:
@@ -901,33 +922,59 @@ def supply_dashboard(request):
 @require_login
 def outbound_summary(request):
     """出库匹配概览。"""
+    from datetime import date, timedelta
+
+    from django.core.cache import cache
+
+    cache_key = "home:outbound_summary:v2"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return ok(cached)
+
     cancelled = ("CANCELLED", "已取消")
+    # 全历史 OrderLine 计数极慢；概览只统计近 90 天有物流单
+    lookback_start = (date.today() - timedelta(days=90)).isoformat()
     total_tracking = MapTracking.objects.count()
-    recent_lines = OrderLine.objects.exclude(tracking_id="").exclude(status__in=cancelled)
-    mapped = recent_lines.exclude(local_sku__isnull=True).exclude(local_sku="").count()
-    pending = recent_lines.filter(Q(local_sku__isnull=True) | Q(local_sku="")).count()
+    recent_lines = (
+        OrderLine.objects.filter(create_date__gte=lookback_start)
+        .exclude(tracking_id="")
+        .exclude(status__in=cancelled)
+    )
+    agg = recent_lines.aggregate(
+        lines_with_tracking=Count("line_key"),
+        mapped_lines=Count(
+            "line_key",
+            filter=~Q(local_sku__isnull=True) & ~Q(local_sku=""),
+        ),
+        pending_lines=Count(
+            "line_key",
+            filter=Q(local_sku__isnull=True) | Q(local_sku=""),
+        ),
+    )
     pack_pending = MapTracking.objects.filter(
         Q(pack_state__isnull=True) | Q(pack_state="")
     ).count()
 
     sample_pending = list(
-        OrderLine.objects.filter(Q(local_sku__isnull=True) | Q(local_sku=""))
+        OrderLine.objects.filter(create_date__gte=lookback_start)
+        .filter(Q(local_sku__isnull=True) | Q(local_sku=""))
         .exclude(tracking_id="")
         .exclude(status__in=cancelled)
         .order_by("-updated_at")[:30]
         .values("shop_id", "order_id", "seller_sku", "tracking_id", "map_status", "updated_at")
     )
 
-    return ok(
-        {
-            "tracking_maps": total_tracking,
-            "lines_with_tracking": recent_lines.count(),
-            "mapped_lines": mapped,
-            "pending_lines": pending,
-            "pack_state_pending": pack_pending,
-            "sample_pending": sample_pending,
-        }
-    )
+    payload = {
+        "tracking_maps": total_tracking,
+        "lines_with_tracking": int(agg.get("lines_with_tracking") or 0),
+        "mapped_lines": int(agg.get("mapped_lines") or 0),
+        "pending_lines": int(agg.get("pending_lines") or 0),
+        "pack_state_pending": pack_pending,
+        "sample_pending": sample_pending,
+        "lookback_days": 90,
+    }
+    cache.set(cache_key, payload, 90)
+    return ok(payload)
 
 
 @require_GET

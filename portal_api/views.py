@@ -2368,7 +2368,9 @@ def oversell_sku_links_bulk_set_inventory(request):
             dry_run=False,
             log_meta=log_meta,
         )
-        if not result.get("ok"):
+        from oversell.inventory_zero import inventory_adjust_terminal_ok
+
+        if not inventory_adjust_terminal_ok(result):
             return fail(result.get("error") or result.get("note") or "加库存失败", status=400)
         return ok(result)
     except Exception as e:

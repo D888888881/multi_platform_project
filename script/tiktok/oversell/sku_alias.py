@@ -328,6 +328,25 @@ def seller_belongs_to_community(
         return True
     if expected in members:
         return True
+    # 组合命名常还原成 A+B+C：任一部件落入共同体即算归属
+    if "+" in expected:
+        for part in expected.split("+"):
+            p = str(part or "").strip()
+            if not p:
+                continue
+            if p in members:
+                return True
+            if set(community_members(p)) & members:
+                return True
+    try:
+        from .combo_bundle import resolve_combo_local_parts
+
+        for part in resolve_combo_local_parts(seller_sku):
+            p = str(part or "").strip()
+            if p in members or (set(community_members(p)) & members):
+                return True
+    except Exception:
+        pass
     # 期望 SKU 的共同体与当前页共同体有交集也算归属正确
     exp_members = set(community_members(expected))
     return bool(exp_members & members)

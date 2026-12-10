@@ -768,10 +768,8 @@ def load_inventory_cache_for_keys(
     *,
     chunk_size: int = 400,
 ) -> dict[tuple[str, str, str], dict[str, Any]]:
-    """按链接键批量读 ListingInventoryCache（分块 OR 查询，适合万级链接）。"""
+    """按链接键批量读 ListingInventoryCache（IN 过滤 + 内存精确匹配）。"""
     _setup_django()
-    from django.db.models import Q
-
     from oversell_app.models import ListingInventoryCache
 
     keys_list = list({k for k in keys if k and all(k)})
@@ -779,19 +777,62 @@ def load_inventory_cache_for_keys(
         return {}
 
     out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    wanted = set(keys_list)
+    shops = {k[0] for k in keys_list}
+    products = {k[1] for k in keys_list}
+    sku_ids = {k[2] for k in keys_list}
+    # 键很多时分块，避免 IN 列表过大
     chunk_size = max(50, int(chunk_size or 400))
+    if len(keys_list) <= chunk_size * 2:
+        rows = ListingInventoryCache.objects.filter(
+            shop_id__in=shops, product_id__in=products, sku_id__in=sku_ids
+        ).only(
+            "shop_id",
+            "product_id",
+            "sku_id",
+            "inventory",
+            "error",
+            "product_status",
+            "fetched_at",
+        )
+        for row in rows:
+            key = (row.shop_id, row.product_id, row.sku_id)
+            if key not in wanted:
+                continue
+            out[key] = {
+                "inventory": row.inventory,
+                "inventory_error": row.error or None,
+                "product_status": row.product_status or None,
+                "inventory_fetched_at": row.fetched_at.isoformat()
+                if row.fetched_at
+                else None,
+            }
+        return out
+
+    from django.db.models import Q
+
     for i in range(0, len(keys_list), chunk_size):
         chunk = keys_list[i : i + chunk_size]
         q = Q()
         for shop_id, product_id, sku_id in chunk:
             q |= Q(shop_id=shop_id, product_id=product_id, sku_id=sku_id)
-        for row in ListingInventoryCache.objects.filter(q):
+        for row in ListingInventoryCache.objects.filter(q).only(
+            "shop_id",
+            "product_id",
+            "sku_id",
+            "inventory",
+            "error",
+            "product_status",
+            "fetched_at",
+        ):
             key = (row.shop_id, row.product_id, row.sku_id)
             out[key] = {
                 "inventory": row.inventory,
                 "inventory_error": row.error or None,
                 "product_status": row.product_status or None,
-                "inventory_fetched_at": row.fetched_at.isoformat() if row.fetched_at else None,
+                "inventory_fetched_at": row.fetched_at.isoformat()
+                if row.fetched_at
+                else None,
             }
     return out
 
@@ -1392,7 +1433,7 @@ def _batch_listing_key_sets(
 ) -> dict[str, set[tuple[str, str, str]]]:
     """页内 SKU 关联链接键集合（与 listing_count 同源）。"""
     _setup_django()
-    from oversell_app.models import OrderLine
+    from oversell_app.models import OrderLine, ShopListingSku
 
     if not skus:
         return {}
@@ -1411,17 +1452,17 @@ def _batch_listing_key_sets(
         return seen
 
     shop_scope = resolve_listing_shop_scope(team=team, allowed_shop_ids=allowed_shop_ids)
+    member_list = list(all_members)
 
-    rows = (
-        OrderLine.objects.filter(local_sku__in=list(all_members), create_date__gte=start)
+    order_keys: set[tuple[str, str, str]] = set()
+    for r in (
+        OrderLine.objects.filter(local_sku__in=member_list, create_date__gte=start)
         .exclude(status__in=("CANCELLED", "已取消"))
         .exclude(product_id="")
         .exclude(sku_id="")
         .values("local_sku", "shop_id", "product_id", "sku_id")
-        .distinct()
-    )
-    order_keys: set[tuple[str, str, str]] = set()
-    for r in rows:
+        .iterator(chunk_size=5000)
+    ):
         loc = str(r["local_sku"] or "")
         key = (
             str(r["shop_id"] or ""),
@@ -1436,18 +1477,17 @@ def _batch_listing_key_sets(
         for page_sku in member_to_page_skus.get(loc, []):
             seen[page_sku].add(key)
 
-    from oversell_app.models import ShopListingSku
-
     catalog_onsale: set[tuple[str, str, str]] = set()
     for r in (
         ShopListingSku.objects.filter(
-            local_sku__in=list(all_members),
+            local_sku__in=member_list,
             is_active=True,
             product_status__iexact="ACTIVATE",
         )
         .exclude(product_id="")
         .exclude(sku_id="")
         .values("local_sku", "shop_id", "product_id", "sku_id")
+        .iterator(chunk_size=5000)
     ):
         loc = str(r["local_sku"] or "")
         key = (
@@ -1455,6 +1495,8 @@ def _batch_listing_key_sets(
             str(r["product_id"] or ""),
             str(r["sku_id"] or ""),
         )
+        if not key[0] or not key[1] or not key[2]:
+            continue
         if shop_scope is not None and key[0] not in shop_scope:
             continue
         catalog_onsale.add(key)
@@ -1576,6 +1618,42 @@ def expand_local_sku_search_terms(
     if mode == "exact":
         return [q]
     return [q]
+
+
+def _portal_list_visible_sku_sets(
+    alias: _AliasIndex | None = None,
+) -> tuple[set[str], set[str]]:
+    """
+    列表默认可见 SKU：产品信息 ∪ 产品管理，并展开同共同体成员。
+    返回 (exact_set, lower_set)，供批量过滤，避免逐行 is_known_local_sku。
+    """
+    from profit.cost_catalog import load_catalog_local_sku_set, load_product_manage_sku_set
+
+    known = load_catalog_local_sku_set() | load_product_manage_sku_set()
+    exact: set[str] = set(known)
+    lower: set[str] = {s.lower() for s in known if s}
+    idx = alias or _AliasIndex()
+    for gid, members in idx.gid_to_members.items():
+        canon = str(idx.gid_to_canon.get(gid) or "").strip()
+        hit = bool(canon and (canon in exact or canon.lower() in lower))
+        if not hit:
+            for m in members:
+                ms = str(m or "").strip()
+                if ms and (ms in exact or ms.lower() in lower):
+                    hit = True
+                    break
+        if not hit:
+            continue
+        if canon:
+            exact.add(canon)
+            lower.add(canon.lower())
+        for m in members:
+            ms = str(m or "").strip()
+            if not ms:
+                continue
+            exact.add(ms)
+            lower.add(ms.lower())
+    return exact, lower
 
 
 def local_sku_visible_in_portal_list(
@@ -1741,13 +1819,23 @@ def list_sku_link_groups(
     elif q:
         qs = _filter_qs_by_local_sku_search(qs, q)
 
+    visible_exact: set[str] | None = None
+    visible_lower: set[str] | None = None
+    if not explicit_lookup:
+        visible_exact, visible_lower = _portal_list_visible_sku_sets(alias)
+
     def _catalog_snap(snap) -> bool:
-        sku = str(getattr(snap, "local_sku", "") or "")
+        sku = str(getattr(snap, "local_sku", "") or "").strip()
+        if not sku:
+            return False
+        if visible_exact is not None and visible_lower is not None:
+            return sku in visible_exact or sku.lower() in visible_lower
         return local_sku_visible_in_portal_list(
             sku, explicit_lookup=explicit_lookup
         )
 
     listing_counts: dict[str, int] = {}
+    listing_key_sets: dict[str, set[tuple[str, str, str]]] | None = None
     inv_fetched_map: dict[str, datetime | None] = {}
     local_inv_index: dict[str, datetime] | None = None
     gid_max: dict[int, datetime] | None = None
@@ -1941,32 +2029,37 @@ def list_sku_link_groups(
     }
 
     if not sort_by_links:
-        listing_counts = _batch_listing_counts(
+        listing_key_sets = _batch_listing_key_sets(
             skus,
             alias=alias,
             lookback_days=lookback_days,
             team=team_n,
             allowed_shop_ids=allowed_shop_ids,
         )
+        listing_counts = {
+            sku: len(keys) for sku, keys in listing_key_sets.items()
+        }
 
-    # 列表轻量模式也带上库存缓存时间（用索引，避免逐 SKU 展开链接）
+    # 列表轻量模式：用页内链接键查缓存时间，避免全表扫 ListingInventoryCache 建索引
     if skus and not include_links:
         need_fill = [s for s in skus if s not in inv_fetched_map]
         if need_fill:
-            if local_inv_index is None:
-                local_inv_index = _get_local_inventory_fetched_index(
+            if listing_key_sets is None:
+                listing_key_sets = _batch_listing_key_sets(
+                    need_fill,
+                    alias=alias,
                     lookback_days=lookback_days,
                     team=team_n,
                     allowed_shop_ids=allowed_shop_ids,
                 )
-            if gid_max is None or singleton_fetched is None:
-                gid_max, singleton_fetched = _build_community_fetched_lookup(
-                    local_inv_index, alias
-                )
-            for sku in need_fill:
-                inv_fetched_map[sku] = _community_fetched_at_fast(
-                    sku, alias, gid_max, singleton_fetched
-                )
+                for sku in need_fill:
+                    listing_counts.setdefault(
+                        sku, len(listing_key_sets.get(sku) or ())
+                    )
+            filled = _inventory_fetched_at_from_key_sets(
+                {sku: listing_key_sets.get(sku) or set() for sku in need_fill}
+            )
+            inv_fetched_map.update(filled)
 
     from .combo_bundle import ComboBundleIndex
 
@@ -2859,8 +2952,10 @@ def bulk_set_inventory_for_local_sku(
         except Exception as exc:
             print(f"[oversell] SKU链接飞书通知失败: {exc}")
 
+    partial_success = ok_n > 0 and len(hard_failed) > 0
     return {
         "ok": len(hard_failed) == 0,
+        "partial_success": partial_success,
         "dry_run": dry_run,
         "local_sku": sku,
         "quantity": qty,
@@ -3574,6 +3669,7 @@ def zero_links_for_local_sku(
     ok_n = sum(1 for r in api_results if r.get("ok") is True)
     return {
         "ok": len(hard_failed) == 0,
+        "partial_success": ok_n > 0 and len(hard_failed) > 0,
         "dry_run": dry_run,
         "local_sku": sku,
         "avail": community_avail,

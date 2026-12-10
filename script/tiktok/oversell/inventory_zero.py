@@ -673,18 +673,23 @@ def _update_one_product_for_shop(
                 pid,
                 skus,
                 ok=False,
+                skipped=True,
                 error="商品详情没有 SKU，未改库存",
             )
-        missing = [s["id"] for s in skus if str(s["id"]) not in sku_by_id]
-        if missing:
+        missing = [s for s in skus if str(s["id"]) not in sku_by_id]
+        present = [s for s in skus if str(s["id"]) in sku_by_id]
+        if not present:
             return _inventory_call_result(
                 sh,
                 pid,
                 skus,
                 ok=False,
-                error="商品详情中未找到 SKU，未改库存: " + ",".join(missing[:8]),
+                skipped=True,
+                error="商品详情中未找到 SKU，未改库存: "
+                + ",".join(str(s["id"]) for s in missing[:8]),
             )
 
+        # 过期规格跳过，其余规格继续改，避免一条脏 sku_id 拖死整商品
         payload_skus = [
             {
                 "id": s["id"],
@@ -693,7 +698,7 @@ def _update_one_product_for_shop(
                     sku_obj=sku_by_id.get(str(s["id"])),
                 ),
             }
-            for s in skus
+            for s in present
         ]
         try:
             resp = client.update_product_inventory(pid, payload_skus)
@@ -702,18 +707,25 @@ def _update_one_product_for_shop(
                 return _inventory_call_result(
                     sh,
                     pid,
-                    skus,
+                    present,
                     ok=False,
                     error="部分 SKU 未改成功: " + "; ".join(partial[:6]),
                     response_code=(resp or {}).get("code") if isinstance(resp, dict) else None,
                 )
-            return _inventory_call_result(
+            row = _inventory_call_result(
                 sh,
                 pid,
-                skus,
+                present,
                 ok=True,
                 response_code=resp.get("code") if isinstance(resp, dict) else None,
             )
+            if missing:
+                row["warning"] = (
+                    "商品详情中未找到 SKU，已跳过: "
+                    + ",".join(str(s["id"]) for s in missing[:8])
+                )
+                row["skipped_sku_ids"] = [str(s["id"]) for s in missing]
+            return row
         except TikTokOpenAPIError as e:
             err = str(e)
             skip = _is_skippable_inventory_error(err)
@@ -861,10 +873,39 @@ def _apply_inventory_updates(
         else:
             per_shop = max(1, int(getattr(cfg, "INVENTORY_PRODUCT_WORKERS_PER_SHOP", 4) or 4))
         per_shop = min(max(1, per_shop), len(products))
+        def _expand_result(row: dict[str, Any]) -> list[dict[str, Any]]:
+            rows = [row]
+            skipped_ids = [str(x) for x in (row.get("skipped_sku_ids") or []) if str(x)]
+            if not skipped_ids:
+                return rows
+            qty_by_id = {
+                str(sid): int(qty)
+                for sid, qty in zip(row.get("skus") or [], row.get("quantities") or [])
+            }
+            # present 结果里已不含 skipped；数量从原 products 里补
+            for pid2, skus2 in products:
+                if pid2 != str(row.get("product_id") or ""):
+                    continue
+                for s in skus2:
+                    qty_by_id.setdefault(str(s.get("id") or ""), int(s.get("quantity") or 0))
+            rows.append(
+                {
+                    "shop_id": sh,
+                    "product_id": row.get("product_id"),
+                    "skus": skipped_ids,
+                    "quantities": [qty_by_id.get(sid, 0) for sid in skipped_ids],
+                    "ok": False,
+                    "skipped": True,
+                    "error": str(row.get("warning") or "商品详情中未找到 SKU，已跳过"),
+                }
+            )
+            return rows
+
         if per_shop <= 1:
-            return [
-                _update_one_product_for_shop(sh, pid, skus) for pid, skus in products
-            ]
+            out_seq: list[dict[str, Any]] = []
+            for pid, skus in products:
+                out_seq.extend(_expand_result(_update_one_product_for_shop(sh, pid, skus)))
+            return out_seq
         out: list[dict[str, Any]] = []
         with ThreadPoolExecutor(max_workers=per_shop) as pool:
             futs = {
@@ -874,7 +915,7 @@ def _apply_inventory_updates(
             for fut in as_completed(futs):
                 pid = futs[fut]
                 try:
-                    out.append(fut.result())
+                    out.extend(_expand_result(fut.result()))
                 except Exception as exc:
                     skus = next((s for p, s in products if p == pid), [])
                     out.append(

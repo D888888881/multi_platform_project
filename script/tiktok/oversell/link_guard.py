@@ -108,6 +108,36 @@ def effective_seller_for_link(
     return seller
 
 
+def _combo_parts_belong_to_plan(plan_local_sku: str, seller_sku: str) -> bool:
+    """ZH-(A+B+C) / A+B：计划本地 SKU 若是任一部件（含共同体），则归属本方案。"""
+    plan = str(plan_local_sku or "").strip()
+    seller = str(seller_sku or "").strip()
+    if not plan or not seller:
+        return False
+    try:
+        from .combo_bundle import resolve_combo_local_parts
+        from .sku_alias import community_members
+    except Exception:
+        return False
+    parts = resolve_combo_local_parts(seller)
+    if len(parts) < 2:
+        # 兼容命名还原成的 A+B+C 展示串
+        if "+" not in seller:
+            return False
+        parts = [p.strip() for p in seller.split("+") if p.strip()]
+        if len(parts) < 2:
+            return False
+    plan_members = set(community_members(plan))
+    plan_members.add(plan)
+    for part in parts:
+        p = str(part or "").strip()
+        if not p:
+            continue
+        if p in plan_members or local_sku_same_community(plan, p):
+            return True
+    return False
+
+
 def link_belongs_to_plan_local_sku(
     plan_local_sku: str,
     link: dict[str, Any],
@@ -120,14 +150,25 @@ def link_belongs_to_plan_local_sku(
     if not shop or not pid or not sk:
         return False
 
+    plan = str(plan_local_sku or "").strip()
     cat = None
     if catalog_map is not None:
         cat = catalog_map.get((shop, pid, sk))
+    # 目录已挂到本共同体时直接放行（组合链接常见）
+    cat_local = str((cat or {}).get("local_sku") or "").strip()
+    if cat_local and local_sku_same_community(plan, cat_local):
+        return True
+
     seller = effective_seller_for_link(link, catalog_map=catalog_map)
     owner = resolve_link_owner_local_sku(shop, pid, sk, seller, catalog=cat)
-    if not owner:
-        return False
-    return local_sku_same_community(plan_local_sku, owner)
+    if owner and local_sku_same_community(plan, owner):
+        return True
+    # 组合命名常还原成 A+B+C，不能当单一本地 SKU 比共同体；按部件判断
+    if _combo_parts_belong_to_plan(plan, seller) or _combo_parts_belong_to_plan(
+        plan, owner or ""
+    ):
+        return True
+    return False
 
 
 def filter_links_for_plan(

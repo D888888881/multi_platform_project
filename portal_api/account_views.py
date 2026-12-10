@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from datetime import date, timedelta
 
@@ -1737,13 +1738,18 @@ def _shop_day_stats(shop_id: str, day: str) -> dict:
     )
 
 
-def _shop_day_stats_batch(shop_ids: list[str], day: str) -> dict[str, dict]:
-    """
-    批量今日统计：订单数来自 OrderLine 去重；销售额/毛利来自 ProfitOrder。
-    一次 OrderLine + 一次 ProfitOrder，避免按店 N+1。
-    """
-    ids = [str(s) for s in shop_ids if s]
-    empty = {
+def _visible_shops_cache_tag(shop_ids: list[str] | None) -> str:
+    """店铺范围压缩成短缓存标签（避免 Redis/Memcached 超长 key）。"""
+    if shop_ids is None:
+        return "all"
+    raw = ",".join(sorted(str(s) for s in shop_ids if s))
+    if not raw:
+        return "none"
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _empty_shop_day_stats() -> dict:
+    return {
         "orders": 0,
         "sales": 0.0,
         "profit": 0.0,
@@ -1754,24 +1760,40 @@ def _shop_day_stats_batch(shop_ids: list[str], day: str) -> dict[str, dict]:
         "profit_ready": False,
         "sales_source": "none",
     }
-    out: dict[str, dict] = {sid: dict(empty) for sid in ids}
-    if not ids:
+
+
+def _shop_multi_day_stats_batch(
+    shop_ids: list[str], days: list[str]
+) -> dict[str, dict[str, dict]]:
+    """
+    多日批量统计：订单数来自 OrderLine 去重；销售额/毛利来自 ProfitOrder。
+    一次 OrderLine + 一次 ProfitOrder 覆盖所有日期，避免按日重复扫表。
+    返回 day → shop_id → stats。
+    """
+    ids = [str(s) for s in shop_ids if s]
+    day_list = sorted({str(d)[:10] for d in days if d})
+    out: dict[str, dict[str, dict]] = {
+        day: {sid: _empty_shop_day_stats() for sid in ids} for day in day_list
+    }
+    if not ids or not day_list:
         return out
 
     cancelled = ("CANCELLED", "已取消")
     for row in (
-        OrderLine.objects.filter(shop_id__in=ids, create_date=day)
+        OrderLine.objects.filter(shop_id__in=ids, create_date__in=day_list)
         .exclude(status__in=cancelled)
-        .values("shop_id")
+        .values("shop_id", "create_date")
         .annotate(orders=Count("order_id", distinct=True))
     ):
+        raw = row["create_date"]
+        day = raw.isoformat()[:10] if hasattr(raw, "isoformat") else str(raw or "")[:10]
         sid = str(row["shop_id"])
-        if sid in out:
-            out[sid]["orders"] = int(row["orders"] or 0)
+        if day in out and sid in out[day]:
+            out[day][sid]["orders"] = int(row["orders"] or 0)
 
     for row in (
-        ProfitOrder.objects.filter(shop_id__in=ids, create_date=day)
-        .values("shop_id")
+        ProfitOrder.objects.filter(shop_id__in=ids, create_date__in=day_list)
+        .values("shop_id", "create_date")
         .annotate(
             sales=_sum_sales_excl_unpaid(),
             profit=_sum_profit_excl_unpaid(),
@@ -1782,28 +1804,43 @@ def _shop_day_stats_batch(shop_ids: list[str], day: str) -> dict[str, dict]:
             orders=Count("id"),
         )
     ):
+        raw = row["create_date"]
+        day = raw.isoformat()[:10] if hasattr(raw, "isoformat") else str(raw or "")[:10]
         sid = str(row["shop_id"])
-        if sid not in out:
+        if day not in out or sid not in out[day]:
             continue
         profit_rows = int(row["orders"] or 0)
-        if profit_rows > 0:
-            sales = float(row["sales"] or 0)
-            profit = float(row["profit"] or 0)
-            refund = float(row["refund"] or 0)
-            sales_value = float(row["sales_value"] or 0)
-            out[sid].update(
-                {
-                    "sales": sales,
-                    "profit": profit,
-                    "refund": refund,
-                    "sales_value": sales_value,
-                    "refund_rate": _pct_ratio(refund, sales),
-                    "roi": _pct_ratio(profit, sales_value),
-                    "profit_ready": True,
-                    "sales_source": "profit",
-                }
-            )
+        if profit_rows <= 0:
+            continue
+        sales = float(row["sales"] or 0)
+        profit = float(row["profit"] or 0)
+        refund = float(row["refund"] or 0)
+        sales_value = float(row["sales_value"] or 0)
+        out[day][sid].update(
+            {
+                "sales": sales,
+                "profit": profit,
+                "refund": refund,
+                "sales_value": sales_value,
+                "refund_rate": _pct_ratio(refund, sales),
+                "roi": _pct_ratio(profit, sales_value),
+                "profit_ready": True,
+                "sales_source": "profit",
+                "_profit_rows": profit_rows,
+            }
+        )
     return out
+
+
+def _shop_day_stats_batch(shop_ids: list[str], day: str) -> dict[str, dict]:
+    """
+    批量单日统计：订单数来自 OrderLine 去重；销售额/毛利来自 ProfitOrder。
+    一次 OrderLine + 一次 ProfitOrder，避免按店 N+1。
+    """
+    day_n = str(day or "")[:10]
+    return _shop_multi_day_stats_batch(shop_ids, [day_n]).get(day_n) or {
+        str(s): _empty_shop_day_stats() for s in shop_ids if s
+    }
 
 
 def _profit_range_by_shop_batch(
@@ -1975,6 +2012,8 @@ def home_shop_stats(request):
 
     可选 query ``date``（YYYY-MM-DD，墨西哥业务日），默认今天；不可选未来日。
     """
+    from django.core.cache import cache
+
     mexico_today = _mexico_today_str()
     raw_date = (request.GET.get("date") or "").strip()
     biz_date = raw_date or mexico_today
@@ -1992,12 +2031,32 @@ def home_shop_stats(request):
 
     shop_list = list(shops_qs.order_by("shop_id"))
     visible_ids = [s.shop_id for s in shop_list]
+    include_trend = str(request.GET.get("include_trend") or "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+    }
+    scope_tag = _visible_shops_cache_tag(visible_ids)
+    # 今日业务日短缓存；历史日可缓存更久
+    cache_ttl = 45 if biz_date == mexico_today else 180
+    cache_key = (
+        f"home:shop_stats:v3:{biz_date}:t{int(include_trend)}:{scope_tag}"
+    )
+    cached = cache.get(cache_key)
+    if cached is not None:
+        cached = dict(cached)
+        cached["mexico_today"] = mexico_today
+        cached["is_super_admin"] = is_super_admin(request.user)
+        return ok(cached)
 
-    day_stats = _shop_day_stats_batch(visible_ids, biz_date)
     yesterday = (biz_d - timedelta(days=1)).isoformat()
     lw_same_day = (biz_d - timedelta(days=7)).isoformat()
-    yday_stats = _shop_day_stats_batch(visible_ids, yesterday)
-    lw_stats = _shop_day_stats_batch(visible_ids, lw_same_day)
+    multi_day = _shop_multi_day_stats_batch(
+        visible_ids, [biz_date, yesterday, lw_same_day]
+    )
+    day_stats = multi_day.get(biz_date) or {}
+    yday_stats = multi_day.get(yesterday) or {}
+    lw_stats = multi_day.get(lw_same_day) or {}
     d7_stats = _profit_range_by_shop_batch(visible_ids, start_7, biz_date)
     op_by_shop = _operator_by_shop_map(visible_ids)
 
@@ -2056,7 +2115,7 @@ def home_shop_stats(request):
         ),
     }
     profit_orders_today = int(
-        ProfitOrder.objects.filter(shop_id__in=visible_ids, create_date=biz_date).count()
+        sum(int((day_stats.get(sid) or {}).get("_profit_rows") or 0) for sid in visible_ids)
     )
     totals["profit_coverage_pct"] = round(
         profit_orders_today / totals["today_orders"] * 100, 1
@@ -2082,53 +2141,65 @@ def home_shop_stats(request):
     totals["lw_same_day_profit_rate"] = round(
         totals["lw_same_day_profit"] / totals["lw_same_day_sales"] * 100, 1
     ) if totals["lw_same_day_sales"] else None
-    # 近7日 / 近30日趋势：所选业务日为终点；选「今天」时终点与 KPI 同口径实时汇总
-    live_pt = {
-        "date": biz_date,
-        "sales": totals["today_sales"],
-        "profit": totals["today_profit"],
-        "orders": totals["today_orders"],
-    }
+    # TikTok 总览另拉 performance_trend，可跳过这里的 7/30 日趋势以加速首屏
+    daily_trend: list[dict] = []
+    monthly_trend: list[dict] = []
+    if include_trend:
+        live_pt = {
+            "date": biz_date,
+            "sales": totals["today_sales"],
+            "profit": totals["today_profit"],
+            "orders": totals["today_orders"],
+            "sales_value": round(
+                sum(
+                    float((day_stats.get(sid) or {}).get("sales_value") or 0)
+                    for sid in visible_ids
+                ),
+                2,
+            ),
+            "refund": round(
+                sum(
+                    float((day_stats.get(sid) or {}).get("refund") or 0)
+                    for sid in visible_ids
+                ),
+                2,
+            ),
+        }
+        live_pt["profit_rate"] = _pct_ratio(live_pt["profit"], live_pt["sales"])
+        live_pt["refund_rate"] = _pct_ratio(live_pt["refund"], live_pt["sales"])
+        live_pt["roi"] = _pct_ratio(live_pt["profit"], live_pt["sales_value"])
 
-    if biz_date == mexico_today:
-        if start_7 < biz_date:
-            daily_trend = _daily_trend_for_shops(visible_ids, start_7, yesterday)
-        else:
-            daily_trend = []
-        daily_trend = [
-            p for p in daily_trend if str(p.get("date") or "")[:10] != biz_date
-        ]
-        daily_trend.append(dict(live_pt))
-
-        if start_30 < biz_date:
-            monthly_trend = _daily_trend_for_shops(visible_ids, start_30, yesterday)
+        # 近 30 天一次聚合；「今天」历史段扫到昨天，业务日点用 live KPI 覆盖
+        trend_end = yesterday if biz_date == mexico_today else biz_date
+        if start_30 <= trend_end:
+            monthly_trend = _daily_trend_for_shops(visible_ids, start_30, trend_end)
         else:
             monthly_trend = []
         monthly_trend = [
             p for p in monthly_trend if str(p.get("date") or "")[:10] != biz_date
         ]
         monthly_trend.append(dict(live_pt))
-    else:
-        daily_trend = _daily_trend_for_shops(visible_ids, start_7, biz_date)
-        monthly_trend = _daily_trend_for_shops(visible_ids, start_30, biz_date)
+        daily_trend = [
+            p for p in monthly_trend if str(p.get("date") or "")[:10] >= start_7
+        ]
 
     operators = sorted(
         operators_map.values(),
         key=lambda x: (x["display_name"] or x["username"] or "").lower(),
     )
 
-    return ok(
-        {
-            "date": biz_date,
-            "mexico_today": mexico_today,
-            "is_super_admin": is_super_admin(request.user),
-            "items": rows,
-            "operators": operators,
-            "daily_trend": daily_trend,
-            "monthly_trend": monthly_trend,
-            "totals": totals,
-        }
-    )
+    payload = {
+        "date": biz_date,
+        "mexico_today": mexico_today,
+        "is_super_admin": is_super_admin(request.user),
+        "items": rows,
+        "operators": operators,
+        "daily_trend": daily_trend,
+        "monthly_trend": monthly_trend,
+        "totals": totals,
+    }
+    cache.set(cache_key, payload, cache_ttl)
+    return ok(payload)
 
 
 def _aggregate_trend_points(
@@ -2257,23 +2328,19 @@ def _apply_live_mexico_today(
     live_sales = sum(float((day_stats.get(sid) or {}).get("sales") or 0) for sid in visible_ids)
     live_profit = sum(float((day_stats.get(sid) or {}).get("profit") or 0) for sid in visible_ids)
     live_orders = sum(int((day_stats.get(sid) or {}).get("orders") or 0) for sid in visible_ids)
+    live_sv = round(
+        sum(float((day_stats.get(sid) or {}).get("sales_value") or 0) for sid in visible_ids),
+        2,
+    )
+    live_refund = round(
+        sum(float((day_stats.get(sid) or {}).get("refund") or 0) for sid in visible_ids),
+        2,
+    )
     for p in daily:
         if str(p.get("date") or "")[:10] == mexico_today:
             p["sales"] = round(live_sales, 2)
             p["profit"] = round(live_profit, 2)
             p["orders"] = live_orders
-            from django.db.models import F
-
-            sv_row = ProfitOrder.objects.filter(
-                shop_id__in=visible_ids, create_date=mexico_today
-            ).aggregate(
-                sales_value=_sum_field_excl_unpaid(
-                    F("purchase_cost_total") + F("headway_cost_total")
-                ),
-                refund=_sum_refund_excl_unpaid(),
-            )
-            live_sv = round(float(sv_row.get("sales_value") or 0), 2)
-            live_refund = round(float(sv_row.get("refund") or 0), 2)
             p["sales_value"] = live_sv
             p["refund"] = live_refund
             p["profit_rate"] = _pct_ratio(live_profit, live_sales)
@@ -2332,10 +2399,22 @@ def _operator_actual_for_range(
     return out
 
 
+def _slice_daily_trend(daily: list[dict], start: str, end: str) -> list[dict]:
+    start_n = str(start or "")[:10]
+    end_n = str(end or "")[:10]
+    return [
+        p
+        for p in daily
+        if start_n <= str(p.get("date") or "")[:10] <= end_n
+    ]
+
+
 @require_GET
 @require_login
 def home_performance_trend(request):
     """业绩趋势：自定义区间 + 日/周/月粒度。"""
+    from django.core.cache import cache
+
     mexico_today = _mexico_today_str()
     raw_start = (request.GET.get("start") or "").strip()
     raw_end = (request.GET.get("end") or "").strip()
@@ -2357,11 +2436,36 @@ def home_performance_trend(request):
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
     visible_ids = [s.shop_id for s in shops_qs]
+    scope_tag = _visible_shops_cache_tag(visible_ids)
+    cache_ttl = 45 if end == mexico_today else 180
+    cache_key = f"home:perf_trend:v2:{start}:{end}:{granularity}:{scope_tag}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        cached = dict(cached)
+        cached["mexico_today"] = mexico_today
+        return ok(cached)
 
-    daily = _daily_trend_for_shops(visible_ids, start, end)
-    if end == mexico_today:
-        _apply_live_mexico_today(daily, visible_ids, mexico_today)
+    span_days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+    prev_end = date.fromisoformat(start) - timedelta(days=1)
+    prev_start = prev_end - timedelta(days=span_days - 1)
+    wow_end_d = date.fromisoformat(end) - timedelta(days=7)
+    wow_start_d = date.fromisoformat(start) - timedelta(days=7)
+    month_start = _month_start_iso(end) if start == end else start
 
+    # 一次扫齐：主区间 + 环比 + 同比周 + 单日 MTD
+    scan_start = min(
+        start,
+        prev_start.isoformat(),
+        wow_start_d.isoformat(),
+        month_start,
+    )
+    scan_end = max(end, prev_end.isoformat(), wow_end_d.isoformat())
+    all_daily = _daily_trend_for_shops(visible_ids, scan_start, scan_end)
+    if end == mexico_today or scan_end == mexico_today or mexico_today <= scan_end:
+        if any(str(p.get("date") or "")[:10] == mexico_today for p in all_daily):
+            _apply_live_mexico_today(all_daily, visible_ids, mexico_today)
+
+    daily = _slice_daily_trend(all_daily, start, end)
     points = _aggregate_trend_points(daily, granularity)
     totals = _trend_totals(points)
     daily_avg = _trend_daily_averages(points, totals)
@@ -2370,21 +2474,15 @@ def home_performance_trend(request):
 
     # 单天视图：日均展示该日所在自然月 MTD 日均（避免与当日/单日总量重复）
     if start == end:
-        month_start = _month_start_iso(end)
-        mtd_daily = _daily_trend_for_shops(visible_ids, month_start, end)
-        if end == mexico_today:
-            _apply_live_mexico_today(mtd_daily, visible_ids, mexico_today)
+        mtd_daily = _slice_daily_trend(all_daily, month_start, end)
         mtd_points = _aggregate_trend_points(mtd_daily, "day")
         mtd_totals = _trend_totals(mtd_points)
         daily_avg = _trend_daily_averages(mtd_points, mtd_totals)
         daily_avg_basis = "month_mtd"
         daily_avg_range = {"start": month_start, "end": end}
 
-    span_days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
-    prev_end = date.fromisoformat(start) - timedelta(days=1)
-    prev_start = prev_end - timedelta(days=span_days - 1)
-    prev_daily = _daily_trend_for_shops(
-        visible_ids, prev_start.isoformat(), prev_end.isoformat()
+    prev_daily = _slice_daily_trend(
+        all_daily, prev_start.isoformat(), prev_end.isoformat()
     )
     prev_points = _aggregate_trend_points(prev_daily, granularity)
     prev_totals = _trend_totals(prev_points)
@@ -2432,10 +2530,8 @@ def home_performance_trend(request):
         ),
     }
 
-    wow_end_d = date.fromisoformat(end) - timedelta(days=7)
-    wow_start_d = date.fromisoformat(start) - timedelta(days=7)
-    wow_daily = _daily_trend_for_shops(
-        visible_ids, wow_start_d.isoformat(), wow_end_d.isoformat()
+    wow_daily = _slice_daily_trend(
+        all_daily, wow_start_d.isoformat(), wow_end_d.isoformat()
     )
     wow_points = _aggregate_trend_points(wow_daily, granularity)
     wow_totals = _trend_totals(wow_points)
@@ -2464,21 +2560,21 @@ def home_performance_trend(request):
         "ref_end": wow_end_d.isoformat(),
     }
 
-    return ok(
-        {
-            "start": start,
-            "end": end,
-            "granularity": granularity,
-            "mexico_today": mexico_today,
-            "points": points,
-            "totals": totals,
-            "daily_avg": daily_avg,
-            "daily_avg_basis": daily_avg_basis,
-            "daily_avg_range": daily_avg_range,
-            "compare": compare,
-            "compare_wow": compare_wow,
-        }
-    )
+    payload = {
+        "start": start,
+        "end": end,
+        "granularity": granularity,
+        "mexico_today": mexico_today,
+        "points": points,
+        "totals": totals,
+        "daily_avg": daily_avg,
+        "daily_avg_basis": daily_avg_basis,
+        "daily_avg_range": daily_avg_range,
+        "compare": compare,
+        "compare_wow": compare_wow,
+    }
+    cache.set(cache_key, payload, cache_ttl)
+    return ok(payload)
 
 
 @require_GET
@@ -3046,9 +3142,9 @@ def home_product_structure_charts(request):
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
     visible_ids = list(shops_qs.values_list("shop_id", flat=True))
-    visible_key = ",".join(sorted(str(s) for s in visible_ids))
+    scope_tag = _visible_shops_cache_tag(visible_ids)
     cache_key = (
-        f"home:product_structure:v1:{start}:{end}:{dimension}:{top_n}:{visible_key}"
+        f"home:product_structure:v2:{start}:{end}:{dimension}:{top_n}:{scope_tag}"
     )
     payload = cache.get(cache_key)
     if payload is None:
@@ -3325,8 +3421,8 @@ def home_order_geo_distribution(request):
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
     visible_ids = list(shops_qs.values_list("shop_id", flat=True))
-    visible_key = ",".join(sorted(str(s) for s in visible_ids))
-    cache_key = f"home:order_geo:v2:{start}:{end}:{metric}:{visible_key}"
+    scope_tag = _visible_shops_cache_tag(visible_ids)
+    cache_key = f"home:order_geo:v3:{start}:{end}:{metric}:{scope_tag}"
     payload = cache.get(cache_key)
     if payload is None:
         payload = _build_order_geo_distribution(
@@ -3357,8 +3453,8 @@ def home_order_profit_breakdown(request):
     if shop_ids is not None:
         shops_qs = shops_qs.filter(shop_id__in=shop_ids)
     visible_ids = list(shops_qs.values_list("shop_id", flat=True))
-    visible_key = ",".join(sorted(str(s) for s in visible_ids))
-    cache_key = f"home:order_profit:v2:{start}:{end}:{visible_key}"
+    scope_tag = _visible_shops_cache_tag(visible_ids)
+    cache_key = f"home:order_profit:v3:{start}:{end}:{scope_tag}"
     payload = cache.get(cache_key)
     if payload is None:
         payload = _build_order_profit_breakdown(visible_ids, start, end)
