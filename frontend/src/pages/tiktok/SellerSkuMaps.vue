@@ -3,10 +3,9 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import Pagination from '../../components/Pagination.vue'
 import { api, type SellerSkuMapItem, type SellerSkuMapSummary } from '../../api/client'
+import { toast } from '../../composables/toast'
 
 const loading = ref(false)
-const error = ref<string | null>(null)
-const msg = ref<string | null>(null)
 const canEdit = ref(false)
 
 const items = ref<SellerSkuMapItem[]>([])
@@ -35,8 +34,7 @@ const fixing = ref(false)
 const route = useRoute()
 
 function showMsg(t: string) {
-  msg.value = t
-  error.value = null
+  toast.ok(t)
 }
 
 async function loadShops() {
@@ -53,7 +51,6 @@ async function loadShops() {
 
 async function load() {
   loading.value = true
-  error.value = null
   try {
     const data = await api.sellerSkuMaps({
       q: q.value || undefined,
@@ -70,7 +67,7 @@ async function load() {
     summary.value = data.summary
     canEdit.value = data.can_edit
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -112,11 +109,10 @@ async function saveEdit() {
   if (!canEdit.value || !editRow.value) return
   const local = formLocalSku.value.trim()
   if (!local) {
-    error.value = '本地 SKU 不能为空'
+    toast.warn('本地 SKU 不能为空')
     return
   }
   saving.value = true
-  error.value = null
   try {
     const r = await api.sellerSkuMapUpsert({
       shop_id: editRow.value.shop_id,
@@ -128,7 +124,7 @@ async function saveEdit() {
     showMsg(`已更新，回填 ${r.orders_updated} 条订单行`)
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    toast.err(e instanceof Error ? e.message : '保存失败')
   } finally {
     saving.value = false
   }
@@ -139,12 +135,11 @@ async function saveFixAll() {
   const seller = fixSellerSku.value.trim()
   const local = fixLocalSku.value.trim()
   if (!seller || !local) {
-    error.value = '卖家 SKU 与本地 SKU 均不能为空'
+    toast.warn('卖家 SKU 与本地 SKU 均不能为空')
     return
   }
   if (!confirm(`确认将全店「${seller}」统一映射为「${local}」？`)) return
   fixing.value = true
-  error.value = null
   try {
     const r = await api.sellerSkuMapFixAllShops({
       seller_sku: seller,
@@ -154,7 +149,7 @@ async function saveFixAll() {
     showMsg(`已更新 ${r.maps_updated} 条映射，回填 ${r.orders_updated} 条订单行`)
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '更新失败'
+    toast.err(e instanceof Error ? e.message : '更新失败')
   } finally {
     fixing.value = false
   }
@@ -195,9 +190,6 @@ onMounted(() => {
         <p v-if="summaryText" class="muted summary-line">{{ summaryText }}</p>
       </div>
     </header>
-
-    <p v-if="msg" class="ok">{{ msg }}</p>
-    <p v-if="error" class="err">{{ error }}</p>
 
     <form class="toolbar" @submit="onSearch">
       <input v-model="qDraft" type="search" placeholder="搜索卖家 SKU / 本地 SKU" />

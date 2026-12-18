@@ -30,13 +30,6 @@ _SPLIT_FOLLOW_ZERO_KEYS = frozenset(
     }
 )
 
-_LINGXING_SLOT_LABELS = {
-    "mz2": "美妆2号货盘",
-    "sun": "孙总",
-    "liulin": "刘林",
-    "liulin2": "刘林二号仓",
-}
-
 _WAREHOUSE_RAW_TO_DISPLAY = {
     "蓝舸仓": "蓝舸",
     "蓝舸": "蓝舸",
@@ -46,6 +39,9 @@ _WAREHOUSE_RAW_TO_DISPLAY = {
     "刘林": "刘林",
     "刘林二号仓": "刘林二号仓",
     "刘林2号仓": "刘林二号仓",
+    # CDMX801 只有美妆2号仓账号使用，可唯一确定。GFXD01 为刘林和刘林二号仓共用，不映射
+    "CDMX801": "美妆2号货盘",
+    "BODEGA65": "孙总",
 }
 
 
@@ -220,35 +216,6 @@ def _unit_price_for_sku(price_map: dict[str, float], sku: str) -> float:
     return float(price_map.get(key.upper(), 0.0) or 0.0)
 
 
-def _infer_lingxing_slot_label(local_sku: str) -> str | None:
-    try:
-        from oversell_app.models import StockSnapshot
-    except Exception:
-        return None
-    sku = str(local_sku or "").strip()
-    if not sku:
-        return None
-    snap = (
-        StockSnapshot.objects.filter(local_sku=sku).first()
-        or StockSnapshot.objects.filter(local_sku__iexact=sku).first()
-    )
-    if snap is None:
-        return None
-    slots = snap.warehouse_avail or {}
-    if not isinstance(slots, dict):
-        return None
-    best_key = None
-    best = 0
-    for key in ("mz2", "sun", "liulin", "liulin2"):
-        v = int(slots.get(key) or 0)
-        if v > best:
-            best = v
-            best_key = key
-    if best_key and best > 0:
-        return _LINGXING_SLOT_LABELS.get(best_key)
-    return None
-
-
 def display_warehouse_label(raw: str, *, local_sku: str = "") -> str:
     w = str(raw or "").strip()
     if not w:
@@ -257,9 +224,9 @@ def display_warehouse_label(raw: str, *, local_sku: str = "") -> str:
         mapped = _WAREHOUSE_RAW_TO_DISPLAY[w]
         if mapped:
             return mapped
+    # 领星未能确认具体账号时如实显示领星，不再按库存猜仓
     if w in ("领星", "lingxing"):
-        inferred = _infer_lingxing_slot_label(local_sku)
-        return inferred or "领星"
+        return "领星"
     return w
 
 

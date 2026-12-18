@@ -8,6 +8,7 @@ import {
 } from '../api/client'
 import { useAuth } from '../stores/auth'
 import { formatLeaderboardShopLabel } from '../utils/shopLabel'
+import { toast } from '../composables/toast'
 
 const router = useRouter()
 const { currentUser, updateProfile, logout, refreshMe, isSuperAdmin, isTeamAdmin, isFinance } =
@@ -20,8 +21,6 @@ const form = reactive({
 })
 
 const saving = ref(false)
-const error = ref<string | null>(null)
-const savedOk = ref(false)
 const shopCatalog = ref<ShopItem[]>([])
 const perfLoading = ref(false)
 const perfRow = ref<HomeOperatorPerformanceRow | null>(null)
@@ -97,8 +96,6 @@ onMounted(async () => {
 async function save() {
   if (saving.value) return
   saving.value = true
-  error.value = null
-  savedOk.value = false
   try {
     await updateProfile({
       display_name:
@@ -113,12 +110,9 @@ async function save() {
         '',
     })
     syncFormFromUser()
-    savedOk.value = true
-    setTimeout(() => {
-      savedOk.value = false
-    }, 2000)
+    toast.ok('已保存')
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    toast.err(e instanceof Error ? e.message : '保存失败')
   } finally {
     saving.value = false
   }
@@ -317,8 +311,6 @@ function ringStyle(pct: number | null | undefined) {
         />
       </label>
 
-      <div v-if="error" class="err" role="alert">{{ error }}</div>
-
       <div class="actions">
         <button
           type="button"
@@ -331,7 +323,6 @@ function ringStyle(pct: number | null | undefined) {
         <button type="button" class="btn" :disabled="saving" @click="onLogout">
           退出登录
         </button>
-        <span v-if="savedOk" class="ok">已保存</span>
       </div>
     </section>
   </div>

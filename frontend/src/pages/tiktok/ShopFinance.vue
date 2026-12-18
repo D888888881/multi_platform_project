@@ -6,12 +6,14 @@ import Pagination from '../../components/Pagination.vue'
 import {
   api,
   defaultDateRange,
+  type FinanceOverviewExportRecord,
   type FinanceSettlementExportJob,
   type TikTokFinanceOverview,
   type TikTokFinancePaymentRow,
   type TikTokFinanceRefreshMode,
   type ShopItem,
 } from '../../api/client'
+import { toast } from '../../composables/toast'
 import { useShop } from '../../stores/shop'
 import { useAuth } from '../../stores/auth'
 import {
@@ -45,10 +47,17 @@ const statusFilter = ref('')
 const loadingOverview = ref(false)
 const loadingPayments = ref(false)
 const exporting = ref(false)
-const exportNotice = ref<string | null>(null)
 const exportingUnsettledShop = ref(false)
 const refreshMode = ref<TikTokFinanceRefreshMode>('full')
-const error = ref<string | null>(null)
+
+const exportHistoryOpen = ref(false)
+const exportHistoryLoading = ref(false)
+const exportHistoryItems = ref<FinanceOverviewExportRecord[]>([])
+const exportHistoryTotal = ref(0)
+const exportHistoryPage = ref(1)
+const exportHistoryPageSize = ref(20)
+const exportHistoryRetainDays = ref(30)
+const exportHistoryDownloading = ref<number | null>(null)
 
 const settlementStart = ref(mexicoMonthFirst())
 const settlementEnd = ref(mexicoToday())
@@ -56,7 +65,6 @@ const settlementJobs = ref<FinanceSettlementExportJob[]>([])
 const loadingSettlementJobs = ref(false)
 const exportingSettlement = ref(false)
 const cancellingSettlement = ref(false)
-const settlementNotice = ref<string | null>(null)
 const activeSettlementJob = ref<FinanceSettlementExportJob | null>(null)
 let settlementPollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -227,7 +235,6 @@ async function loadOverview(mode: TikTokFinanceRefreshMode = 'full') {
   clampRange()
   loadingOverview.value = true
   refreshMode.value = mode
-  error.value = null
   try {
     const data = await api.tiktokFinanceOverview({
       shop_id: shopId.value,
@@ -249,7 +256,7 @@ async function loadOverview(mode: TikTokFinanceRefreshMode = 'full') {
     }
     overview.value = mergeQuickOverview(data, cached)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载财务概览失败'
+    toast.err(e instanceof Error ? e.message : '加载财务概览失败')
     if (mode === 'full') overview.value = null
   } finally {
     loadingOverview.value = false
@@ -260,7 +267,6 @@ async function loadPayments() {
   if (!shopId.value) return
   clampRange()
   loadingPayments.value = true
-  error.value = null
   try {
     const data = await api.tiktokFinancePayments({
       shop_id: shopId.value,
@@ -274,7 +280,7 @@ async function loadPayments() {
     payTotal.value = data.total
     payHasMore.value = !!data.has_more
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载付款历史失败'
+    toast.err(e instanceof Error ? e.message : '加载付款历史失败')
     payments.value = []
   } finally {
     loadingPayments.value = false
@@ -311,8 +317,10 @@ async function exportShopUnsettled() {
     a.click()
     a.remove()
     URL.revokeObjectURL(url)
+    toast.ok('未结算明细已导出，可在导出历史二次下载')
+    if (exportHistoryOpen.value) void loadExportHistory()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '导出未结算失败'
+    toast.err(e instanceof Error ? e.message : '导出未结算失败')
   } finally {
     exportingUnsettledShop.value = false
   }
@@ -383,18 +391,11 @@ async function loadSettlementJobs() {
 }
 
 function applySettlementJobFinishedNotice(job: FinanceSettlementExportJob | null) {
-  if (!job) {
-    settlementNotice.value = null
-    return
-  }
+  if (!job) return
   if (job.status === 'cancelled') {
-    settlementNotice.value = '结算单导出已取消'
+    toast.warn('结算单导出已取消')
   } else if (job.status === 'failed') {
-    settlementNotice.value = job.error || '结算单导出失败'
-  } else if (job.status === 'succeeded') {
-    settlementNotice.value = null
-  } else {
-    settlementNotice.value = null
+    toast.err(job.error || '结算单导出失败')
   }
 }
 
@@ -430,7 +431,6 @@ async function pollSettlementActiveJob() {
 async function cancelSettlementJob(job: FinanceSettlementExportJob) {
   if (job.status !== 'queued' && job.status !== 'running') return
   cancellingSettlement.value = true
-  settlementNotice.value = null
   try {
     const data = await api.tiktokFinanceSettlementJobCancel(job.id)
     if (activeSettlementJob.value?.id === job.id) {
@@ -438,13 +438,13 @@ async function cancelSettlementJob(job: FinanceSettlementExportJob) {
     }
     if (!data.job.is_active) {
       stopSettlementPoll()
-      settlementNotice.value = '结算单导出已取消'
+      toast.warn('结算单导出已取消')
     } else {
-      settlementNotice.value = '已请求取消，等待当前步骤结束…'
+      toast.warn('已请求取消，等待当前步骤结束…')
     }
     await loadSettlementJobs()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '取消失败'
+    toast.err(e instanceof Error ? e.message : '取消失败')
   } finally {
     cancellingSettlement.value = false
   }
@@ -475,12 +475,10 @@ async function exportSettlement(forceRefresh = false) {
   clampSettlementRange()
   const rangeErr = validateSameMonthRange(settlementStart.value, settlementEnd.value)
   if (rangeErr) {
-    error.value = rangeErr
+    toast.err(rangeErr)
     return
   }
   exportingSettlement.value = true
-  settlementNotice.value = null
-  error.value = null
   try {
     const data = await api.tiktokFinanceSettlementJobsCreate({
       settle_start: settlementStart.value,
@@ -490,15 +488,15 @@ async function exportSettlement(forceRefresh = false) {
       force_refresh: forceRefresh,
     })
     if (data.reused) {
-      settlementNotice.value = `已复用已有导出（任务 #${data.job_id}）`
+      toast.ok(`已复用已有导出（任务 #${data.job_id}）`)
     } else if (data.async) {
-      settlementNotice.value = '导出任务已提交，请稍候…'
+      toast.ok('导出任务已提交，请稍候…')
       activeSettlementJob.value = data.job
       startSettlementPoll()
     }
     await loadSettlementJobs()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '结算单导出失败'
+    toast.err(e instanceof Error ? e.message : '结算单导出失败')
   } finally {
     exportingSettlement.value = false
   }
@@ -524,7 +522,7 @@ async function downloadSettlementJob(job: FinanceSettlementExportJob) {
     a.remove()
     URL.revokeObjectURL(url)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '下载失败'
+    toast.err(e instanceof Error ? e.message : '下载失败')
   }
 }
 
@@ -533,12 +531,70 @@ const settlementJobActive = computed(() => {
   return s === 'queued' || s === 'running'
 })
 
+function fmtExportAt(iso: string | null | undefined) {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function fmtFileSize(n: number) {
+  if (!n || n < 0) return '—'
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+async function loadExportHistory() {
+  exportHistoryLoading.value = true
+  try {
+    const data = await api.tiktokFinanceExportHistory({
+      page: exportHistoryPage.value,
+      page_size: exportHistoryPageSize.value,
+    })
+    exportHistoryItems.value = data.items || []
+    exportHistoryTotal.value = data.total || 0
+    exportHistoryRetainDays.value = data.retain_days || 30
+  } catch (e) {
+    toast.err(e instanceof Error ? e.message : '加载导出历史失败')
+    exportHistoryItems.value = []
+    exportHistoryTotal.value = 0
+  } finally {
+    exportHistoryLoading.value = false
+  }
+}
+
+async function openExportHistory() {
+  exportHistoryOpen.value = true
+  exportHistoryPage.value = 1
+  await loadExportHistory()
+}
+
+async function downloadExportHistory(row: FinanceOverviewExportRecord) {
+  exportHistoryDownloading.value = row.id
+  try {
+    const { blob, filename } = await api.tiktokFinanceExportHistoryDownload(row.id)
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename || row.filename || `finance_export_${row.id}.xlsx`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    toast.ok('已开始下载')
+  } catch (e) {
+    toast.err(e instanceof Error ? e.message : '下载失败')
+  } finally {
+    exportHistoryDownloading.value = null
+  }
+}
+
 async function exportExcel() {
   if (!shopId.value) return
   clampRange()
   exporting.value = true
-  exportNotice.value = null
-  error.value = null
   try {
     const { blob, warnings, workers, shopCount } = await api.tiktokFinanceExport({
       start: start.value,
@@ -557,9 +613,11 @@ async function exportExcel() {
       parts.push(`并发 ${workers} / ${shopCount} 店（50%）`)
     }
     if (warnings) parts.push(warnings)
-    exportNotice.value = parts.length ? parts.join(' · ') : null
+    if (parts.length) toast.warn(parts.join(' · '))
+    else toast.ok('已导出 Excel，可在导出历史二次下载')
+    if (exportHistoryOpen.value) void loadExportHistory()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '导出失败'
+    toast.err(e instanceof Error ? e.message : '导出失败')
   } finally {
     exporting.value = false
   }
@@ -594,6 +652,10 @@ watch(payPage, () => {
 
 watch(shopId, () => {
   void loadSettlementJobs()
+})
+
+watch([exportHistoryPage, exportHistoryPageSize], () => {
+  if (exportHistoryOpen.value) void loadExportHistory()
 })
 
 onMounted(async () => {
@@ -705,13 +767,18 @@ onUnmounted(() => {
           >
             {{ exporting ? '导出中…' : '导出 Excel' }}
           </button>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            title="近一个月内的汇总/未结算导出，可二次下载"
+            @click="openExportHistory"
+          >
+            导出历史
+          </button>
         </div>
       </div>
     </header>
 
-    <p v-if="error" class="banner-err">{{ error }}</p>
-    <p v-if="exportNotice" class="banner-warn">{{ exportNotice }}</p>
-    <p v-if="settlementNotice" class="banner-warn">{{ settlementNotice }}</p>
     <div v-if="settlementJobActive && activeSettlementJob" class="banner-warn settlement-active-banner">
       <span>
         结算单导出进行中：{{
@@ -987,7 +1054,7 @@ onUnmounted(() => {
                 <td colspan="3" class="empty">加载中…</td>
               </tr>
               <tr v-else-if="!settlementJobs.length">
-                <td colspan="3" class="empty">暂无导出记录</td>
+                <td colspan="3" class="empty">近一个月暂无结算单导出记录</td>
               </tr>
               <tr v-for="job in settlementJobs" :key="job.id">
                 <td class="cell-range">
@@ -1031,6 +1098,86 @@ onUnmounted(() => {
           </table>
         </div>
       </section>
+    </div>
+
+    <div
+      v-if="exportHistoryOpen"
+      class="modal-mask"
+      @click.self="exportHistoryOpen = false"
+    >
+      <div class="modal export-history-modal" role="dialog" aria-modal="true">
+        <header class="modal-head">
+          <div>
+            <h3>导出历史</h3>
+            <p class="muted small">
+              保留近 {{ exportHistoryRetainDays }} 天 · 含全店汇总与未结算明细
+            </p>
+          </div>
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost"
+            @click="exportHistoryOpen = false"
+          >
+            关闭
+          </button>
+        </header>
+        <div class="modal-body">
+          <p v-if="exportHistoryLoading" class="muted">加载中…</p>
+          <table v-else class="data-table compact-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>类型</th>
+                <th>区间 / 店铺</th>
+                <th>文件</th>
+                <th>操作人</th>
+                <th class="actions-col">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!exportHistoryItems.length">
+                <td colspan="6" class="empty">近一个月暂无导出记录</td>
+              </tr>
+              <tr v-for="row in exportHistoryItems" :key="row.id">
+                <td class="mono tiny">{{ fmtExportAt(row.created_at) }}</td>
+                <td>{{ row.kind_label || row.kind }}</td>
+                <td>
+                  <div v-if="row.start && row.end" class="range-line">
+                    {{ row.start }} ~ {{ row.end }}
+                  </div>
+                  <div v-if="row.shop_id" class="muted tiny">{{ row.shop_id }}</div>
+                  <div v-else-if="row.shop_count" class="muted tiny">
+                    {{ row.shop_count }} 店
+                  </div>
+                </td>
+                <td>
+                  <div class="file-name" :title="row.filename">{{ row.filename || '—' }}</div>
+                  <div class="muted tiny">{{ fmtFileSize(row.file_size) }}</div>
+                </td>
+                <td class="muted tiny">{{ row.created_by || '—' }}</td>
+                <td class="actions-col">
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-xs"
+                    :disabled="exportHistoryDownloading === row.id"
+                    @click="downloadExportHistory(row)"
+                  >
+                    {{
+                      exportHistoryDownloading === row.id ? '下载中…' : '下载'
+                    }}
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <Pagination
+            v-if="exportHistoryTotal > exportHistoryPageSize"
+            v-model:page="exportHistoryPage"
+            v-model:page-size="exportHistoryPageSize"
+            :total="exportHistoryTotal"
+          />
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -1537,5 +1684,59 @@ onUnmounted(() => {
 .text-err {
   color: #a01000;
   font-size: 12px;
+}
+.btn-ghost {
+  background: transparent;
+  color: #1d1d1f;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+}
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(28, 25, 23, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.modal {
+  width: min(920px, 96vw);
+  max-height: min(84vh, 720px);
+  background: #fff;
+  border-radius: 16px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.16);
+}
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+.modal-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.modal-body {
+  padding: 12px 16px 16px;
+  overflow: auto;
+}
+.export-history-modal .file-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.tiny {
+  font-size: 11px;
 }
 </style>

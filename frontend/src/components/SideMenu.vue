@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '../stores/auth'
 import { useMessages } from '../stores/messages'
 import { useNotifications } from '../stores/notifications'
+import { useSkuAliasChanges } from '../stores/skuAlias'
 import {
   isMenuGroupOpen,
   toggleMenuGroup,
@@ -20,6 +21,7 @@ const { menuItems, homePath, platformLabel, platform } = usePlatform()
 const { clearTabs } = useTabs()
 const { hasUnread, badgeText } = useMessages()
 const { hasPendingShopBinds, shopBadgeText } = useNotifications()
+const { hasUnread: hasAliasUnread, badgeText: aliasBadgeText } = useSkuAliasChanges()
 const { isSuperAdmin, isPlatformAdmin, isFinance } = useAuth()
 
 const isFinanceOnly = computed(
@@ -93,6 +95,7 @@ function menuBadge(item: MenuItem): string | null {
   if (platform.value !== 'tiktok') return null
   if (item.key === 'messages' && hasUnread.value) return badgeText.value
   if (item.key === 'shops' && hasPendingShopBinds.value) return shopBadgeText.value
+  if (item.key === 'mapping-rules' && hasAliasUnread.value) return aliasBadgeText.value
   return null
 }
 

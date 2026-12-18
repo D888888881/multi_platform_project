@@ -929,7 +929,7 @@ tbody tr:hover {
 .rule-mask {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 200;
   display: grid;
   place-items: center;
   padding: 1.25rem;
@@ -1037,9 +1037,13 @@ tbody tr:hover {
 .rule-foot {
   display: flex;
   justify-content: flex-end;
+  flex-shrink: 0;
   gap: 0.6rem;
   padding: 0.85rem 1.25rem;
   border-top: 1px solid var(--border, #e2e8f0);
+  position: relative;
+  z-index: 2;
+  background: var(--panel, #fff);
 }
 
 @media (max-width: 720px) {
@@ -1073,9 +1077,16 @@ tbody tr:hover {
 }
 
 .pending-table-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: min(52vh, 480px);
   overflow: auto;
   padding: 0 1.25rem;
+}
+
+.pending-table-wrap.is-loading {
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 .pending-summary {

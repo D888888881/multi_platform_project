@@ -9,6 +9,7 @@ import {
   type SkuLinkItem,
   type StockZeroEventRow,
 } from '../../api/client'
+import { toast } from '../../composables/toast'
 import { useAuth } from '../../stores/auth'
 import { formatBeijingTime, mexicoDateAddDays, mexicoToday } from '../../time'
 
@@ -22,8 +23,6 @@ const page = ref(1)
 const pageSize = ref(20)
 const unseenOpen = ref(0)
 const loading = ref(true)
-const error = ref<string | null>(null)
-const msg = ref<string | null>(null)
 
 const q = ref('')
 const qDraft = ref('')
@@ -52,7 +51,6 @@ function defaultDateRange() {
 
 async function load() {
   loading.value = true
-  error.value = null
   try {
     const data = await api.stockZeroList({
       page: page.value,
@@ -68,7 +66,7 @@ async function load() {
     pageSize.value = data.page_size
     unseenOpen.value = data.unseen_open
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -96,15 +94,15 @@ async function pollZeroJob(jobId: number): Promise<boolean> {
       text: job.message || '执行中…',
     }
     if (job.status === 'succeeded') {
-      msg.value = job.message || '调零完成'
+      toast.ok(job.message || '调零完成')
       return true
     }
     if (job.status === 'failed' || job.status === 'cancelled') {
-      error.value = job.error || job.message || '调零失败'
+      toast.err(job.error || job.message || '调零失败')
       return false
     }
   }
-  error.value = '调零超时，请在消息或日志中查看结果'
+  toast.err('调零超时，请在消息或日志中查看结果')
   return false
 }
 
@@ -119,7 +117,7 @@ async function openDetail(row: StockZeroEventRow) {
     detailEvent.value = data.event
     detailLinks.value = data.links || []
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载详情失败'
+    toast.err(e instanceof Error ? e.message : '加载详情失败')
     detailOpen.value = false
   } finally {
     detailLoading.value = false
@@ -144,8 +142,6 @@ async function zeroSku(row: StockZeroEventRow, links?: SkuLinkItem[]) {
   )
   if (!okConfirm) return
   zeroBusy.value = true
-  error.value = null
-  msg.value = null
   zeroProgress.value = { pct: 0, text: '已提交…' }
   try {
     const r = await api.stockZeroZeroOne(
@@ -166,7 +162,7 @@ async function zeroSku(row: StockZeroEventRow, links?: SkuLinkItem[]) {
       }
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '调零失败'
+    toast.err(e instanceof Error ? e.message : '调零失败')
   } finally {
     zeroBusy.value = false
     zeroProgress.value = null
@@ -181,8 +177,6 @@ async function zeroAllOpen() {
   )
   if (!okConfirm) return
   zeroBusy.value = true
-  error.value = null
-  msg.value = null
   zeroProgress.value = { pct: 0, text: '已提交…' }
   try {
     const r = await api.oversellSkuLinksZeroEmpty()
@@ -191,7 +185,7 @@ async function zeroAllOpen() {
       if (ok) await load()
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '一键调零失败'
+    toast.err(e instanceof Error ? e.message : '一键调零失败')
   } finally {
     zeroBusy.value = false
     zeroProgress.value = null
@@ -200,18 +194,16 @@ async function zeroAllOpen() {
 
 async function runDetect() {
   detectBusy.value = true
-  msg.value = null
-  error.value = null
   try {
     const r = await api.stockZeroDetect()
     if (r.baseline_only) {
-      msg.value = '已建立库存基线，下次库存变化时将自动记录归零 SKU'
+      toast.ok('已建立库存基线，下次库存变化时将自动记录归零 SKU')
     } else {
-      msg.value = `检测完成：新增 ${r.created}，补货关闭 ${r.closed}`
+      toast.ok(`检测完成：新增 ${r.created}，补货关闭 ${r.closed}`)
     }
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '检测失败'
+    toast.err(e instanceof Error ? e.message : '检测失败')
   } finally {
     detectBusy.value = false
   }
@@ -284,8 +276,6 @@ onMounted(async () => {
       </div>
     </header>
 
-    <p v-if="error" class="err banner fade-up">{{ error }}</p>
-    <p v-if="msg" class="ok banner fade-up">{{ msg }}</p>
     <p v-if="zeroProgress" class="progress-hint fade-up">
       调零进度 {{ zeroProgress.pct.toFixed(0) }}% · {{ zeroProgress.text }}
     </p>

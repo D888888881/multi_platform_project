@@ -18,6 +18,7 @@ import {
 } from '../../api/client'
 import { clampMexicoDateRange, mexicoToday } from '../../time'
 import { isInactiveProfitOrderStatus } from '../../utils/tkOrderStatus'
+import { toast } from '../../composables/toast'
 
 const POLL_MS = 8 * 60_000 // 今日 KPI 与防超卖同频；近7日趋势数据一日一更，页面仅复读
 
@@ -33,7 +34,6 @@ const { isSuperAdmin, isFinance, canViewAllShops, currentUser } = useAuth()
 setPlatform(props.platformId)
 
 const loading = ref(true)
-const error = ref<string | null>(null)
 const date = ref('')
 const items = ref<HomeShopStatRow[]>([])
 const operators = ref<HomeOperatorOption[]>([])
@@ -129,7 +129,6 @@ async function load(silent = false) {
     dailyTrend.value.length > 0 ||
     monthlyTrend.value.length > 0
   if (!soft) loading.value = true
-  error.value = null
   try {
     const [statsRes, riskRes] = await Promise.allSettled([
       api.homeShopStats(),
@@ -146,7 +145,7 @@ async function load(silent = false) {
     mexicoTodayStr.value = data.date || mexicoToday()
     riskStats.value = riskRes.status === 'fulfilled' ? riskRes.value : null
   } catch (e) {
-    if (!soft) error.value = e instanceof Error ? e.message : '加载失败'
+    if (!soft) toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     if (!soft) loading.value = false
   }
@@ -950,7 +949,6 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <p v-if="error" class="err banner fade-up">{{ error }}</p>
     <p v-if="loading && items.length === 0" class="muted loading-hint fade-up">加载中…</p>
 
     <section

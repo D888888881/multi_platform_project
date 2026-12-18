@@ -1139,6 +1139,7 @@ def parse_pack_record(record: dict[str, Any]) -> dict[str, Any] | None:
         qty = int(float(entry.get("amount") or 1))
     except (TypeError, ValueError):
         qty = 1
+    pack_code = str(record.get("code") or "").strip()
     out: dict[str, Any] = {
         "tracking_id": primary_tracking,
         "track_no": track_no,
@@ -1148,6 +1149,9 @@ def parse_pack_record(record: dict[str, Any]) -> dict[str, Any] | None:
         "warehouse": WAREHOUSE_LABEL,
         "source": "langex",
         "pack_id": record.get("id"),
+        "pack_code": pack_code,
+        # 出库单号（蓝舸 pack.code，如 C260907411665）
+        "outbound_order_no": pack_code,
         "state": pack_state,
         "pack_state": pack_state,
         "qty": qty,

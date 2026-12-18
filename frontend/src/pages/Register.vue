@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { TEAM_OPTIONS } from '../utils/teamOptions'
+import { toast } from '../composables/toast'
 
 const router = useRouter()
 
@@ -21,7 +22,6 @@ const captchaKey = ref('')
 const captchaCode = ref('')
 const captchaImg = ref('')
 const error = ref('')
-const okMsg = ref('')
 const loading = ref(false)
 const sending = ref(false)
 
@@ -47,7 +47,6 @@ onMounted(async () => {
 
 async function sendCode() {
   error.value = ''
-  okMsg.value = ''
   if (!email.value.trim()) {
     error.value = '请先填写邮箱'
     return
@@ -63,7 +62,7 @@ async function sendCode() {
       captcha_key: captchaKey.value,
       captcha_code: captchaCode.value,
     })
-    okMsg.value = r.message
+    toast.ok(r.message)
     await refreshCaptcha()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '发送失败'
@@ -75,7 +74,6 @@ async function sendCode() {
 
 async function onSubmit() {
   error.value = ''
-  okMsg.value = ''
   if (needsTeam.value && !team.value) {
     error.value = '请选择所属团队'
     return
@@ -93,7 +91,7 @@ async function onSubmit() {
       captcha_key: captchaKey.value,
       captcha_code: captchaCode.value,
     })
-    okMsg.value = r.message
+    toast.ok(r.message)
     setTimeout(() => {
       void router.push('/login')
     }, 1500)
@@ -168,7 +166,6 @@ async function onSubmit() {
       </div>
 
       <p v-if="error" class="err">{{ error }}</p>
-      <p v-if="okMsg" class="ok">{{ okMsg }}</p>
 
       <button type="submit" class="btn btn-primary submit" :disabled="loading">
         {{ loading ? '提交中…' : '提交注册' }}
@@ -250,11 +247,6 @@ select {
 }
 .err {
   color: #d70015;
-  margin: 0;
-  font-size: 13px;
-}
-.ok {
-  color: #0a7a32;
   margin: 0;
   font-size: 13px;
 }

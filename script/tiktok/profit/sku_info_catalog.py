@@ -371,8 +371,12 @@ def upsert_sku_info_rows(
             )
             created += 1
         else:
+            keep_img = (obj.image_key, obj.image_file) if obj.image_source in ("tiktok", "manual") else None
             for k, v in values.items():
                 setattr(obj, k, v)
+            if keep_img:
+                # 商品链接图 / 手工图不被 Excel 重新导入覆盖
+                obj.image_key, obj.image_file = keep_img
             if not values["image_file"] and obj.image_file:
                 pass
             elif not values["image_file"]:

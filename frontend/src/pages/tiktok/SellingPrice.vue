@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import type { EChartsCoreOption } from 'echarts/core'
+import DateRangePicker from '../../components/DateRangePicker.vue'
 import PageHero from '../../components/PageHero.vue'
 import Pagination from '../../components/Pagination.vue'
 import EChart from '../../components/EChart.vue'
@@ -12,9 +13,11 @@ import {
   type SellingPriceShopRow,
   type SellingPriceSyncPayload,
 } from '../../api/client'
+import { toast } from '../../composables/toast'
 import { useAuth } from '../../stores/auth'
 import { shopChartAxisLabel } from '../../utils/shopLabel'
 import { useShop } from '../../stores/shop'
+import { clampMexicoDateRange, mexicoToday } from '../../time'
 
 const { isSuperAdmin, isFinance } = useAuth()
 const { shops, loadShops } = useShop()
@@ -24,8 +27,6 @@ const loading = ref(false)
 const syncing = ref(false)
 const exporting = ref(false)
 const saving = ref(false)
-const error = ref<string | null>(null)
-const msg = ref<string | null>(null)
 
 const q = ref('')
 const skusText = ref('')
@@ -58,11 +59,15 @@ const linkLoading = ref(false)
 const linkRows = ref<SellingPriceLinkRow[]>([])
 const linkNote = ref('')
 const linkLimit = ref<number | null>(null)
+const linkStart = ref(mexicoToday())
+const linkEnd = ref(mexicoToday())
+const linkMxToday = ref(mexicoToday())
+const linkTotal = ref(0)
+const linkGallery = ref<string[] | null>(null)
 
 const shopsOpen = ref(false)
 const shopsSku = ref('')
 const shopsLoading = ref(false)
-const shopsError = ref<string | null>(null)
 const shopsListed = ref<SellingPriceShopRow[]>([])
 const shopsMissing = ref<SellingPriceShopRow[]>([])
 const shopsTab = ref<'listed' | 'missing'>('listed')
@@ -124,6 +129,34 @@ const logisticsSyncOk = computed(() => Boolean(syncInfo.value?.logistics?.last_o
 function fmtNum(n: number | null | undefined, digits = 2) {
   if (n === null || n === undefined || Number.isNaN(Number(n))) return '—'
   return Number(n).toLocaleString(undefined, { maximumFractionDigits: digits })
+}
+
+function fmtMoney(v: number | null | undefined, unit = 'MXN') {
+  if (v == null || Number.isNaN(Number(v))) return '—'
+  return `${Number(v).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} ${unit}`
+}
+
+function linkDiffText(row: SellingPriceLinkRow) {
+  if (row.price_limit_status === '低于限价') return `−${fmtMoney(row.below_price_amount)}`
+  if (row.price_limit_status === '高于限价') return `+${fmtMoney(row.above_price_amount)}`
+  if (row.price_limit_status === '符合限价') return '0'
+  return '—'
+}
+
+function linkDiffClass(row: SellingPriceLinkRow) {
+  if (row.price_limit_status === '低于限价') return 'neg'
+  if (row.price_limit_status === '高于限价') return 'pos'
+  return 'muted'
+}
+
+function clampLinkRange() {
+  linkMxToday.value = mexicoToday()
+  const next = clampMexicoDateRange(linkStart.value, linkEnd.value)
+  linkStart.value = next.start
+  linkEnd.value = next.end
 }
 
 function syncHint(side: 'price' | 'logistics') {
@@ -461,7 +494,6 @@ let loadSeq = 0
 async function load() {
   const seq = ++loadSeq
   loading.value = true
-  error.value = null
   try {
     const data = await api.sellingPriceList({
       q: q.value.trim() || undefined,
@@ -489,7 +521,7 @@ async function load() {
     syncInfo.value = data.sync || null
   } catch (e) {
     if (seq !== loadSeq) return
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     if (seq === loadSeq) loading.value = false
   }
@@ -524,20 +556,18 @@ function resetFilters() {
 async function doSync(which: 'all' | 'price' | 'logistics' = 'all') {
   if (!canEdit.value) return
   syncing.value = true
-  error.value = null
-  msg.value = null
   try {
     const r = await api.sellingPriceSync(which)
     if (r.ok) {
-      msg.value = '飞书同步完成'
+      toast.ok('飞书同步完成')
     } else {
       const pe = (r.price as { error?: string } | null | undefined)?.error
       const le = (r.logistics as { error?: string } | null | undefined)?.error
-      error.value = pe || le || '同步未完全成功（可改用 CSV 上传）'
+      toast.err(pe || le || '同步未完全成功（可改用 CSV 上传）')
     }
     await Promise.all([load(), loadAlerts()])
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '同步失败'
+    toast.err(e instanceof Error ? e.message : '同步失败')
   } finally {
     syncing.value = false
   }
@@ -550,19 +580,17 @@ async function onUpload(ev: Event, kind: 'price' | 'logistics') {
   input.value = ''
   if (!file) return
   syncing.value = true
-  error.value = null
-  msg.value = null
   try {
     const r = await api.sellingPriceUpload(file, kind)
     const stats = r as { upserted?: number; unique_skus?: number; batch_rows?: number }
     if (kind === 'logistics' && stats.unique_skus != null) {
-      msg.value = `Excel 已导入（物流）：${stats.unique_skus} 个SKU / ${stats.batch_rows ?? stats.upserted} 批次`
+      toast.ok(`Excel 已导入（物流）：${stats.unique_skus} 个SKU / ${stats.batch_rows ?? stats.upserted} 批次`)
     } else {
-      msg.value = `Excel 已导入（${kind}），写入 ${stats.upserted ?? '—'}`
+      toast.ok(`Excel 已导入（${kind}），写入 ${stats.upserted ?? '—'}`)
     }
     await Promise.all([load(), loadAlerts()])
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '上传失败'
+    toast.err(e instanceof Error ? e.message : '上传失败')
   } finally {
     syncing.value = false
   }
@@ -570,7 +598,6 @@ async function onUpload(ev: Event, kind: 'price' | 'logistics') {
 
 async function doExport() {
   exporting.value = true
-  error.value = null
   try {
     const data = await api.sellingPriceExport({
       q: q.value.trim() || undefined,
@@ -590,40 +617,68 @@ async function doExport() {
     a.download = data.filename || 'selling_price_export.csv'
     a.click()
     URL.revokeObjectURL(url)
-    msg.value = '已导出 CSV'
+    toast.ok('已导出 CSV')
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '导出失败'
+    toast.err(e instanceof Error ? e.message : '导出失败')
   } finally {
     exporting.value = false
   }
 }
 
-async function openLinks(row: SellingPriceRow, side: 'low' | 'high') {
-  linkOpen.value = true
-  linkSide.value = side
-  linkSku.value = row.local_sku
-  linkTitle.value = row.product_name || row.local_sku
+async function loadLinkOrders() {
+  if (!linkSku.value) return
+  clampLinkRange()
   linkLoading.value = true
-  linkRows.value = []
   linkNote.value = ''
-  linkLimit.value = row.selling_price_mxn
   try {
-    const data = await api.sellingPriceLinks(row.local_sku, side)
-    linkRows.value = data.links || []
+    const data = await api.sellingPriceLinks(linkSku.value, linkSide.value, {
+      start: linkStart.value,
+      end: linkEnd.value,
+      page: 1,
+      page_size: 100,
+    })
+    linkRows.value = data.items || data.orders || data.links || []
     linkNote.value = data.note || ''
     linkLimit.value = data.limit_price_mxn
+    linkTotal.value = data.total ?? linkRows.value.length
+    if (data.start) linkStart.value = data.start
+    if (data.end) linkEnd.value = data.end
   } catch (e) {
+    linkRows.value = []
+    linkTotal.value = 0
     linkNote.value = e instanceof Error ? e.message : '加载失败'
   } finally {
     linkLoading.value = false
   }
 }
 
+function openLinks(row: SellingPriceRow, side: 'low' | 'high') {
+  linkOpen.value = true
+  linkSide.value = side
+  linkSku.value = row.local_sku
+  linkTitle.value = row.product_name || row.local_sku
+  linkLimit.value = row.selling_price_mxn
+  const today = mexicoToday()
+  linkStart.value = today
+  linkEnd.value = today
+  linkMxToday.value = today
+  linkRows.value = []
+  linkTotal.value = side === 'low' ? Number(row.low_count || 0) : Number(row.high_count || 0)
+  linkNote.value = ''
+  linkLoading.value = true
+  // 先打开弹窗再拉数，避免点击卡住
+  void loadLinkOrders()
+}
+
+function openLinkGallery(imgs: string[] | undefined) {
+  if (!imgs?.length) return
+  linkGallery.value = imgs
+}
+
 async function openShops(row: SellingPriceRow) {
   shopsOpen.value = true
   shopsSku.value = row.local_sku
   shopsLoading.value = true
-  shopsError.value = null
   shopsListed.value = []
   shopsMissing.value = []
   shopsTab.value = 'listed'
@@ -640,7 +695,7 @@ async function openShops(row: SellingPriceRow) {
       shopsTab.value = 'missing'
     }
   } catch (e) {
-    shopsError.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     shopsLoading.value = false
   }
@@ -659,7 +714,6 @@ function openEdit(row: SellingPriceRow) {
   editForm.image_url = row.image_url || ''
   editForm.cost_id = row.cost_id ?? null
   editOpen.value = true
-  error.value = null
 }
 
 function openPreview(url: string | undefined | null, title = '') {
@@ -675,12 +729,11 @@ async function onEditImageChange(ev: Event) {
   input.value = ''
   if (!file || !editForm.local_sku) return
   uploadingImage.value = true
-  error.value = null
   try {
     const data = await api.sellingPriceUploadImage(editForm.local_sku, file)
     editForm.image_url = `${data.image_url}?t=${Date.now()}`
     editForm.cost_id = data.cost_id
-    msg.value = `图片已上传 · ${editForm.local_sku}`
+    toast.ok(`图片已上传 · ${editForm.local_sku}`)
     // 同步刷新列表缩略图
     const hit = rows.value.find((r) => r.local_sku === editForm.local_sku)
     if (hit) {
@@ -688,7 +741,7 @@ async function onEditImageChange(ev: Event) {
       hit.cost_id = data.cost_id
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '上传图片失败'
+    toast.err(e instanceof Error ? e.message : '上传图片失败')
   } finally {
     uploadingImage.value = false
   }
@@ -697,8 +750,6 @@ async function onEditImageChange(ev: Event) {
 async function saveEdit() {
   if (!canEdit.value || !editForm.local_sku) return
   saving.value = true
-  error.value = null
-  msg.value = null
   try {
     const priceRaw = editForm.selling_price_mxn.trim()
     await api.sellingPriceUpdate({
@@ -710,11 +761,11 @@ async function saveEdit() {
       spu_name: editForm.spu_name,
       selling_price_mxn: priceRaw === '' ? null : Number(priceRaw),
     })
-    msg.value = `已保存 ${editForm.local_sku}`
+    toast.ok(`已保存 ${editForm.local_sku}`)
     editOpen.value = false
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    toast.err(e instanceof Error ? e.message : '保存失败')
   } finally {
     saving.value = false
   }
@@ -775,7 +826,7 @@ onMounted(async () => {
       eyebrow="TikTok · 经营概览"
       title="限价管理"
       accent="amber"
-      description="飞书限价为基准，对齐库存、包装、日销与链接高低价。销售前价 = 限价 ÷ 0.6；预计到货 = 起飞/开船 + 2 个月。"
+      description="飞书限价为基准，对齐库存、日销与链接高低价。预计到货 = 起飞/开船 + 2 个月。"
     >
       <template #extra>
         <div class="hero-stats">
@@ -813,8 +864,6 @@ onMounted(async () => {
       </template>
     </PageHero>
 
-    <p v-if="error" class="banner-err">{{ error }}</p>
-    <p v-if="msg" class="banner-ok">{{ msg }}</p>
 
     <section class="toolbar panel">
       <div class="sync-pair">
@@ -856,7 +905,7 @@ onMounted(async () => {
     </section>
 
     <section
-      v-if="alerts && (alerts.price_update_alerts?.length || alerts.arrival_alerts?.length)"
+      v-if="alerts"
       class="alert-boards"
     >
       <div v-if="alerts.price_update_alerts?.length" class="alert-board price">
@@ -922,6 +971,15 @@ onMounted(async () => {
             </div>
             <div class="alert-card-side price-side">{{ alertSideLabel(a) }}</div>
           </button>
+        </div>
+      </div>
+
+      <div v-else class="alert-board price">
+        <div class="alert-board-head">
+          <div class="alert-board-title">
+            <strong>近 {{ alerts.price_update_alert_days }} 天限价更新</strong>
+            <span class="muted">暂无变动（飞书物流表和限价表每天晚上 12 点同步一次，也可点「同步飞书」手动同步）</span>
+          </div>
         </div>
       </div>
 
@@ -998,7 +1056,7 @@ onMounted(async () => {
     <section class="filters panel">
       <label class="field">
         <span>模糊搜索</span>
-        <input v-model="q" type="text" placeholder="SKU / 名称 / SPU" @keyup.enter="search" />
+        <input v-model="q" type="text" placeholder="SKU / 名称" @keyup.enter="search" />
       </label>
       <label class="field grow">
         <span>批量 SKU</span>
@@ -1034,14 +1092,14 @@ onMounted(async () => {
         </select>
       </label>
       <label class="field">
-        <span>低价链接</span>
+        <span>低于限价订单</span>
         <select v-model="hasLow">
           <option value="">全部</option>
           <option value="1">有低价</option>
         </select>
       </label>
       <label class="field">
-        <span>高价链接</span>
+        <span>高于限价订单</span>
         <select v-model="hasHigh">
           <option value="">全部</option>
           <option value="1">有高价</option>
@@ -1081,9 +1139,7 @@ onMounted(async () => {
               <th class="sticky c-img">图</th>
               <th class="sticky c-sku">SKU</th>
               <th class="sticky c-ops">操作</th>
-              <th>SPU</th>
               <th>名称</th>
-              <th>包装</th>
               <th>项目组</th>
               <th>标签</th>
               <th>状态</th>
@@ -1102,9 +1158,8 @@ onMounted(async () => {
               <th>14日到货</th>
               <th>在途件数</th>
               <th>销售限价</th>
-              <th>销售前价</th>
               <th>限价更新时间</th>
-              <th>链接对比</th>
+              <th title="按订单信息页限价口径，默认当天">订单限价</th>
               <th>上架</th>
               <th class="th-trend">7日趋势</th>
               <th v-for="d in dayKeys" :key="'dh-' + d" class="th-day">{{ fmtDayHeader(d) }}</th>
@@ -1112,7 +1167,7 @@ onMounted(async () => {
           </thead>
           <tbody>
             <tr v-if="!rows.length && !loading">
-              <td :colspan="29 + Math.max(dayKeys.length, 7)" class="empty">
+              <td :colspan="26 + Math.max(dayKeys.length, 7)" class="empty">
                 暂无数据。请先点「同步飞书」导入定价表，或把「有限价」改为全部。
               </td>
             </tr>
@@ -1155,13 +1210,7 @@ onMounted(async () => {
                   <button type="button" class="btn-mini shops" @click="openShops(r)">店铺</button>
                 </div>
               </td>
-              <td class="spu-cell">
-                <div v-if="r.spu" class="sku">{{ r.spu }}</div>
-                <div v-if="r.spu_name" class="sub">{{ r.spu_name }}</div>
-                <template v-if="!r.spu && !r.spu_name">—</template>
-              </td>
               <td class="name-cell">{{ r.product_name || '—' }}</td>
-              <td class="pack-cell">{{ r.pack_info || '—' }}</td>
               <td>{{ r.project_group || '—' }}</td>
               <td>{{ r.product_tag || '—' }}</td>
               <td>
@@ -1208,13 +1257,6 @@ onMounted(async () => {
               <td class="price-cell">
                 <span v-if="r.selling_price_mxn != null" class="price-pill limit">
                   <strong>{{ fmtNum(r.selling_price_mxn) }}</strong>
-                  <span class="unit">MXN</span>
-                </span>
-                <span v-else class="muted">—</span>
-              </td>
-              <td class="price-cell">
-                <span v-if="r.pre_sale_price_mxn != null" class="price-pill pre">
-                  {{ fmtNum(r.pre_sale_price_mxn) }}
                   <span class="unit">MXN</span>
                 </span>
                 <span v-else class="muted">—</span>
@@ -1311,48 +1353,105 @@ onMounted(async () => {
     </section>
 
     <div v-if="linkOpen" class="modal-mask" @click.self="linkOpen = false">
-      <div class="modal">
+      <div class="modal modal-xl">
         <header>
           <div>
-            <h2>{{ linkSide === 'low' ? '低价链接' : '高价链接' }} · {{ linkSku }}</h2>
+            <h2>
+              {{ linkSide === 'low' ? '低于限价订单' : '高于限价订单' }} · {{ linkSku }}
+            </h2>
             <p class="muted">
-              {{ linkTitle }} · 限价 {{ fmtNum(linkLimit) }} MXN · 近
-              {{ syncInfo?.order_lookback_days ?? 14 }} 天成交价
+              {{ linkTitle }} · 飞书限价 {{ fmtNum(linkLimit) }} MXN · 共
+              {{ linkTotal }} 单 · 数据同订单信息页
             </p>
           </div>
           <button type="button" class="btn" @click="linkOpen = false">关闭</button>
         </header>
+        <div class="link-filters">
+          <label>
+            <span>日期</span>
+            <DateRangePicker
+              v-model:start="linkStart"
+              v-model:end="linkEnd"
+              :max="linkMxToday"
+              @change="loadLinkOrders"
+            />
+          </label>
+          <button type="button" class="btn" :disabled="linkLoading" @click="loadLinkOrders">
+            查询
+          </button>
+        </div>
         <p v-if="linkNote" class="muted note">{{ linkNote }}</p>
         <p v-if="linkLoading" class="muted">加载中…</p>
         <div v-else class="table-scroll">
           <table>
             <thead>
               <tr>
-                <th>店铺</th>
-                <th>卖家 SKU</th>
-                <th>成交单价</th>
-                <th>与限价差</th>
-                <th>样本/订单</th>
-                <th>最近出单</th>
-                <th>商品</th>
+                <th>平台订单号</th>
+                <th>产品图片</th>
+                <th>所属店铺</th>
+                <th>运营所属人</th>
+                <th>出库SKU</th>
+                <th>订单总原价</th>
+                <th>订单总销售金额</th>
+                <th>限价标准</th>
+                <th>限价差额</th>
               </tr>
             </thead>
             <tbody>
               <tr v-if="!linkRows.length">
-                <td colspan="7" class="empty">暂无{{ linkSide === 'low' ? '低' : '高' }}价链接</td>
+                <td colspan="9" class="empty">
+                  暂无{{ linkSide === 'low' ? '低于' : '高于' }}限价订单
+                </td>
               </tr>
-              <tr v-for="l in linkRows" :key="`${l.shop_id}:${l.product_id}:${l.sku_id}`">
-                <td>{{ shopName[l.shop_id] || l.shop_id }}</td>
-                <td>{{ l.seller_sku || '—' }}</td>
-                <td class="price-cell">{{ fmtNum(l.unit_price_mxn) }} MXN</td>
-                <td :class="(l.diff_mxn || 0) < 0 ? 'neg' : 'pos'">{{ fmtNum(l.diff_mxn) }}</td>
-                <td>{{ l.sample_count || 0 }} / {{ l.order_count || 0 }}</td>
-                <td>{{ l.last_order_date || '—' }}</td>
-                <td class="name-cell">{{ l.product_name || l.product_id }}</td>
+              <tr
+                v-for="l in linkRows"
+                :key="`${l.shop_id}-${l.order_id}`"
+              >
+                <td class="mono">{{ l.order_id }}</td>
+                <td class="link-img-cell">
+                  <div class="link-thumb-box">
+                    <button
+                      type="button"
+                      class="thumb-btn"
+                      :disabled="!(l.product_images && l.product_images.length)"
+                      @click="openLinkGallery(l.product_images)"
+                    >
+                      <img
+                        v-if="l.product_images?.[0]"
+                        :src="l.product_images[0]"
+                        alt=""
+                        class="link-thumb"
+                        referrerpolicy="no-referrer"
+                        loading="lazy"
+                      />
+                      <span v-else class="link-thumb empty">无图</span>
+                    </button>
+                  </div>
+                </td>
+                <td>{{ l.shop_name || shopName[l.shop_id] || l.shop_id }}</td>
+                <td>{{ l.operator_name || '—' }}</td>
+                <td class="mono">{{ l.outbound_sku_text || l.local_sku || '—' }}</td>
+                <td>{{ fmtMoney(l.origin_sale_price_mxn) }}</td>
+                <td>{{ fmtMoney(l.order_sale_price_mxn) }}</td>
+                <td>{{ fmtMoney(l.min_sale_price_limit) }}</td>
+                <td :class="linkDiffClass(l)">{{ linkDiffText(l) }}</td>
               </tr>
             </tbody>
           </table>
         </div>
+      </div>
+    </div>
+
+    <div v-if="linkGallery" class="modal-mask" @click="linkGallery = null">
+      <div class="gallery-box" @click.stop>
+        <img
+          v-for="(src, i) in linkGallery"
+          :key="i"
+          :src="src"
+          alt=""
+          referrerpolicy="no-referrer"
+        />
+        <button type="button" class="btn" @click="linkGallery = null">关闭</button>
       </div>
     </div>
 
@@ -1384,7 +1483,6 @@ onMounted(async () => {
             未上架 {{ shopsMeta.missing }}
           </button>
         </div>
-        <p v-if="shopsError" class="banner-err">{{ shopsError }}</p>
         <p v-if="shopsLoading" class="muted">加载中…</p>
         <div v-else class="table-scroll">
           <table>
@@ -2575,8 +2673,105 @@ th.sticky {
 .modal-lg {
   width: min(880px, 100%);
 }
+.modal-xl {
+  width: min(1180px, 100%);
+}
 .modal-sm {
   width: min(520px, 100%);
+}
+.link-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: end;
+  margin-bottom: 10px;
+}
+.link-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #78716c;
+}
+.link-img-cell {
+  width: 48px;
+  line-height: 0;
+  vertical-align: middle;
+}
+.link-thumb-box {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  max-width: 36px;
+  max-height: 36px;
+  overflow: hidden;
+  border-radius: 8px;
+  line-height: 0;
+}
+.thumb-btn {
+  position: relative;
+  display: block;
+  width: 36px !important;
+  height: 36px !important;
+  max-width: 36px;
+  max-height: 36px;
+  margin: 0;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent;
+  cursor: zoom-in;
+  overflow: hidden;
+  line-height: 0;
+  font-size: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+}
+.thumb-btn:disabled {
+  cursor: default;
+}
+.link-thumb {
+  position: absolute;
+  inset: 0;
+  width: 36px !important;
+  height: 36px !important;
+  max-width: 36px;
+  max-height: 36px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid #e7e5e4;
+  display: block;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+.link-thumb.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f5f5f4;
+  color: #a8a29e;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.gallery-box {
+  background: #fff;
+  border-radius: 12px;
+  padding: 12px;
+  max-width: min(90vw, 640px);
+  max-height: 80vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gallery-box img {
+  width: 100%;
+  border-radius: 8px;
 }
 .modal header {
   display: flex;

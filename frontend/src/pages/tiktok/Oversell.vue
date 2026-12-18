@@ -20,10 +20,18 @@ import {
   type SkuMetric,
   type StockSyncJob,
 } from '../../api/client'
+import { toast } from '../../composables/toast'
 import { useAuth } from '../../stores/auth'
 import { beijingToday, formatBeijingTime } from '../../time'
 
 const { isSuperAdmin } = useAuth()
+
+function flashErr(msg: string) {
+  const m = String(msg || '').trim()
+  if (!m) return
+  if (m.includes('未登录') || m.includes('401')) return
+  toast.err(m)
+}
 
 const summary = ref<OversellSummary | null>(null)
 const metrics = ref<SkuMetric[]>([])
@@ -38,7 +46,6 @@ const q = ref('')
 const qDraft = ref('')
 const loading = ref(true)
 const tableLoading = ref(false)
-const error = ref<string | null>(null)
 const clearanceBusy = ref<string | null>(null)
 const stockoutBusy = ref<string | null>(null)
 
@@ -220,13 +227,12 @@ const pollingOn = computed(() => !!job.value?.controller_running)
 async function onStartPoll() {
   jobBusy.value = true
   jobMsg.value = null
-  error.value = null
   try {
     const r = await api.jobStart(job.value?.poll_interval_minutes || 8)
     jobMsg.value = [r.message, r.hint].filter(Boolean).join('；')
     await refreshJobStatus()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '启动失败'
+    flashErr(e instanceof Error ? e.message : '启动失败')
   } finally {
     jobBusy.value = false
   }
@@ -235,13 +241,12 @@ async function onStartPoll() {
 async function onStopPoll() {
   jobBusy.value = true
   jobMsg.value = null
-  error.value = null
   try {
     const r = await api.jobStop()
     jobMsg.value = r.message
     await refreshJobStatus()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '停止失败'
+    flashErr(e instanceof Error ? e.message : '停止失败')
   } finally {
     jobBusy.value = false
   }
@@ -333,7 +338,7 @@ async function onStockJobTerminal(job: StockSyncJob) {
   } else if (job.status === 'cancelled') {
     stockSyncMsg.value = job.message || '同步已取消'
   } else if (job.status === 'failed') {
-    error.value = job.error || job.message || `${stockSourceLabel(job.stock_source)}库存同步失败`
+    flashErr(job.error || job.message || `${stockSourceLabel(job.stock_source)}库存同步失败`)
     if (src === 'replenish') {
       await onReplenishJobFinished(job)
     }
@@ -387,7 +392,7 @@ async function onCancelStockJob() {
         '已请求取消；若长时间仍显示取消中，请再点「再点强制结束」'
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '取消失败'
+    flashErr(e instanceof Error ? e.message : '取消失败')
   } finally {
     stockCancelBusy.value = false
   }
@@ -401,7 +406,6 @@ async function onSyncLangexStock() {
   if (!okConfirm) return
   stockSyncBusy.value = true
   stockSyncMsg.value = null
-  error.value = null
   try {
     const r = await api.oversellStockSync({ recompute: true })
     applyStockJob(r.job)
@@ -413,12 +417,12 @@ async function onSyncLangexStock() {
       if (data?.job) {
         applyStockJob(data.job)
         startStockJobPoll()
-        error.value = e.message || '已有同步任务进行中'
+        flashErr(e.message || '已有同步任务进行中')
         return
       }
     }
     stockSyncBusy.value = false
-    error.value = e instanceof Error ? e.message : '蓝舸库存同步失败'
+    flashErr(e instanceof Error ? e.message : '蓝舸库存同步失败')
   }
 }
 
@@ -430,7 +434,6 @@ async function onSyncLingxingStock() {
   if (!okConfirm) return
   stockSyncBusy.value = true
   stockSyncMsg.value = null
-  error.value = null
   try {
     const r = await api.oversellStockSyncLingxing({ recompute: true })
     applyStockJob(r.job)
@@ -442,12 +445,12 @@ async function onSyncLingxingStock() {
       if (data?.job) {
         applyStockJob(data.job)
         startStockJobPoll()
-        error.value = e.message || '已有同步任务进行中'
+        flashErr(e.message || '已有同步任务进行中')
         return
       }
     }
     stockSyncBusy.value = false
-    error.value = e instanceof Error ? e.message : '领星库存同步失败'
+    flashErr(e instanceof Error ? e.message : '领星库存同步失败')
   }
 }
 
@@ -459,7 +462,6 @@ async function onSyncXinhongStock() {
   if (!okConfirm) return
   stockSyncBusy.value = true
   stockSyncMsg.value = null
-  error.value = null
   clearTodoHint()
   try {
     const r = await api.oversellStockSyncXinhong({ recompute: true })
@@ -472,12 +474,12 @@ async function onSyncXinhongStock() {
       if (data?.job) {
         applyStockJob(data.job)
         startStockJobPoll()
-        error.value = e.message || '已有同步任务进行中'
+        flashErr(e.message || '已有同步任务进行中')
         return
       }
     }
     stockSyncBusy.value = false
-    error.value = e instanceof Error ? e.message : '芯宏库存同步失败'
+    flashErr(e instanceof Error ? e.message : '芯宏库存同步失败')
   }
 }
 
@@ -507,7 +509,7 @@ function fieldsOfGroup(groupId: string) {
 
 async function openRules() {
   if (!isSuperAdmin.value) {
-    error.value = '仅超管可查看防超卖配置'
+    flashErr('仅超管可查看防超卖配置')
     return
   }
   ruleOpen.value = true
@@ -603,10 +605,6 @@ function tagChipTone(tag: string) {
   return ''
 }
 
-const isAuthError = computed(() => {
-  const msg = error.value || ''
-  return msg.includes('未登录') || msg.includes('401')
-})
 
 function daysTone(days: number | null | undefined) {
   if (days == null || Number.isNaN(days)) return ''
@@ -652,7 +650,6 @@ function onSearch(e: Event) {
 async function toggleClearance(m: SkuMetric) {
   const next = !m.is_clearance
   clearanceBusy.value = m.local_sku
-  error.value = null
   try {
     const r = await api.setClearance(m.local_sku, next)
     m.is_clearance = r.is_clearance
@@ -665,7 +662,7 @@ async function toggleClearance(m: SkuMetric) {
       )
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '设置清尾失败'
+    flashErr(e instanceof Error ? e.message : '设置清尾失败')
   } finally {
     clearanceBusy.value = null
   }
@@ -674,7 +671,6 @@ async function toggleClearance(m: SkuMetric) {
 async function toggleStockout(m: SkuMetric) {
   const next = !m.is_stockout
   stockoutBusy.value = m.local_sku
-  error.value = null
   try {
     const r = await api.setStockout(m.local_sku, next)
     m.is_stockout = r.is_stockout
@@ -689,7 +685,7 @@ async function toggleStockout(m: SkuMetric) {
       )
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '设置断货中失败'
+    flashErr(e instanceof Error ? e.message : '设置断货中失败')
   } finally {
     stockoutBusy.value = null
   }
@@ -737,22 +733,25 @@ async function loadMetrics() {
 
 async function loadAll() {
   loading.value = true
-  error.value = null
-  try {
-    await Promise.all([loadMeta(), loadMetrics()])
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
-  } finally {
-    loading.value = false
-  }
-}
-
-async function reloadTable() {
-  error.value = null
+  // 表格先出：摘要含大表 count，不再挡住指标列表
+  const metaP = loadMeta().catch((e) => {
+    flashErr(e instanceof Error ? e.message : '加载摘要失败')
+  })
   try {
     await loadMetrics()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    flashErr(e instanceof Error ? e.message : '加载失败')
+  } finally {
+    loading.value = false
+  }
+  await metaP
+}
+
+async function reloadTable() {
+  try {
+    await loadMetrics()
+  } catch (e) {
+    flashErr(e instanceof Error ? e.message : '加载失败')
   }
 }
 
@@ -868,7 +867,7 @@ async function loadPendingReplenish() {
   try {
     await fetchPendingReplenish()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载待补货清单失败'
+    flashErr(e instanceof Error ? e.message : '加载待补货清单失败')
   } finally {
     pendingLoading.value = false
   }
@@ -908,13 +907,13 @@ async function loadPendingHistory(resetOffset = true) {
   try {
     await fetchPendingHistory(resetOffset)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载执行记录失败'
+    flashErr(e instanceof Error ? e.message : '加载执行记录失败')
   } finally {
     pendingLoading.value = false
   }
 }
 
-async function refreshPendingModalData() {
+async function refreshPendingModalData(opts: { notify?: boolean } = {}) {
   pendingLoading.value = true
   try {
     if (pendingView.value === 'history') {
@@ -922,20 +921,33 @@ async function refreshPendingModalData() {
     } else {
       await Promise.all([fetchPendingReplenish(), loadPendingHistoryMeta()])
     }
+    if (opts.notify) {
+      toast.ok(
+        pendingView.value === 'history'
+          ? `执行记录已刷新（${pendingHistoryTotal.value} 条）`
+          : `清单已刷新（待补 ${pendingTotalAll.value} 个）`,
+      )
+    }
   } catch (e) {
-    error.value =
+    flashErr(
       e instanceof Error
         ? e.message
         : pendingView.value === 'history'
           ? '加载执行记录失败'
-          : '加载待补货清单失败'
+          : '加载待补货清单失败',
+    )
   } finally {
     pendingLoading.value = false
   }
 }
 
-async function loadPendingPanel() {
-  await refreshPendingModalData()
+/** 工具栏筛选 / 切页签共用；显式刷新按钮传 notify=true（勿直接绑 @click，否则会收到 MouseEvent）。 */
+async function loadPendingPanel(notify: boolean | Event = false) {
+  await refreshPendingModalData({ notify: notify === true })
+}
+
+async function onRefreshPendingPanel() {
+  await loadPendingPanel(true)
 }
 
 function setPendingView(view: 'list' | 'history') {
@@ -1008,12 +1020,11 @@ async function onDismissAllPending() {
   )
   if (!okConfirm) return
   pendingDismissBusy.value = true
-  error.value = null
   try {
     const r = await api.oversellPendingReplenishDismiss({ all: true })
     await refreshPendingAfterDismiss(r.cleared)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '标记已补货失败'
+    flashErr(e instanceof Error ? e.message : '标记已补货失败')
   } finally {
     pendingDismissBusy.value = false
   }
@@ -1027,7 +1038,6 @@ async function onDismissOnePending(row: PendingReplenishItem | { local_sku: stri
   )
   if (!okConfirm) return
   pendingDismissBusy.value = true
-  error.value = null
   try {
     const r = await api.oversellPendingReplenishDismiss({ local_skus: [sku] })
     if (pendingDetail.value?.local_sku === sku) {
@@ -1035,7 +1045,7 @@ async function onDismissOnePending(row: PendingReplenishItem | { local_sku: stri
     }
     await refreshPendingAfterDismiss(r.cleared)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '标记已补货失败'
+    flashErr(e instanceof Error ? e.message : '标记已补货失败')
   } finally {
     pendingDismissBusy.value = false
   }
@@ -1048,7 +1058,7 @@ async function openPendingDetail(row: PendingReplenishItem) {
   try {
     pendingDetail.value = await api.oversellPendingReplenishDetail(row.local_sku)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载链接明细失败'
+    flashErr(e instanceof Error ? e.message : '加载链接明细失败')
     pendingDetailOpen.value = false
   } finally {
     pendingDetailLoading.value = false
@@ -1083,9 +1093,11 @@ async function onExecutePendingReplenish() {
   if (pendingView.value === 'history') return
   const n = pendingExecuteEligibleCount.value
   if (!n) {
-    error.value = pendingTotal.value
-      ? `当前「${pendingExecuteFilterLabel.value}」下没有可补货 SKU（需原蓝舸库存为 0）`
-      : '当前没有待补货 SKU'
+    flashErr(
+      pendingTotal.value
+        ? `当前「${pendingExecuteFilterLabel.value}」下没有可补货 SKU（需标记库存≥原蓝舸×倍数）`
+        : '当前没有待补货 SKU',
+    )
     return
   }
   const scopeTotal = pendingAttemptFilterActive.value
@@ -1097,7 +1109,7 @@ async function onExecutePendingReplenish() {
         : pendingNotExecutedAll.value
   const skipNote =
     scopeTotal > n
-      ? `\n当前 Tab 共 ${scopeTotal} 个 SKU，其中 ${scopeTotal - n} 个原蓝舸≠0 不参与。`
+      ? `\n当前 Tab 共 ${scopeTotal} 个 SKU，其中 ${scopeTotal - n} 个涨幅未达倍数不参与。`
       : ''
   const searchNote = pendingFilterQ.value
     ? `\nSKU 筛选：「${pendingFilterQ.value}」。`
@@ -1111,7 +1123,6 @@ async function onExecutePendingReplenish() {
   if (!okConfirm) return
   pendingExecuteBusy.value = true
   stockSyncMsg.value = null
-  error.value = null
   try {
     const r = await api.oversellPendingReplenishExecute({
       execute_filter: pendingExecuteFilter.value,
@@ -1129,11 +1140,11 @@ async function onExecutePendingReplenish() {
       if (data?.job) {
         applyStockJob(data.job)
         startStockJobPoll()
-        error.value = e.message || '已有任务进行中'
+        flashErr(e.message || '已有任务进行中')
         return
       }
     }
-    error.value = e instanceof Error ? e.message : '待补货推送失败'
+    flashErr(e instanceof Error ? e.message : '待补货推送失败')
   } finally {
     pendingExecuteBusy.value = false
   }
@@ -1194,19 +1205,11 @@ onUnmounted(() => {
       <button type="button" @click="clearTodoHint">知道了</button>
     </div>
 
-    <div v-if="error && !isAuthError" class="banner-error fade-up" role="alert">
-      {{ error }}
-      <span
-        v-if="!error.includes('超时') && !error.includes('待办')"
-        class="muted"
-      >
-        — 请确认 Django 已在 :8000 运行，且 Vite 代理指向 /api
-      </span>
-    </div>
+    <p v-if="loading && !metrics.length && !summary" class="muted loading-hint fade-up">
+      加载中…
+    </p>
 
-    <p v-if="loading && !summary" class="muted loading-hint fade-up">加载中…</p>
-
-    <template v-else-if="summary">
+    <template v-else>
       <section class="job-card fade-up fade-up-d1" aria-label="定时任务">
         <div class="job-top">
           <div class="section-label tight">
@@ -1351,11 +1354,11 @@ onUnmounted(() => {
           </div>
           <div class="job-cell">
             <span class="stat-label">蓝舸库存同步</span>
-            <strong class="mono small">{{ fmtTime(summary.stock_synced_at) }}</strong>
+            <strong class="mono small">{{ fmtTime(summary?.stock_synced_at) }}</strong>
           </div>
           <div class="job-cell">
             <span class="stat-label">本地库存快照</span>
-            <strong>{{ (summary.stock_sku_total ?? 0).toLocaleString() }}</strong>
+            <strong>{{ (summary?.stock_sku_total ?? 0).toLocaleString() }}</strong>
           </div>
         </div>
         <p v-if="job?.last_error" class="job-error">{{ job.last_error }}</p>
@@ -1365,7 +1368,10 @@ onUnmounted(() => {
         </p>
       </section>
 
-      <section class="kpi-strip fade-up fade-up-d1" aria-label="摘要">
+      <section v-if="!summary" class="muted loading-hint fade-up" aria-label="摘要加载">
+        摘要加载中…
+      </section>
+      <section v-else class="kpi-strip fade-up fade-up-d1" aria-label="摘要">
         <article class="kpi accent-blue">
           <span class="kpi-label">SKU 总数</span>
           <strong class="kpi-value">{{ summary.sku_total.toLocaleString() }}</strong>
@@ -1675,7 +1681,7 @@ onUnmounted(() => {
           <div>
             <h2 id="pending-replenish-title">待补货清单</h2>
             <p class="muted rule-sub">
-              蓝舸库存相对上次同步上涨后打标。仅<strong>原蓝舸库存为 0</strong>的 SKU 可执行补货；原库存≠0 的仍展示但标注「不参与补货」。
+              蓝舸库存相对上次同步上涨后打标。仅<strong>标记时库存 ≥ 原蓝舸 × 倍数</strong>（默认 2.1，规则设置可改）的 SKU 可执行补货；未达标仍展示但标注「不参与补货」。推送量仍为 to−from。
             </p>
           </div>
           <button type="button" class="btn btn-sm btn-ghost-solid" @click="closePendingModal">
@@ -1683,7 +1689,7 @@ onUnmounted(() => {
           </button>
         </header>
 
-        <div class="pending-table-wrap">
+        <div class="pending-table-wrap" :class="{ 'is-loading': pendingLoading }">
           <div class="pending-toolbar">
             <div class="pending-segments" role="tablist" aria-label="待补货视图">
               <button
@@ -1934,8 +1940,19 @@ onUnmounted(() => {
         </div>
 
         <footer class="rule-foot">
-          <button type="button" class="btn btn-sm btn-ghost-solid" @click="loadPendingPanel">
-            {{ pendingView === 'history' ? '刷新记录' : '刷新清单' }}
+          <button
+            type="button"
+            class="btn btn-sm btn-ghost-solid"
+            :disabled="pendingLoading"
+            @click="onRefreshPendingPanel"
+          >
+            {{
+              pendingLoading
+                ? '刷新中…'
+                : pendingView === 'history'
+                  ? '刷新记录'
+                  : '刷新清单'
+            }}
           </button>
           <button
             type="button"

@@ -583,6 +583,23 @@ def _action_todos(user, shop_ids: list[str] | None) -> list[dict[str, Any]]:
         )
 
     try:
+        from oversell.sku_alias_sync import unread_count as _alias_unread
+
+        alias_unread = _alias_unread()
+    except Exception:
+        alias_unread = 0
+    if alias_unread:
+        todos.append(
+            {
+                "kind": "sku_alias",
+                "title": f"多产品映射有 {alias_unread} 条更新",
+                "summary": "飞书表同步产生变更，请在映射和规则页查看更新记录",
+                "level": "warn",
+                "href": "/app/tiktok/config/mapping",
+            }
+        )
+
+    try:
         from oversell.replenish import count_pending_replenish
 
         pending_replenish = count_pending_replenish()

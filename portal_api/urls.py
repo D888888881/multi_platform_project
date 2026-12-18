@@ -1,6 +1,13 @@
 from django.urls import path
 
-from . import account_views, selling_price_views, tianyan_views, views
+from . import (
+    account_views,
+    order_views,
+    price_adjust_views,
+    selling_price_views,
+    tianyan_views,
+    views,
+)
 
 urlpatterns = [
     path("health/", views.health, name="api_health"),
@@ -152,6 +159,11 @@ urlpatterns = [
         "tiktok/oversell/metrics/stockout/",
         views.oversell_metrics_stockout,
         name="oversell_metrics_stockout",
+    ),
+    path(
+        "tiktok/oversell/metrics/stockout/bulk/",
+        views.oversell_metrics_stockout_bulk,
+        name="oversell_metrics_stockout_bulk",
     ),
     path(
         "tiktok/oversell/stock-zero/list/",
@@ -390,6 +402,16 @@ urlpatterns = [
         name="tiktok_finance_export",
     ),
     path(
+        "tiktok/finance/export/history/",
+        views.tiktok_finance_export_history,
+        name="tiktok_finance_export_history",
+    ),
+    path(
+        "tiktok/finance/export/history/<int:record_id>/download/",
+        views.tiktok_finance_export_history_download,
+        name="tiktok_finance_export_history_download",
+    ),
+    path(
         "tiktok/finance/unsettled/summary/",
         views.tiktok_finance_unsettled_summary,
         name="tiktok_finance_unsettled_summary",
@@ -588,6 +610,18 @@ urlpatterns = [
         views.sku_alias_group_delete,
         name="sku_alias_group_delete",
     ),
+    path("tiktok/sku-alias/changes/", views.sku_alias_changes, name="sku_alias_changes"),
+    path(
+        "tiktok/sku-alias/changes/unread/",
+        views.sku_alias_changes_unread,
+        name="sku_alias_changes_unread",
+    ),
+    path(
+        "tiktok/sku-alias/changes/seen/",
+        views.sku_alias_changes_seen,
+        name="sku_alias_changes_seen",
+    ),
+    path("tiktok/sku-alias/sync/", views.sku_alias_sync_now, name="sku_alias_sync_now"),
     path(
         "tiktok/sku-alias/import/",
         views.sku_alias_import,
@@ -622,6 +656,23 @@ urlpatterns = [
         "tiktok/seller-sku-maps/fix-all-shops/",
         views.seller_sku_maps_fix_all_shops,
         name="seller_sku_maps_fix_all_shops",
+    ),
+    # 订单信息 / 详情（经营概览）
+    path("tiktok/orders/", order_views.orders_list, name="tiktok_orders_list"),
+    path(
+        "tiktok/orders/summary/",
+        order_views.orders_summary,
+        name="tiktok_orders_summary",
+    ),
+    path(
+        "tiktok/orders/export/",
+        order_views.orders_export,
+        name="tiktok_orders_export",
+    ),
+    path(
+        "tiktok/orders/detail/",
+        order_views.orders_detail,
+        name="tiktok_orders_detail",
     ),
     # 限价管理（经营概览）
     path(
@@ -678,5 +729,41 @@ urlpatterns = [
         "tiktok/selling-price/export/",
         selling_price_views.selling_price_export,
         name="selling_price_export",
+    ),
+    # 价格调整（经营概览）
+    path(
+        "tiktok/price-adjust/skus/",
+        price_adjust_views.price_adjust_skus,
+        name="tiktok_price_adjust_skus",
+    ),
+    path(
+        "tiktok/price-adjust/listings/",
+        price_adjust_views.price_adjust_listings,
+        name="tiktok_price_adjust_listings",
+    ),
+    path(
+        "tiktok/price-adjust/refresh-prices/",
+        price_adjust_views.price_adjust_refresh_prices,
+        name="tiktok_price_adjust_refresh_prices",
+    ),
+    path(
+        "tiktok/price-adjust/preview/",
+        price_adjust_views.price_adjust_preview,
+        name="tiktok_price_adjust_preview",
+    ),
+    path(
+        "tiktok/price-adjust/execute/",
+        price_adjust_views.price_adjust_execute,
+        name="tiktok_price_adjust_execute",
+    ),
+    path(
+        "tiktok/price-adjust/rules/",
+        price_adjust_views.price_adjust_rules,
+        name="tiktok_price_adjust_rules",
+    ),
+    path(
+        "tiktok/price-adjust/rules/update/",
+        price_adjust_views.price_adjust_rules_update,
+        name="tiktok_price_adjust_rules_update",
     ),
 ]

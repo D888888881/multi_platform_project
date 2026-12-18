@@ -11,6 +11,7 @@ import {
   type RefundRateMonthCol,
   type RefundRateRow,
 } from '../../api/client'
+import { toast } from '../../composables/toast'
 import { useAuth } from '../../stores/auth'
 import { formatBeijingTime } from '../../time'
 
@@ -48,12 +49,21 @@ const filterOptions = ref<{
 const loading = ref(false)
 const saving = ref(false)
 const importing = ref(false)
-const error = ref<string | null>(null)
-const msg = ref<string | null>(null)
 const sourceFile = ref('')
 const sourceExists = ref(false)
 const skuInfoFile = ref('')
 const skuInfoExists = ref(false)
+
+const imagePreviewOpen = ref(false)
+const imagePreviewUrl = ref('')
+const imagePreviewTitle = ref('')
+
+function openImagePreview(url: string | undefined | null, title = '') {
+  if (!url) return
+  imagePreviewUrl.value = url
+  imagePreviewTitle.value = title
+  imagePreviewOpen.value = true
+}
 
 const editOpen = ref(false)
 const editMode = ref<'create' | 'edit'>('create')
@@ -116,12 +126,11 @@ function cellDraftValue(row: RefundRateRow, month: RefundRateMonthCol) {
 async function loadRefundRates() {
   if (!allowed.value) return
   refundLoading.value = true
-  error.value = null
   try {
     refundMatrix.value = await api.profitRefundRates()
     cellDraft.value = {}
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载退货率失败'
+    toast.err(e instanceof Error ? e.message : '加载退货率失败')
   } finally {
     refundLoading.value = false
   }
@@ -133,11 +142,10 @@ async function saveRefundCell(row: RefundRateRow, month: RefundRateMonthCol) {
   if (!text) return
   const pct = Number(text)
   if (Number.isNaN(pct)) {
-    error.value = '退货率必须是数字（百分数，如 -1.36）'
+    toast.warn('退货率必须是数字（百分数，如 -1.36）')
     return
   }
   refundSaving.value = true
-  error.value = null
   try {
     refundMatrix.value = await api.profitRefundRatesMutate({
       action: 'update_cell',
@@ -148,7 +156,7 @@ async function saveRefundCell(row: RefundRateRow, month: RefundRateMonthCol) {
     delete cellDraft.value[key]
     showMsg(`已更新 ${row.project_group} · ${month.label}`)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    toast.err(e instanceof Error ? e.message : '保存失败')
   } finally {
     refundSaving.value = false
   }
@@ -157,7 +165,7 @@ async function saveRefundCell(row: RefundRateRow, month: RefundRateMonthCol) {
 async function addRefundGroup() {
   const name = refundGroupDraft.value.trim()
   if (!name) {
-    error.value = '请输入项目组名称'
+    toast.warn('请输入项目组名称')
     return
   }
   refundSaving.value = true
@@ -169,7 +177,7 @@ async function addRefundGroup() {
     refundGroupDraft.value = ''
     showMsg(`已添加项目组 ${name}`)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '添加失败'
+    toast.err(e instanceof Error ? e.message : '添加失败')
   } finally {
     refundSaving.value = false
   }
@@ -185,7 +193,7 @@ async function deleteRefundGroup(pg: string) {
     })
     showMsg(`已删除 ${pg}`)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '删除失败'
+    toast.err(e instanceof Error ? e.message : '删除失败')
   } finally {
     refundSaving.value = false
   }
@@ -195,7 +203,7 @@ async function addRefundMonth() {
   const y = Number(refundMonthYear.value)
   const m = Number(refundMonthNum.value)
   if (!y || !m || m < 1 || m > 12) {
-    error.value = '请填写有效年份与月份（1~12）'
+    toast.warn('请填写有效年份与月份（1~12）')
     return
   }
   refundSaving.value = true
@@ -209,7 +217,7 @@ async function addRefundMonth() {
     refundMonthNum.value = ''
     showMsg(`已添加 ${y} 年 ${m} 月`)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '添加月份失败'
+    toast.err(e instanceof Error ? e.message : '添加月份失败')
   } finally {
     refundSaving.value = false
   }
@@ -225,7 +233,7 @@ async function deleteRefundMonth(month: RefundRateMonthCol) {
     })
     showMsg(`已删除 ${month.label}`)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '删除月份失败'
+    toast.err(e instanceof Error ? e.message : '删除月份失败')
   } finally {
     refundSaving.value = false
   }
@@ -237,7 +245,7 @@ async function onRefundImportDefault() {
     refundMatrix.value = await api.profitRefundRatesImportDefault(refundMonthYear.value)
     showMsg('已从默认 Excel 导入项目组退货率')
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '导入失败'
+    toast.err(e instanceof Error ? e.message : '导入失败')
   } finally {
     refundImporting.value = false
   }
@@ -252,7 +260,7 @@ async function onRefundImportFile(ev: Event) {
     refundMatrix.value = await api.profitRefundRatesImportFile(file, refundMonthYear.value)
     showMsg(`已导入 ${file.name}`)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '导入失败'
+    toast.err(e instanceof Error ? e.message : '导入失败')
   } finally {
     refundImporting.value = false
     input.value = ''
@@ -260,8 +268,7 @@ async function onRefundImportFile(ev: Event) {
 }
 
 function showMsg(text: string) {
-  msg.value = text
-  error.value = null
+  toast.ok(text)
 }
 
 const stockAttentionLabel = computed(() => {
@@ -297,7 +304,6 @@ function fmtDaysLeft(v: number | null | undefined) {
 async function load() {
   if (!allowed.value) return
   loading.value = true
-  error.value = null
   try {
     const data = await api.profitCosts({
       q: q.value || undefined,
@@ -326,7 +332,7 @@ async function load() {
       )
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -389,15 +395,14 @@ function closeEdit() {
 async function saveRow() {
   const sku = formSku.value.trim()
   if (!sku) {
-    error.value = '请填写 SKU'
+    toast.warn('请填写 SKU')
     return
   }
   if (formPurchase.value === '' || formHeadway.value === '') {
-    error.value = '请填写采购价与头程'
+    toast.warn('请填写采购价与头程')
     return
   }
   saving.value = true
-  error.value = null
   try {
     const result = await api.profitCostUpsert({
       local_sku: sku,
@@ -410,7 +415,7 @@ async function saveRow() {
     editOpen.value = false
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    toast.err(e instanceof Error ? e.message : '保存失败')
   } finally {
     saving.value = false
   }
@@ -418,7 +423,6 @@ async function saveRow() {
 
 async function onImportDefault() {
   importing.value = true
-  error.value = null
   try {
     const r = await api.profitCostImportDefault()
     showMsg(
@@ -427,7 +431,7 @@ async function onImportDefault() {
     page.value = 1
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '导入失败'
+    toast.err(e instanceof Error ? e.message : '导入失败')
   } finally {
     importing.value = false
   }
@@ -438,7 +442,6 @@ async function onImportFile(ev: Event) {
   const file = input.files?.[0]
   if (!file) return
   importing.value = true
-  error.value = null
   try {
     const r = await api.profitCostImportFile(file)
     showMsg(
@@ -447,7 +450,7 @@ async function onImportFile(ev: Event) {
     page.value = 1
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '导入失败'
+    toast.err(e instanceof Error ? e.message : '导入失败')
   } finally {
     importing.value = false
     input.value = ''
@@ -457,7 +460,6 @@ async function onImportFile(ev: Event) {
 async function loadProducts() {
   if (!allowed.value) return
   productLoading.value = true
-  error.value = null
   try {
     const data = await api.profitProducts({
       q: productQ.value || undefined,
@@ -474,7 +476,7 @@ async function loadProducts() {
       productSourceOptions.value = data.source_options
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载产品失败'
+    toast.err(e instanceof Error ? e.message : '加载产品失败')
   } finally {
     productLoading.value = false
   }
@@ -488,7 +490,6 @@ function onProductSearch(e: Event) {
 
 async function syncProducts() {
   productSyncing.value = true
-  error.value = null
   try {
     const r = await api.profitProductSync()
     const parts: string[] = []
@@ -511,7 +512,7 @@ async function syncProducts() {
     productPage.value = 1
     await loadProducts()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '同步失败'
+    toast.err(e instanceof Error ? e.message : '同步失败')
   } finally {
     productSyncing.value = false
   }
@@ -547,15 +548,14 @@ function closeProductEdit() {
 async function saveProductRow() {
   const sku = formProductSku.value.trim()
   if (!sku) {
-    error.value = '请填写 SKU'
+    toast.warn('请填写 SKU')
     return
   }
   if (formWeightKg.value === '') {
-    error.value = '请填写重量(kg)'
+    toast.warn('请填写重量(kg)')
     return
   }
   saving.value = true
-  error.value = null
   try {
     const result = await api.profitProductUpsert({
       local_sku: sku,
@@ -570,7 +570,7 @@ async function saveProductRow() {
     productEditOpen.value = false
     await loadProducts()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    toast.err(e instanceof Error ? e.message : '保存失败')
   } finally {
     saving.value = false
   }
@@ -619,8 +619,6 @@ watch(
       当前账号无权访问此模块。
     </div>
     <template v-else>
-      <div v-if="error" class="banner-error fade-up" role="alert">{{ error }}</div>
-      <div v-if="msg" class="banner-ok fade-up" role="status">{{ msg }}</div>
 
       <div class="tabs fade-up" role="tablist">
         <button
@@ -765,13 +763,15 @@ watch(
                 </tr>
                 <tr v-for="r in items" :key="r.id">
                   <td class="thumb-cell">
-                    <img
+                    <button
                       v-if="r.image_url"
-                      :src="r.image_url"
-                      :alt="r.local_sku"
-                      class="sku-thumb"
-                      loading="lazy"
-                    />
+                      type="button"
+                      class="thumb-btn"
+                      title="点击放大"
+                      @click="openImagePreview(r.image_url, r.local_sku)"
+                    >
+                      <img :src="r.image_url" :alt="r.local_sku" class="sku-thumb" loading="lazy" />
+                    </button>
                     <span v-else class="muted">—</span>
                   </td>
                   <td class="mono">
@@ -1239,6 +1239,15 @@ watch(
         </footer>
       </div>
     </div>
+    <div v-if="imagePreviewOpen" class="lightbox-mask" @click.self="imagePreviewOpen = false">
+      <div class="lightbox">
+        <header>
+          <h2>{{ imagePreviewTitle || '图片预览' }}</h2>
+          <button type="button" class="btn" @click="imagePreviewOpen = false">关闭</button>
+        </header>
+        <img :src="imagePreviewUrl" alt="" class="lightbox-img" />
+      </div>
+    </div>
   </div>
 </template>
 
@@ -1397,6 +1406,60 @@ watch(
 }
 .thumb-cell {
   width: 52px;
+}
+.thumb-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+  display: inline-block;
+  line-height: 0;
+}
+.lightbox-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(12, 10, 9, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  backdrop-filter: blur(3px);
+}
+.lightbox {
+  width: min(920px, 100%);
+  max-height: 90vh;
+  overflow: auto;
+  background: #1c1917;
+  color: #fafaf9;
+  border-radius: 16px;
+  padding: 14px 16px 18px;
+  box-shadow: 0 28px 70px -24px rgba(0, 0, 0, 0.7);
+}
+.lightbox header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.lightbox h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+.lightbox .btn {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #fafaf9;
+}
+.lightbox-img {
+  display: block;
+  width: 100%;
+  max-height: min(78vh, 860px);
+  object-fit: contain;
+  border-radius: 10px;
+  background: #0c0a09;
 }
 .sku-thumb {
   width: 44px;

@@ -13,6 +13,7 @@ import {
 } from '../../api/client'
 import { mexicoToday } from '../../time'
 import { shopChartAxisLabel } from '../../utils/shopLabel'
+import { toast } from '../../composables/toast'
 
 const POLL_MS = 8 * 60_000
 
@@ -28,7 +29,6 @@ const detailDim = ref<'operator' | 'shop'>('shop')
 const operatorFilter = ref('')
 const shopQuery = ref('')
 const loading = ref(false)
-const error = ref<string | null>(null)
 const detailPage = ref(1)
 const detailPageSize = ref(20)
 /** 首次入场动画播完后置 true，避免 KeepAlive 返回时 fade-up 从透明重播 */
@@ -79,7 +79,6 @@ async function load(silent = false) {
   const soft =
     silent || shopItems.value.length > 0 || operatorItems.value.length > 0
   if (!soft) loading.value = true
-  error.value = null
   try {
     const mxToday = mexicoToday()
     mexicoTodayStr.value = mxToday
@@ -97,7 +96,7 @@ async function load(silent = false) {
     date.value = data.date
     mexicoTodayStr.value = data.mexico_today || mexicoToday()
   } catch (e) {
-    if (!soft) error.value = e instanceof Error ? e.message : '加载失败'
+    if (!soft) toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     if (!soft) loading.value = false
   }
@@ -881,7 +880,6 @@ watch([operatorItems, shopItems, date, rankMetric, operatorFilter], setupChartIn
       <div class="hero-glow" aria-hidden="true" />
     </header>
 
-    <p v-if="error" class="err fade-up">{{ error }}</p>
 
     <section v-if="summary.shops > 0" class="kpi-strip fade-up fade-up-d1">
       <div class="kpi">

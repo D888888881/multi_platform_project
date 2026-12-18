@@ -90,11 +90,30 @@ def pack_lookup_keys(entry: dict[str, Any]) -> list[str]:
     return keys
 
 
+def resolve_outbound_order_no(entry: dict[str, Any] | None) -> str:
+    """统一取出库单号：蓝舸 code / 芯宏 WO / 领星 outboundOrderNo。"""
+    if not isinstance(entry, dict):
+        return ""
+    for key in (
+        "outbound_order_no",
+        "outbound_order_number",
+        "outbound_order_code",
+        "outboundOrderNo",
+        "outboundOrderCode",
+        "pack_code",
+    ):
+        val = str(entry.get(key) or "").strip()
+        if val:
+            return val
+    return ""
+
+
 def pack_index_row(entry: dict[str, Any]) -> dict[str, Any]:
     """出库条目 → tracking_index 行。"""
     state = normalize_langex_pack_state(
         entry.get("state") or entry.get("pack_state")
     )
+    outbound_no = resolve_outbound_order_no(entry)
     row: dict[str, Any] = {
         "tracking_id": str(entry.get("tracking_id") or ""),
         "track_no": str(entry.get("track_no") or ""),
@@ -106,6 +125,7 @@ def pack_index_row(entry: dict[str, Any]) -> dict[str, Any]:
         "state": state,
         "pack_state": state,
         "pack_id": entry.get("pack_id"),
+        "outbound_order_no": outbound_no,
     }
     raw_qty = entry.get("outbound_qty")
     if raw_qty in (None, ""):

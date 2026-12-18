@@ -74,6 +74,7 @@ def bulk_upsert_order_lines(rows: list[dict[str, Any]]) -> int:
                 "product_id": str(row.get("product_id") or ""),
                 "sku_id": str(row.get("sku_id") or ""),
                 "product_name": str(row.get("product_name") or "")[:512],
+                "image_url": str(row.get("image_url") or "")[:1024],
                 "status": status,
                 "paid_at": str(row.get("paid_at") or ""),
                 "recipient_state": str(row.get("recipient_state") or "")[:128],
@@ -91,11 +92,16 @@ def bulk_upsert_order_lines(rows: list[dict[str, Any]]) -> int:
     existing = {
         o.line_key: o
         for o in OrderLine.objects.filter(line_key__in=keys).only(
-            "line_key", "local_sku", "map_status", "stock_deducted"
+            "line_key",
+            "local_sku",
+            "map_status",
+            "stock_deducted",
+            "image_url",
         )
     }
     to_create: list[OrderLine] = []
     to_update: list[OrderLine] = []
+    has_image_url = any(f.name == "image_url" for f in OrderLine._meta.get_fields())
     update_fields = [
         "shop_id",
         "order_id",
@@ -116,16 +122,21 @@ def bulk_upsert_order_lines(rows: list[dict[str, Any]]) -> int:
         "map_status",
         "updated_at",
     ]
+    if has_image_url:
+        update_fields.insert(update_fields.index("status"), "image_url")
 
     for p in prepared:
         key = p["line_key"]
+        if not has_image_url:
+            p.pop("image_url", None)
         obj = existing.get(key)
         if obj is None:
+            create_payload = {f: p[f] for f in update_fields}
             to_create.append(
                 OrderLine(
                     line_key=key,
                     stock_deducted=False,
-                    **{f: p[f] for f in update_fields},
+                    **create_payload,
                 )
             )
             continue
@@ -148,6 +159,12 @@ def bulk_upsert_order_lines(rows: list[dict[str, Any]]) -> int:
             "updated_at",
         ):
             setattr(obj, f, p[f])
+        if has_image_url:
+            # 有新图才覆盖，避免增量回写空串抹掉已有 URL
+            if p.get("image_url"):
+                obj.image_url = p["image_url"]
+            elif not getattr(obj, "image_url", ""):
+                obj.image_url = ""
         if p["local_sku"]:
             obj.local_sku = p["local_sku"]
             obj.map_status = p["map_status"]
@@ -581,8 +598,30 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
                     outbound_qty = q
             except (TypeError, ValueError):
                 outbound_qty = None
+        try:
+            from langex_pack_state import resolve_outbound_order_no
+
+            outbound_order_no = resolve_outbound_order_no(r)
+        except Exception:
+            outbound_order_no = str(
+                r.get("outbound_order_no")
+                or r.get("outbound_order_code")
+                or r.get("pack_code")
+                or ""
+            ).strip()
         prev = merged.get(tid)
         new_source = str(r.get("source") or "langex")
+        from .warehouse_slots import normalize_lingxing_account_label
+
+        new_wh = ""
+        if new_source == "lingxing":
+            new_wh = normalize_lingxing_account_label(r.get("warehouse"))
+            if (
+                not new_wh
+                and prev is not None
+                and prev.get("source") == "lingxing"
+            ):
+                new_wh = prev.get("outbound_warehouse") or ""
         if prev is not None and _tracking_source_rank(new_source) < _tracking_source_rank(
             prev.get("source")
         ):
@@ -592,17 +631,22 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
             pack_state = prev["pack_state"]
         if prev is not None and outbound_qty is None and prev.get("outbound_qty"):
             outbound_qty = prev.get("outbound_qty")
+        if prev is not None and not outbound_order_no and prev.get("outbound_order_no"):
+            outbound_order_no = prev.get("outbound_order_no") or ""
         merged[tid] = {
             "tracking_id": tid,
             "local_sku": sku,
             "source": new_source,
             "pack_state": pack_state,
             "outbound_qty": outbound_qty,
+            "outbound_order_no": outbound_order_no,
+            "outbound_warehouse": new_wh,
         }
     keys = list(merged.keys())
-    has_outbound_qty = any(
-        f.name == "outbound_qty" for f in MapTracking._meta.get_fields()
-    )
+    field_names = {f.name for f in MapTracking._meta.get_fields()}
+    has_outbound_qty = "outbound_qty" in field_names
+    has_outbound_order_no = "outbound_order_no" in field_names
+    has_outbound_wh = "outbound_warehouse" in field_names
     existing = {
         m.tracking_id: m for m in MapTracking.objects.filter(tracking_id__in=keys)
     }
@@ -621,18 +665,30 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
             )
             if has_outbound_qty:
                 row.outbound_qty = r.get("outbound_qty")
+            if has_outbound_order_no:
+                row.outbound_order_no = r.get("outbound_order_no") or ""
+            if has_outbound_wh:
+                row.outbound_warehouse = r.get("outbound_warehouse") or ""
             to_create.append(row)
         else:
             old_rank = _tracking_source_rank(obj.source)
             if new_rank < old_rank:
                 # 低优先级来源（如芯宏）不得覆盖蓝舸/领星已确认的 tracking
                 continue
+            old_source = obj.source
             obj.local_sku = r["local_sku"]
             obj.source = r["source"]
+            if has_outbound_wh:
+                wh_val = r.get("outbound_warehouse") or ""
+                if not wh_val and r["source"] == "lingxing" and old_source == "lingxing":
+                    wh_val = obj.outbound_warehouse or ""
+                obj.outbound_warehouse = wh_val
             if r["pack_state"]:
                 obj.pack_state = r["pack_state"]
             if has_outbound_qty:
                 obj.outbound_qty = r.get("outbound_qty")
+            if has_outbound_order_no and r.get("outbound_order_no"):
+                obj.outbound_order_no = r.get("outbound_order_no") or ""
             obj.updated_at = now
             to_update.append(obj)
     batch = max(100, int(cfg.DB_BULK_BATCH_SIZE))
@@ -645,6 +701,10 @@ def bulk_upsert_tracking_maps(rows: list[dict[str, Any]]) -> int:
         update_fields = ["local_sku", "source", "pack_state", "updated_at"]
         if has_outbound_qty:
             update_fields.append("outbound_qty")
+        if has_outbound_order_no:
+            update_fields.append("outbound_order_no")
+        if has_outbound_wh:
+            update_fields.append("outbound_warehouse")
         MapTracking.objects.bulk_update(
             to_update,
             fields=update_fields,

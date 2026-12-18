@@ -5,6 +5,7 @@ import { api, type ShopManageRow } from '../../api/client'
 import { useAuth } from '../../stores/auth'
 import { useNotifications } from '../../stores/notifications'
 import { TEAM_OPTIONS } from '../../utils/teamOptions'
+import { toast } from '../../composables/toast'
 
 const POLL_MS = 8_000
 
@@ -20,8 +21,6 @@ const team = ref('')
 const enabledFilter = ref<'active' | 'disabled' | 'all'>('active')
 const q = ref('')
 const loading = ref(false)
-const error = ref<string | null>(null)
-const msg = ref<string | null>(null)
 const canEditFinance = ref(false)
 const teamOptions = ref<Array<{ value: string; label: string }>>([...TEAM_OPTIONS])
 const operators = ref<
@@ -92,7 +91,6 @@ function rowSignature(rows: ShopManageRow[]) {
 
 async function load(silent = false) {
   if (!silent) loading.value = true
-  error.value = null
   try {
     const data = await api.shopsManage({
       status: status.value || undefined,
@@ -116,7 +114,7 @@ async function load(silent = false) {
     if (data.team_options?.length) teamOptions.value = data.team_options
   } catch (e) {
     if (!silent) {
-      error.value = e instanceof Error ? e.message : '加载失败'
+      toast.err(e instanceof Error ? e.message : '加载失败')
     }
   } finally {
     if (!silent) loading.value = false
@@ -144,7 +142,6 @@ function openEdit(row: ShopManageRow) {
   editForm.account_fee_cny = Number(row.account_fee_cny || 0)
   editForm.registered_at = row.registered_at ? String(row.registered_at).slice(0, 10) : ''
   editOpen.value = true
-  error.value = null
 }
 
 function closeEdit() {
@@ -155,11 +152,10 @@ function closeEdit() {
 async function saveFinance() {
   if (!editShopId.value) return
   editSaving.value = true
-  error.value = null
   try {
     const rate = Number(editForm.shop_commission_pct) / 100
     if (!(rate >= 0 && rate <= 1)) {
-      error.value = '店铺佣金须在 0%～100%'
+      toast.warn('店铺佣金须在 0%～100%')
       return
     }
     const r = await api.shopUpdateFinance({
@@ -170,25 +166,24 @@ async function saveFinance() {
       account_fee_cny: Number(editForm.account_fee_cny) || 0,
       registered_at: editForm.registered_at || null,
     })
-    msg.value = r.message || '已保存'
+    toast.ok(r.message || '已保存')
     closeEdit()
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    toast.err(e instanceof Error ? e.message : '保存失败')
   } finally {
     editSaving.value = false
   }
 }
 
 async function requestBind(row: ShopManageRow, action: 'bind' | 'unbind') {
-  msg.value = null
   try {
     const r = await api.shopBindRequest(row.shop_id, action)
-    msg.value = r.message
+    toast.ok(r.message)
     await load()
     await refreshPending()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '操作失败'
+    toast.err(e instanceof Error ? e.message : '操作失败')
   }
 }
 
@@ -196,28 +191,28 @@ async function review(row: ShopManageRow, approve: boolean) {
   if (!row.pending) return
   try {
     await api.shopBindReview(row.pending.id, approve)
-    msg.value = approve ? '已通过' : '已拒绝'
+    toast.ok(approve ? '已通过' : '已拒绝')
     await load()
     await refreshPending()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '审批失败'
+    toast.err(e instanceof Error ? e.message : '审批失败')
   }
 }
 
 async function adminAssign(row: ShopManageRow) {
   const uid = assignUserId.value[row.shop_id]
   if (!uid) {
-    error.value = '请选择运营或团队管理员'
+    toast.warn('请选择运营或团队管理员')
     return
   }
   try {
     await api.shopAdminAssign(row.shop_id, Number(uid))
-    msg.value = `已分配 ${row.shop_id}`
+    toast.ok(`已分配 ${row.shop_id}`)
     await load()
     await loadOperators()
     await refreshPending()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '分配失败'
+    toast.err(e instanceof Error ? e.message : '分配失败')
   }
 }
 
@@ -225,12 +220,12 @@ async function adminUnbind(row: ShopManageRow) {
   if (!confirm(`确认解绑店铺 ${row.shop_id}？`)) return
   try {
     await api.shopAdminUnbind(row.shop_id)
-    msg.value = '已解绑'
+    toast.ok('已解绑')
     await load()
     await loadOperators()
     await refreshPending()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '解绑失败'
+    toast.err(e instanceof Error ? e.message : '解绑失败')
   }
 }
 
@@ -246,13 +241,12 @@ async function toggleShopEnabled(row: ShopManageRow) {
   ) {
     return
   }
-  msg.value = null
   try {
     const r = await api.shopSetEnabled(row.shop_id, next)
-    msg.value = r.message || `已${label}`
+    toast.ok(r.message || `已${label}`)
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : `${label}失败`
+    toast.err(e instanceof Error ? e.message : `${label}失败`)
   }
 }
 
@@ -339,9 +333,6 @@ onUnmounted(() => {
       <input v-model="q" placeholder="搜索店铺 ID / 名称" @keyup.enter="load()" />
       <button type="button" class="btn btn-sm" @click="load()">查询</button>
     </div>
-
-    <p v-if="error" class="err">{{ error }}</p>
-    <p v-if="msg" class="ok">{{ msg }}</p>
 
     <section class="panel">
       <table class="data-table">

@@ -162,7 +162,10 @@ def selling_price_image(request, item_id: int):
     if not path.is_file():
         raise Http404("file missing")
     content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    return FileResponse(path.open("rb"), content_type=content_type)
+    resp = FileResponse(path.open("rb"), content_type=content_type)
+    # 换图后最多 5 分钟内生效，避免浏览器长期缓存旧图
+    resp["Cache-Control"] = "private, max-age=300"
+    return resp
 
 
 @csrf_exempt
@@ -207,7 +210,25 @@ def selling_price_links(request):
         if not sku:
             return fail("local_sku required", status=400)
         side = (request.GET.get("side") or "low").strip()
-        data = get_price_links(sku, side=side, shop_ids=_shop_scope(request))
+        start = (request.GET.get("start") or "").strip()[:10]
+        end = (request.GET.get("end") or "").strip()[:10]
+        try:
+            page = int(request.GET.get("page") or 1)
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = int(request.GET.get("page_size") or 50)
+        except (TypeError, ValueError):
+            page_size = 50
+        data = get_price_links(
+            sku,
+            side=side,
+            shop_ids=_shop_scope(request),
+            start=start,
+            end=end,
+            page=page,
+            page_size=page_size,
+        )
         return ok(data)
     except Exception as exc:
         return fail(f"加载链接对比失败: {exc}", status=500)

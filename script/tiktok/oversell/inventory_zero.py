@@ -155,6 +155,60 @@ def allocate_by_weights(avail: int, weights: list[float]) -> list[int]:
     return floors
 
 
+def allocate_reserve_units(v: float | None = None) -> int:
+    """
+    链接分配安全垫件数：max(固定件数, ceil(V×天数))。
+    默认 max(3, ceil(V×0.3))；组合装按当前 SKU 自己的 V。
+    """
+    import math
+
+    units = max(0, int(getattr(cfg, "ALLOCATE_RESERVE_UNITS", 3) or 0))
+    days = max(0.0, float(getattr(cfg, "ALLOCATE_RESERVE_DAYS", 0.3) or 0.0))
+    day_part = 0
+    if days > 0 and v is not None:
+        day_part = int(math.ceil(max(0.0, float(v)) * days))
+    return max(units, day_part)
+
+
+def _sku_velocity_for_reserve(local_sku: str) -> float:
+    """读取当前 SKU 加权日销 V（SkuMetrics）；无则 0。"""
+    sku = str(local_sku or "").strip()
+    if not sku:
+        return 0.0
+    try:
+        _setup_django()
+        from oversell_app.models import SkuMetrics
+
+        row = SkuMetrics.objects.filter(local_sku=sku).only("v").first()
+        if row is None or row.v is None:
+            return 0.0
+        return max(0.0, float(row.v))
+    except Exception:
+        return 0.0
+
+
+def compute_allocate_budget(
+    avail: int,
+    *,
+    local_sku: str = "",
+    v: float | None = None,
+) -> dict[str, Any]:
+    """真库存 → 预留 / 可分配（可分配为 0 时应对全链接调零）。"""
+    raw = max(0, int(avail or 0))
+    v_f = float(v) if v is not None else _sku_velocity_for_reserve(local_sku)
+    reserve = allocate_reserve_units(v_f)
+    allocatable = max(0, raw - reserve)
+    return {
+        "avail": raw,
+        "v": round(v_f, 4),
+        "reserve": int(reserve),
+        "allocatable": int(allocatable),
+        "reserve_units": max(0, int(getattr(cfg, "ALLOCATE_RESERVE_UNITS", 3) or 0)),
+        "reserve_days": float(getattr(cfg, "ALLOCATE_RESERVE_DAYS", 0.3) or 0.0),
+        "all_zero": allocatable <= 0,
+    }
+
+
 def rank_listings_for_local_sku(
     shop_id: str | None,
     local_sku: str,
@@ -398,14 +452,18 @@ def plan_allocate_listings(
     avail: int,
     *,
     shop_id: str | None = None,
+    v: float | None = None,
 ) -> dict[str, Any]:
     """生成跨店 TopN 分配预览（不调 API）。
 
     TopN 仅来自近窗动销排名；商品同步中未出单链接并入 to_zero。
+    分配量 = max(0, avail - max(预留件数, ceil(V×预留天数)))；
+    可分配为 0 时 TopN 与其余一律 target=0。
     """
     from .link_guard import filter_links_for_plan
 
     keep_n = max(0, int(keep_top_n or cfg.ALLOCATE_KEEP_TOP))
+    budget = compute_allocate_budget(int(avail or 0), local_sku=local_sku, v=v)
     ranked = rank_listings_for_local_sku(shop_id, local_sku)
     kept = ranked[:keep_n]
     to_zero = list(ranked[keep_n:])
@@ -431,7 +489,8 @@ def plan_allocate_listings(
     kept, to_zero, combo_moved = apply_combo_rules_to_plan(kept, to_zero, stock_map)
 
     weights = [float(x.get("v") or 0) for x in kept]
-    qtys = allocate_by_weights(int(avail or 0), weights)
+    # 可分配为 0：全链接调零（TopN 也写 0）
+    qtys = allocate_by_weights(int(budget["allocatable"]), weights)
     total_w = sum(weights)
     for i, row in enumerate(kept):
         row["target_qty"] = qtys[i] if i < len(qtys) else 0
@@ -445,16 +504,23 @@ def plan_allocate_listings(
         row["target_qty"] = 0
         row["share_pct"] = 0.0
         row.setdefault("link_source", "order")
+    allocate_mode = "v37_share_reserve_zero" if budget["all_zero"] else "v37_share"
     return {
         "local_sku": local_sku,
-        "avail": int(avail or 0),
+        "avail": int(budget["avail"]),
+        "reserve": int(budget["reserve"]),
+        "allocatable": int(budget["allocatable"]),
+        "v": budget["v"],
+        "reserve_units": budget["reserve_units"],
+        "reserve_days": budget["reserve_days"],
+        "all_zero": bool(budget["all_zero"]),
         "keep_top_n": keep_n,
         "kept": kept,
         "to_zero": to_zero,
         "listing_count": len(kept) + len(to_zero),
         "catalog_zero_count": len(catalog_extra),
         "combo_moved_to_zero_count": combo_moved,
-        "allocate_mode": "v37_share",
+        "allocate_mode": allocate_mode,
         "rejected_cross_community": rejected,
         "rejected_cross_community_count": len(rejected),
     }
@@ -1022,6 +1088,9 @@ def execute_allocate_and_zero(
     kept_raw = plan["kept"]
     to_zero_raw = plan["to_zero"]
     rejected_guard = list(plan.get("rejected_cross_community") or [])
+    reserve = int(plan.get("reserve") or 0)
+    allocatable = int(plan.get("allocatable") or 0)
+    all_zero = bool(plan.get("all_zero"))
     kept, kept_incomplete = partition_listings_by_ids(kept_raw)
     to_zero, zero_incomplete = partition_listings_by_ids(to_zero_raw)
     from .link_guard import filter_links_for_plan
@@ -1041,13 +1110,18 @@ def execute_allocate_and_zero(
             extra={"keep_top_n": keep_n},
         )
     incomplete_links = kept_incomplete + zero_incomplete
+    budget_txt = (
+        f"真库存 {int(avail or 0)} / 预留 {reserve} / 可分配 {allocatable}"
+        + ("（预留耗尽·全调零）" if all_zero else "")
+    )
     _emit(
         {
             "phase": "plan",
             "done": 1,
             "total": 1,
             "message": (
-                f"方案就绪：保留 {len(kept)} / 调零 {len(to_zero)}"
+                f"方案就绪：{budget_txt}；"
+                f"保留 {len(kept)} / 调零 {len(to_zero)}"
                 f"（缺 ID {len(incomplete_links)}"
                 f"，跨共同体剔除 {len(rejected_guard)}）"
             ),
@@ -1061,10 +1135,14 @@ def execute_allocate_and_zero(
             "local_sku": local_sku,
             "keep_top_n": keep_n,
             "avail": int(avail or 0),
+            "reserve": reserve,
+            "allocatable": allocatable,
+            "v": plan.get("v"),
+            "all_zero": all_zero,
             "kept": [],
             "zeroed": [],
             "dry_run": dry_run,
-            "allocate_mode": "v37_share",
+            "allocate_mode": plan.get("allocate_mode") or "v37_share",
             "incomplete_count": len(incomplete_links),
             "incomplete": [
                 {
@@ -1115,12 +1193,21 @@ def execute_allocate_and_zero(
         r for r in api_results if r.get("ok") is False and not r.get("skipped")
     ]
     ok_n = sum(1 for r in api_results if r.get("ok") is True)
-    note = (
-        f"跨店 Top{keep_n} 按链接日销分配真库存 {avail}；"
-        f"其余 {len(to_zero)} 条调零"
-        f"（含未出单商品同步 {int(plan.get('catalog_zero_count') or 0)}）；"
-        f"成功 {ok_n}/{len(api_results)}"
-    )
+    if all_zero:
+        note = (
+            f"真库存 {int(avail or 0)} ≤ 预留 {reserve}（日销 V={plan.get('v')}），"
+            f"可分配 0 → 全链接调零 {len(kept) + len(to_zero)} 条"
+            f"（含未出单商品同步 {int(plan.get('catalog_zero_count') or 0)}）；"
+            f"成功 {ok_n}/{len(api_results)}"
+        )
+    else:
+        note = (
+            f"跨店 Top{keep_n} 按链接日销分配可卖库存 {allocatable}"
+            f"（真库存 {int(avail or 0)} − 预留 {reserve}）；"
+            f"其余 {len(to_zero)} 条调零"
+            f"（含未出单商品同步 {int(plan.get('catalog_zero_count') or 0)}）；"
+            f"成功 {ok_n}/{len(api_results)}"
+        )
     if incomplete_links:
         note += f"；缺 ID 跳过 {len(incomplete_links)} 条（未请求）"
     if rejected_guard:
@@ -1135,7 +1222,8 @@ def execute_allocate_and_zero(
         try:
             from .budget_guard import set_oversell_budget
 
-            budget_meta = set_oversell_budget(local_sku, int(avail or 0))
+            # 可卖预算按实际写到链接上的可分配量（已扣预留）
+            budget_meta = set_oversell_budget(local_sku, int(allocatable))
             if budget_meta.get("ok"):
                 note += f"；已记可卖预算 {budget_meta.get('budget')}"
         except Exception as exc:
@@ -1179,6 +1267,10 @@ def execute_allocate_and_zero(
         "local_sku": local_sku,
         "keep_top_n": keep_n,
         "avail": int(avail or 0),
+        "reserve": reserve,
+        "allocatable": allocatable,
+        "v": plan.get("v"),
+        "all_zero": all_zero,
         "kept": kept,
         "zeroed": to_zero,
         "to_zero": to_zero,
@@ -1186,7 +1278,7 @@ def execute_allocate_and_zero(
         "catalog_zero_count": int(plan.get("catalog_zero_count") or 0),
         "rejected_cross_community_count": len(rejected_guard),
         "rejected_cross_community": rejected_guard[:100],
-        "allocate_mode": "v37_share",
+        "allocate_mode": plan.get("allocate_mode") or "v37_share",
         "api_results": api_results,
         "skipped": skipped,
         "incomplete_count": len(incomplete_links),

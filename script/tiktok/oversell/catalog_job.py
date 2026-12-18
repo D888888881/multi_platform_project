@@ -186,6 +186,9 @@ def start_schedules(
         },
     )
     PeriodicTasks.update_changed()
+    ensure_warehouse_product_schedule(enabled=True)
+    ensure_alias_sync_schedule(enabled=True)
+    ensure_selling_price_schedule(enabled=True)
     sched_text = _full_schedule_text(params)
     return {
         "ok": True,
@@ -205,6 +208,90 @@ def start_schedules(
         },
         "message": "product catalog beat registered",
     }
+
+
+WH_PRODUCT_PERIODIC_NAME = "warehouse-product-sync"
+WH_PRODUCT_CELERY_NAME = "oversell.sync_warehouse_products"
+
+
+def ensure_warehouse_product_schedule(*, enabled: bool = True) -> dict[str, Any]:
+    """蓝舸/芯宏/领星 SKU 主数据：每 4 小时（北京时间 0/4/8/12/16/20 点 20 分）同步到产品管理。"""
+    _setup_django()
+    from django_celery_beat.models import PeriodicTask, PeriodicTasks
+
+    from multi_platform_project.celery_queues import QUEUE_HEAVY
+
+    sched = _crontab(hour="0,4,8,12,16,20", minute=20)
+    task, created = PeriodicTask.objects.update_or_create(
+        name=WH_PRODUCT_PERIODIC_NAME,
+        defaults={
+            "task": WH_PRODUCT_CELERY_NAME,
+            "queue": QUEUE_HEAVY,
+            "crontab": sched,
+            "interval": None,
+            "enabled": enabled,
+            "kwargs": json.dumps({}),
+            "description": "蓝舸/芯宏/领星 SKU 主数据同步到产品管理（新上架 SKU 入白名单）",
+        },
+    )
+    PeriodicTasks.update_changed()
+    return {"periodic_task": task.name, "enabled": task.enabled, "created": created}
+
+
+ALIAS_SYNC_PERIODIC_NAME = "sku-alias-feishu-sync"
+ALIAS_SYNC_CELERY_NAME = "oversell.sync_sku_alias_feishu"
+
+
+def ensure_alias_sync_schedule(*, enabled: bool = True) -> dict[str, Any]:
+    """多产品映射：每天北京时间 00:00 从飞书表覆盖同步。"""
+    _setup_django()
+    from django_celery_beat.models import PeriodicTask, PeriodicTasks
+
+    from multi_platform_project.celery_queues import QUEUE_HEAVY
+
+    sched = _crontab(hour="0", minute=0)
+    task, created = PeriodicTask.objects.update_or_create(
+        name=ALIAS_SYNC_PERIODIC_NAME,
+        defaults={
+            "task": ALIAS_SYNC_CELERY_NAME,
+            "queue": QUEUE_HEAVY,
+            "crontab": sched,
+            "interval": None,
+            "enabled": enabled,
+            "kwargs": json.dumps({}),
+            "description": "飞书表 → 多产品映射（以表格为准覆盖，记录变更）",
+        },
+    )
+    PeriodicTasks.update_changed()
+    return {"periodic_task": task.name, "enabled": task.enabled, "created": created}
+
+
+SELLING_PRICE_PERIODIC_NAME = "selling-price-feishu-sync"
+SELLING_PRICE_CELERY_NAME = "oversell.selling_price_sync"
+
+
+def ensure_selling_price_schedule(*, enabled: bool = True) -> dict[str, Any]:
+    """限价管理：每天北京时间 00:00 从飞书同步限价表 + 物流表（限价更新 / 到货提醒依赖它）。"""
+    _setup_django()
+    from django_celery_beat.models import PeriodicTask, PeriodicTasks
+
+    from multi_platform_project.celery_queues import QUEUE_HEAVY
+
+    sched = _crontab(hour="0", minute=0)
+    task, created = PeriodicTask.objects.update_or_create(
+        name=SELLING_PRICE_PERIODIC_NAME,
+        defaults={
+            "task": SELLING_PRICE_CELERY_NAME,
+            "queue": QUEUE_HEAVY,
+            "crontab": sched,
+            "interval": None,
+            "enabled": enabled,
+            "kwargs": json.dumps({"which": "all"}),
+            "description": "飞书限价表/物流表 → 限价管理（限价更新提醒、到货提醒）",
+        },
+    )
+    PeriodicTasks.update_changed()
+    return {"periodic_task": task.name, "enabled": task.enabled, "created": created}
 
 
 def stop_schedules() -> dict[str, Any]:

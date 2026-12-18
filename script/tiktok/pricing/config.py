@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-# 默认 DRY_RUN：消息推送 + 人工确认；执行时仍尊重 oversell DRY_RUN 开关
+# 默认 DRY_RUN：只演练不真改价。门户「价格调整」页可覆盖并写入 PricingRuleConfig
 DRY_RUN = True
 
 # 进度死区：|deviation| ≤ 此值不调价

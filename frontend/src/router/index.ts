@@ -31,6 +31,8 @@ import AdjustmentLogs from '../pages/tiktok/AdjustmentLogs.vue'
 import ShopManage from '../pages/tiktok/ShopManage.vue'
 import Leaderboard from '../pages/tiktok/Leaderboard.vue'
 import SellingPrice from '../pages/tiktok/SellingPrice.vue'
+import PriceAdjust from '../pages/tiktok/PriceAdjust.vue'
+import OrderList from '../pages/tiktok/OrderList.vue'
 import Approvals from '../pages/Approvals.vue'
 import RegistrationApprovalsHistory from '../pages/RegistrationApprovalsHistory.vue'
 import Users from '../pages/Users.vue'
@@ -107,6 +109,18 @@ export const router = createRouter({
           name: 'tiktok-selling-price',
           component: SellingPrice,
           meta: { title: '限价管理', platform: 'tiktok' },
+        },
+        {
+          path: 'price-adjust',
+          name: 'tiktok-price-adjust',
+          component: PriceAdjust,
+          meta: { title: '价格调整', platform: 'tiktok' },
+        },
+        {
+          path: 'orders',
+          name: 'tiktok-orders',
+          component: OrderList,
+          meta: { title: '订单信息', platform: 'tiktok' },
         },
         {
           path: 'oversell',

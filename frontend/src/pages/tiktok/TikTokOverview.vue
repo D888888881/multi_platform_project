@@ -3,6 +3,7 @@ import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import type { EChartsCoreOption } from 'echarts/core'
 import EChart from '../../components/EChart.vue'
+import FireBadge from '../../components/FireBadge.vue'
 import OrderGeoMap from '../../components/OrderGeoMap.vue'
 import Pagination from '../../components/Pagination.vue'
 import MexicoClock from '../../components/MexicoClock.vue'
@@ -29,6 +30,7 @@ import {
 } from '../../api/client'
 import { clampMexicoDateRange, mexicoDateAddDays, mexicoToday } from '../../time'
 import { isInactiveProfitOrderStatus } from '../../utils/tkOrderStatus'
+import { toast } from '../../composables/toast'
 
 const POLL_MS = 8 * 60_000
 
@@ -41,7 +43,6 @@ type ProductDimPreset = 'today' | 'yesterday' | 'd7' | 'd30' | 'month' | 'last_m
 const { isSuperAdmin, isTeamAdmin, isFinance, currentUser } = useAuth()
 
 const loading = ref(true)
-const error = ref<string | null>(null)
 const selectedDate = ref(mexicoToday())
 /** 用户手动选了非今日业务日后为 true，避免被自动拉回今天 */
 const bizDateManual = ref(false)
@@ -555,7 +556,6 @@ async function loadInventoryKpis() {
 async function load(silent = false) {
   const soft = silent || items.value.length > 0
   if (!soft) loading.value = true
-  error.value = null
   const bizDate = selectedDate.value || mexicoTodayStr.value || mexicoToday()
   void loadInventoryKpis()
   try {
@@ -580,7 +580,7 @@ async function load(silent = false) {
       loadOrderProfitBreakdown(silent),
     ])
   } catch (e) {
-    if (!soft) error.value = e instanceof Error ? e.message : '加载失败'
+    if (!soft) toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     if (!soft) loading.value = false
   }
@@ -2066,7 +2066,8 @@ watch(isTodayView, (today) => {
               @click.stop="toggleTodoPanel"
             >
               待办
-              <span class="todo-badge" :class="{ hot: todoWarnCount > 0 }">{{ todoItems.length }}</span>
+              <FireBadge v-if="todoWarnCount > 0" :count="todoItems.length" label="待办提醒" />
+              <span v-else class="todo-badge">{{ todoItems.length }}</span>
             </button>
             <div v-if="todoOpen" class="todo-pop" @click.stop>
               <header>
@@ -2091,8 +2092,6 @@ watch(isTodayView, (today) => {
       </div>
       <div class="hero-glow" aria-hidden="true" />
     </header>
-
-    <p v-if="error" class="banner-err">{{ error }}</p>
 
     <!-- 第 1 行：业绩趋势 -->
     <section class="trend-full-row">
@@ -2377,6 +2376,10 @@ watch(isTodayView, (today) => {
                 <div class="stm">
                   <em>销售</em>
                   <strong>{{ fmt(r.today_sales) }}</strong>
+                </div>
+                <div class="stm">
+                  <em>订单量</em>
+                  <strong>{{ Number(r.today_orders || 0).toLocaleString() }}</strong>
                 </div>
                 <div class="stm">
                   <em>毛利</em>
@@ -4796,7 +4799,7 @@ watch(isTodayView, (today) => {
 }
 .shop-top-metrics {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 4px 6px;
   flex-shrink: 0;
   min-width: 0;

@@ -201,7 +201,11 @@ def build_listing_preview(
                 snap = StockSnapshot.objects.filter(local_sku=local_sku).first()
                 avail_i = int(snap.avail or 0) if snap else 0
         plan = plan_allocate_listings(
-            local_sku, keep_n, int(avail_i or 0), shop_id=None
+            local_sku,
+            keep_n,
+            int(avail_i or 0),
+            shop_id=None,
+            v=live.get("v"),
         )
         return {
             "kept": plan["kept"],
@@ -213,7 +217,10 @@ def build_listing_preview(
             ),
             "keep_top_n": keep_n,
             "avail": plan["avail"],
-            "v": live.get("v"),
+            "reserve": int(plan.get("reserve") or 0),
+            "allocatable": int(plan.get("allocatable") or 0),
+            "all_zero": bool(plan.get("all_zero")),
+            "v": plan.get("v", live.get("v")),
             "days_left": live.get("days_left"),
             "sold_3d": live.get("sold_3d"),
             "sold_7d": live.get("sold_7d"),

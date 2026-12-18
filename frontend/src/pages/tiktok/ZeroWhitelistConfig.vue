@@ -2,14 +2,13 @@
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../../api/client'
 import { useAuth } from '../../stores/auth'
+import { toast } from '../../composables/toast'
 
 const { canEditInventory } = useAuth()
 const allowed = computed(() => canEditInventory.value)
 
 const loading = ref(false)
 const saving = ref(false)
-const error = ref<string | null>(null)
-const msg = ref<string | null>(null)
 const text = ref('')
 const note = ref('')
 const count = ref(0)
@@ -19,8 +18,6 @@ const updatedAt = ref<string | null>(null)
 async function load() {
   if (!allowed.value) return
   loading.value = true
-  error.value = null
-  msg.value = null
   try {
     const data = await api.manualZeroWhitelistGet()
     text.value = data.text || (data.skus || []).join('\n')
@@ -29,7 +26,7 @@ async function load() {
     updatedBy.value = data.updated_by || ''
     updatedAt.value = data.updated_at || null
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -38,8 +35,6 @@ async function load() {
 async function save() {
   if (!allowed.value) return
   saving.value = true
-  error.value = null
-  msg.value = null
   try {
     const data = await api.manualZeroWhitelistSave({
       text: text.value,
@@ -49,9 +44,9 @@ async function save() {
     text.value = data.text || (data.skus || []).join('\n')
     updatedBy.value = data.updated_by || ''
     updatedAt.value = data.updated_at || null
-    msg.value = `已保存 ${count.value} 个 SKU`
+    toast.ok(`已保存 ${count.value} 个 SKU`)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    toast.err(e instanceof Error ? e.message : '保存失败')
   } finally {
     saving.value = false
   }
@@ -83,8 +78,6 @@ onMounted(() => {
     <p v-if="!allowed" class="banner-warn">
       仅超级管理员或团队管理员可编辑调零白名单。若权限已变更，请重新登录后再试。
     </p>
-    <p v-if="error" class="banner-err">{{ error }}</p>
-    <p v-if="msg" class="banner-ok">{{ msg }}</p>
 
     <div v-if="allowed" class="panel">
       <div class="panel-head">
@@ -138,9 +131,7 @@ onMounted(() => {
   gap: 10px;
   align-items: flex-end;
 }
-.banner-warn,
-.banner-err,
-.banner-ok {
+.banner-warn {
   padding: 10px 14px;
   border-radius: 10px;
   font-size: 13px;
@@ -150,16 +141,6 @@ onMounted(() => {
   background: #fff8eb;
   border: 1px solid rgba(255, 159, 10, 0.35);
   color: #7a5a00;
-}
-.banner-err {
-  background: #fff2f2;
-  border: 1px solid rgba(255, 59, 48, 0.35);
-  color: #a01000;
-}
-.banner-ok {
-  background: #edfbf3;
-  border: 1px solid rgba(52, 199, 89, 0.35);
-  color: #0a5c28;
 }
 .panel {
   background: #fff;

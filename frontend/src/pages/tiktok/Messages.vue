@@ -8,6 +8,7 @@ import { useAuth } from '../../stores/auth'
 import { useMessages } from '../../stores/messages'
 import { useShop } from '../../stores/shop'
 import { beijingToday, formatBeijingTime } from '../../time'
+import { toast } from '../../composables/toast'
 
 type ListingRow = {
   shop_id?: string
@@ -68,10 +69,6 @@ const adjustProgress = ref<{
   pct: number
   text: string
 } | null>(null)
-const error = ref<string | null>(null)
-const okMsg = ref<string | null>(null)
-const copyHint = ref<string | null>(null)
-let copyHintTimer: ReturnType<typeof setTimeout> | null = null
 
 async function copySku(text: string, ev?: Event) {
   ev?.stopPropagation()
@@ -89,11 +86,7 @@ async function copySku(text: string, ev?: Event) {
     document.execCommand('copy')
     document.body.removeChild(ta)
   }
-  copyHint.value = `已复制 ${v}`
-  if (copyHintTimer) clearTimeout(copyHintTimer)
-  copyHintTimer = setTimeout(() => {
-    copyHint.value = null
-  }, 2000)
+  toast.ok(`已复制 ${v}`)
 }
 /** 消息卡展开：默认折叠，避免链接清单刷屏 */
 const expanded = ref<Record<number, boolean>>({})
@@ -109,7 +102,7 @@ async function onClearAllMessages() {
   if (!isSuperAdmin.value) return
   const n = needsActionCount.value
   if (n <= 0) {
-    okMsg.value = '当前没有待处理消息'
+    toast.ok('当前没有待处理消息')
     return
   }
   const okConfirm = window.confirm(
@@ -118,15 +111,13 @@ async function onClearAllMessages() {
   )
   if (!okConfirm) return
   clearAllBusy.value = true
-  error.value = null
-  okMsg.value = null
   try {
     const data = await api.messagesClearAll({ scope: 'actionable' })
-    okMsg.value = `已清空 ${data.dismissed ?? 0} 条待处理消息`
+    toast.ok(`已清空 ${data.dismissed ?? 0} 条待处理消息`)
     page.value = 1
     await Promise.all([loadList(true), refreshUnread()])
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '清空失败'
+    toast.err(e instanceof Error ? e.message : '清空失败')
   } finally {
     clearAllBusy.value = false
   }
@@ -134,7 +125,6 @@ async function onClearAllMessages() {
 
 async function loadList(silent = false) {
   if (!silent) loading.value = true
-  error.value = null
   try {
     const data = await api.messages({
       id: focusMessageId.value || undefined,
@@ -153,7 +143,7 @@ async function loadList(silent = false) {
     pageSize.value = data.page_size
     if (data.counts) counts.value = data.counts
   } catch (e) {
-    if (!silent) error.value = e instanceof Error ? e.message : '加载失败'
+    if (!silent) toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     if (!silent) loading.value = false
   }
@@ -235,6 +225,8 @@ function zeroPlan(m: PortalMessageItem) {
   if (!wantsZeroUi) return null
   if (!kept.length && !zeroed.length && !(keepTop > 0)) return null
   const avail = Number(er?.avail ?? p.avail ?? 0)
+  const reserve = Number(er?.reserve ?? p.reserve ?? 0)
+  const allocatable = Number(er?.allocatable ?? p.allocatable ?? NaN)
   const daysLeftRaw = er?.days_left ?? p.days_left
   const daysLeft = Number(daysLeftRaw)
   const skuV = Number(er?.v ?? p.v ?? 0)
@@ -252,6 +244,9 @@ function zeroPlan(m: PortalMessageItem) {
   return {
     keep_top_n: keepTop,
     avail: Number.isFinite(avail) ? avail : 0,
+    reserve: Number.isFinite(reserve) ? reserve : 0,
+    allocatable: Number.isFinite(allocatable) ? allocatable : null,
+    all_zero: Boolean(er?.all_zero ?? p.all_zero),
     days_left: Number.isFinite(daysLeft) ? daysLeft : null,
     v: Number.isFinite(skuV) ? skuV : 0,
     kept,
@@ -306,7 +301,13 @@ function msgSummary(m: PortalMessageItem) {
       zp.rejected_cross_community_count > 0
         ? ` · 剔除 ${zp.rejected_cross_community_count}`
         : ''
-    return `保留 ${zp.kept.length} · 调零 ${zp.zeroed.length}${cat}${rej} · 真库存 ${zp.avail}${
+    const budget =
+      zp.reserve > 0 || zp.allocatable != null
+        ? ` · 真库存 ${zp.avail} / 预留 ${zp.reserve} / 可分配 ${
+            zp.allocatable != null ? zp.allocatable : '—'
+          }${zp.all_zero ? '（全调零）' : ''}`
+        : ` · 真库存 ${zp.avail}`
+    return `保留 ${zp.kept.length} · 调零 ${zp.zeroed.length}${cat}${rej}${budget}${
       zp.days_left != null ? ` · 可卖 ${zp.days_left} 天` : ''
     }${zp.v ? ` · 日销 ${zp.v.toFixed(2)}` : ''}`
   }
@@ -350,8 +351,6 @@ function canRefresh(m: PortalMessageItem) {
 
 async function onRefresh(m: PortalMessageItem) {
   refreshingId.value = m.id
-  error.value = null
-  okMsg.value = null
   try {
     const data = await api.messageRefresh(m.id)
     if (data.message) {
@@ -369,11 +368,13 @@ async function onRefresh(m: PortalMessageItem) {
       data.v != null && Number.isFinite(Number(data.v))
         ? ` · 日销 ${Number(data.v).toFixed(2)}`
         : ''
-    okMsg.value = data.refreshed
-      ? `已按当前真库存更新 ${m.local_sku || ''}：保留 ${keepN} · 调零 ${zeroN} · 真库存 ${avail}${days}${vTxt}（仅在售链接）`
-      : '该消息没有可更新的链接清单'
+    toast.ok(
+      data.refreshed
+        ? `已按当前真库存更新 ${m.local_sku || ''}：保留 ${keepN} · 调零 ${zeroN} · 真库存 ${avail}${days}${vTxt}（仅在售链接）`
+        : '该消息没有可更新的链接清单',
+    )
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '更新消息失败'
+    toast.err(e instanceof Error ? e.message : '更新消息失败')
   } finally {
     refreshingId.value = null
   }
@@ -546,7 +547,7 @@ async function onRead(m: PortalMessageItem) {
     await api.messageRead(m.id)
     await Promise.all([loadList(true), refreshUnread()])
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '标记已读失败'
+    toast.err(e instanceof Error ? e.message : '标记已读失败')
   }
 }
 
@@ -569,12 +570,11 @@ function isAutoExecuted(m: PortalMessageItem): boolean {
 
 async function onExecute(m: PortalMessageItem) {
   if (!isSuperAdmin.value) {
-    error.value = '仅超级管理员可确认执行'
+    toast.warn('仅超级管理员可确认执行')
     return
   }
   if (!confirm(confirmText(m))) return
   actingId.value = m.id
-  error.value = null
   adjustProgress.value = null
 
   async function afterEnqueue(
@@ -615,13 +615,13 @@ async function onExecute(m: PortalMessageItem) {
           await afterEnqueue(r2)
           return
         } catch (e2) {
-          error.value = e2 instanceof Error ? e2.message : '执行失败'
+          toast.err(e2 instanceof Error ? e2.message : '执行失败')
           await loadList(true)
           return
         }
       }
     }
-    error.value = e instanceof Error ? e.message : '执行失败'
+    toast.err(e instanceof Error ? e.message : '执行失败')
     await loadList(true)
   } finally {
     actingId.value = null
@@ -643,16 +643,16 @@ async function pollAdjustJob(jobId: number, messageId: number) {
       }
       if (terminal.has(job.status)) {
         if (job.status !== 'succeeded') {
-          error.value = job.error || job.message || '调库存失败'
+          toast.err(job.error || job.message || '调库存失败')
         }
         return
       }
     } catch (e) {
-      error.value = e instanceof Error ? e.message : '查询执行进度失败'
+      toast.err(e instanceof Error ? e.message : '查询执行进度失败')
       return
     }
   }
-  error.value = '调库存超时，请稍后刷新消息列表查看结果'
+  toast.warn('调库存超时，请稍后刷新消息列表查看结果')
 }
 
 async function onDismiss(m: PortalMessageItem) {
@@ -665,7 +665,7 @@ async function onDismiss(m: PortalMessageItem) {
     await api.messageDismiss(m.id)
     await Promise.all([loadList(true), refreshUnread()])
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '忽略失败'
+    toast.err(e instanceof Error ? e.message : '忽略失败')
   } finally {
     actingId.value = null
   }
@@ -747,7 +747,6 @@ function onVis() {
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVis)
   if (listTimer) clearInterval(listTimer)
-  if (copyHintTimer) clearTimeout(copyHintTimer)
 })
 </script>
 
@@ -783,9 +782,6 @@ onUnmounted(() => {
       <button type="button" @click="clearFocusMessage">查看全部</button>
     </div>
 
-    <div v-if="error" class="banner-error fade-up" role="alert">{{ error }}</div>
-    <div v-if="okMsg" class="banner-ok fade-up" role="status">{{ okMsg }}</div>
-    <div v-if="copyHint" class="banner-ok fade-up" role="status">{{ copyHint }}</div>
 
     <section class="filters-card fade-up fade-up-d1">
       <div class="filter-row">
@@ -1165,7 +1161,15 @@ onUnmounted(() => {
                     >· Top{{ zeroPlan(m)!.keep_top_n }}
                     按链接日销(3天70%/7天30%)分配 · 真库存
                     {{ zeroPlan(m)!.avail
-                    }}<template v-if="zeroPlan(m)!.days_left != null"
+                    }}<template v-if="(zeroPlan(m)!.reserve || 0) > 0 || zeroPlan(m)!.allocatable != null"
+                      > / 预留 {{ zeroPlan(m)!.reserve }} / 可分配
+                      {{
+                        zeroPlan(m)!.allocatable != null
+                          ? zeroPlan(m)!.allocatable
+                          : '—'
+                      }}</template
+                    ><template v-if="zeroPlan(m)!.all_zero">（预留耗尽·全调零）</template
+                    ><template v-if="zeroPlan(m)!.days_left != null"
                       > · 可卖 {{ zeroPlan(m)!.days_left }} 天</template
                     ><template v-if="zeroPlan(m)!.v"
                       > · 日销 {{ zeroPlan(m)!.v.toFixed(2) }}</template

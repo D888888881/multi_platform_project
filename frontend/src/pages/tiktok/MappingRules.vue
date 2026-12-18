@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import FireBadge from '../../components/FireBadge.vue'
 import Pagination from '../../components/Pagination.vue'
 import {
   api,
+  type SkuAliasChangeItem,
+  type SkuAliasChangesResult,
+  type SkuAliasChangeSnap,
   type SkuAliasGroupItem,
   type SkuAliasMemberItem,
   type SkuNamingRuleItem,
 } from '../../api/client'
+import { useSkuAliasChanges } from '../../stores/skuAlias'
+import { toast } from '../../composables/toast'
 import { useAuth } from '../../stores/auth'
 
 const { isSuperAdmin, isFinance } = useAuth()
@@ -44,8 +50,6 @@ function membersFromRow(row: SkuAliasGroupItem): SkuAliasMemberItem[] {
 
 const tab = ref<'alias' | 'naming'>('alias')
 const loading = ref(false)
-const error = ref<string | null>(null)
-const msg = ref<string | null>(null)
 
 const items = ref<SkuAliasGroupItem[]>([])
 const page = ref(1)
@@ -63,17 +67,12 @@ const editId = ref<number | null>(null)
 const formMembers = ref<SkuAliasMemberItem[]>(defaultMemberRows())
 const formNote = ref('')
 const saving = ref(false)
-const importing = ref(false)
-const fileInput = ref<HTMLInputElement | null>(null)
-
 function showMsg(t: string) {
-  msg.value = t
-  error.value = null
+  toast.ok(t)
 }
 
 async function loadAlias() {
   loading.value = true
-  error.value = null
   try {
     const data = await api.skuAliasGroups({
       q: q.value || undefined,
@@ -88,7 +87,7 @@ async function loadAlias() {
       showMsg(`已从 Excel 灌入映射 ${(data.seed.alias as { groups?: number }).groups || 0} 组`)
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -96,12 +95,11 @@ async function loadAlias() {
 
 async function loadNaming() {
   loading.value = true
-  error.value = null
   try {
     const data = await api.skuNamingRules()
     namingRules.value = data.items
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -156,11 +154,10 @@ async function saveGroup() {
     .map((m) => ({ local_sku: m.local_sku.trim(), role: m.role || 'extra' }))
     .filter((m) => m.local_sku)
   if (!members.length) {
-    error.value = '至少添加一个 SKU 成员'
+    toast.warn('至少添加一个 SKU 成员')
     return
   }
   saving.value = true
-  error.value = null
   try {
     await api.skuAliasGroupUpsert({
       id: editId.value || undefined,
@@ -171,7 +168,7 @@ async function saveGroup() {
     showMsg('已保存')
     await loadAlias()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    toast.err(e instanceof Error ? e.message : '保存失败')
   } finally {
     saving.value = false
   }
@@ -185,43 +182,7 @@ async function removeGroup(row: SkuAliasGroupItem) {
     showMsg('已删除')
     await loadAlias()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '删除失败'
-  }
-}
-
-async function importDefault() {
-  if (!canEdit.value) return
-  if (!confirm('将用默认 Excel 全量覆盖映射与命名规则，确认？')) return
-  importing.value = true
-  try {
-    const data = await api.skuAliasImportDefault()
-    showMsg(
-      `导入完成：映射 ${data.alias?.groups ?? 0} 组 / 规则 ${data.naming?.count ?? 0} 条`,
-    )
-    await load()
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : '导入失败'
-  } finally {
-    importing.value = false
-  }
-}
-
-async function onFile(e: Event) {
-  const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file || !canEdit.value) return
-  importing.value = true
-  try {
-    const data = await api.skuAliasImportFile(file)
-    showMsg(
-      `导入完成：映射 ${data.alias?.groups ?? 0} 组 / 规则 ${data.naming?.count ?? 0} 条`,
-    )
-    await load()
-  } catch (err) {
-    error.value = err instanceof Error ? err.message : '导入失败'
-  } finally {
-    importing.value = false
-    input.value = ''
+    toast.err(e instanceof Error ? e.message : '删除失败')
   }
 }
 
@@ -235,6 +196,92 @@ async function runParse() {
     parseResult.value = e instanceof Error ? e.message : '解析失败'
   }
 }
+
+// ---------- 飞书同步更新记录 ----------
+const { hasUnread: aliasHasUnread, unreadCount: aliasUnread, markSeen, refreshUnread } =
+  useSkuAliasChanges()
+const logOpen = ref(false)
+const logLoading = ref(false)
+const logItems = ref<SkuAliasChangeItem[]>([])
+const logPage = ref(1)
+const logPageSize = ref(30)
+const logTotal = ref(0)
+const logQ = ref('')
+const logSync = ref<SkuAliasChangesResult['sync'] | null>(null)
+const logKeepDays = ref(30)
+const syncing = ref(false)
+
+async function loadLogs() {
+  logLoading.value = true
+  try {
+    const data = await api.skuAliasChanges({
+      q: logQ.value.trim() || undefined,
+      page: logPage.value,
+      page_size: logPageSize.value,
+    })
+    logItems.value = data.items
+    logTotal.value = data.total
+    logSync.value = data.sync
+    logKeepDays.value = data.keep_days
+  } catch (err) {
+    toast.err(err instanceof Error ? err.message : '加载更新记录失败')
+  } finally {
+    logLoading.value = false
+  }
+}
+
+async function openLogs() {
+  logOpen.value = true
+  logPage.value = 1
+  await loadLogs()
+  // 打开即视为已读：火苗/徽标/待办同时消失（本次列表里仍保留“新”标记）
+  await markSeen()
+}
+
+function onLogSearch(e: Event) {
+  e.preventDefault()
+  logPage.value = 1
+  void loadLogs()
+}
+
+function snapText(s: SkuAliasChangeSnap) {
+  const parts: string[] = []
+  if (s.multi) parts.push(`多平台 ${s.multi}`)
+  if (s.tk) parts.push(`TK ${s.tk}`)
+  if (s.supplier) parts.push(`供应商 ${s.supplier}`)
+  if (s.extra?.length) parts.push(`其它 ${s.extra.join('、')}`)
+  return parts.join(' ｜ ')
+}
+
+function fmtTime(iso: string) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+async function syncNow() {
+  if (syncing.value) return
+  if (!window.confirm('立即从飞书表同步？系统映射将以表格为准覆盖（与每日 00:00 定时同步相同）。')) return
+  syncing.value = true
+  try {
+    const r = await api.skuAliasSyncNow()
+    toast.ok(
+      `同步完成：新增 ${r.added ?? 0} / 修改 ${r.modified ?? 0} / 删除 ${r.removed ?? 0}`,
+    )
+    await load()
+    await refreshUnread()
+  } catch (err) {
+    toast.err(err instanceof Error ? err.message : '同步失败')
+  } finally {
+    syncing.value = false
+  }
+}
+
+watch([logPage, logPageSize], () => {
+  if (logOpen.value) void loadLogs()
+})
 
 watch([page, pageSize, tab], () => {
   void load()
@@ -255,13 +302,6 @@ onMounted(() => {
           多产品库存共同体（多个别名 SKU 共享库存，支持 3～20 个成员）与商家 SKU 命名规则。解析逻辑以代码为准，说明可在此维护。
         </p>
       </div>
-      <div class="head-actions" v-if="canEdit">
-        <button type="button" class="btn btn-sm" :disabled="importing" @click="importDefault">
-          {{ importing ? '导入中…' : '从默认 Excel 覆盖导入' }}
-        </button>
-        <button type="button" class="btn btn-sm" @click="fileInput?.click()">上传 Excel</button>
-        <input ref="fileInput" type="file" accept=".xlsx,.xls" hidden @change="onFile" />
-      </div>
     </header>
 
     <div class="tabs">
@@ -273,8 +313,6 @@ onMounted(() => {
       </button>
     </div>
 
-    <p v-if="msg" class="ok">{{ msg }}</p>
-    <p v-if="error" class="err">{{ error }}</p>
     <p v-if="loading" class="muted">加载中…</p>
 
     <section v-show="tab === 'alias'">
@@ -295,6 +333,10 @@ onMounted(() => {
         </button>
         <button v-if="canEdit" type="button" class="btn btn-sm btn-primary" @click="openCreate">
           新增共同体
+        </button>
+        <button type="button" class="btn btn-sm log-btn" @click="openLogs">
+          更新记录
+          <FireBadge v-if="aliasHasUnread" :count="aliasUnread" :label="`${aliasUnread} 条未读更新`" />
         </button>
       </form>
 
@@ -355,10 +397,55 @@ onMounted(() => {
       </div>
     </section>
 
+    <div v-if="logOpen" class="modal-mask" @click.self="logOpen = false">
+      <div class="modal log-modal" role="dialog">
+        <h2>多产品映射 · 更新记录</h2>
+        <p class="muted modal-hint">
+          数据来源：飞书表（多平台SKU / TK平台SKU / 新供应商SKU），每天 00:00（北京时间）同步一次，以表格为准覆盖；记录保留 {{ logKeepDays }} 天。
+          <template v-if="logSync?.last_finished_at">
+            上次同步：{{ fmtTime(logSync.last_finished_at) }}
+            <span v-if="!logSync.last_ok" class="log-err">（失败：{{ logSync.last_error }}）</span>
+          </template>
+        </p>
+        <form class="toolbar" @submit="onLogSearch">
+          <input v-model="logQ" type="search" placeholder="搜索 SKU" />
+          <button type="submit" class="btn btn-sm btn-primary">搜索</button>
+          <button v-if="canEdit" type="button" class="btn btn-sm" :disabled="syncing" @click="syncNow">
+            {{ syncing ? '同步中…' : '立即同步飞书' }}
+          </button>
+        </form>
+        <p v-if="logLoading" class="muted">加载中…</p>
+        <div class="log-list">
+          <p v-if="!logLoading && logItems.length === 0" class="muted">近 {{ logKeepDays }} 天暂无更新记录</p>
+          <article v-for="it in logItems" :key="it.id" class="log-item" :data-type="it.change_type">
+            <header>
+              <span class="log-tag" :data-type="it.change_type">{{ it.change_label }}</span>
+              <span v-if="it.unread" class="log-new">新</span>
+              <b v-if="it.canonical_sku" class="mono">{{ it.canonical_sku }}</b>
+              <span class="muted log-time">{{ fmtTime(it.created_at) }}</span>
+            </header>
+            <p v-if="it.change_type === 'baseline'" class="log-summary">{{ it.summary }}</p>
+            <template v-else>
+              <p v-for="(s, i) in it.before" :key="`b${i}`" class="log-line before">
+                <i>原</i>{{ snapText(s) }}
+              </p>
+              <p v-for="(s, i) in it.after" :key="`a${i}`" class="log-line after">
+                <i>现</i>{{ snapText(s) }}
+              </p>
+            </template>
+          </article>
+        </div>
+        <Pagination v-model:page="logPage" v-model:page-size="logPageSize" :total="logTotal" />
+        <div class="modal-actions">
+          <button type="button" class="btn btn-sm" @click="logOpen = false">关闭</button>
+        </div>
+      </div>
+    </div>
+
     <div v-if="editOpen" class="modal-mask" @click.self="editOpen = false">
       <div class="modal" role="dialog">
         <h2>{{ editId ? '编辑共同体' : '新增共同体' }}</h2>
-        <p class="muted modal-hint">可添加 3～20 个 SKU 成员；Excel 导入时第 4、5 列及以后自动记为「其它别名」。</p>
+        <p class="muted modal-hint">可添加 3～20 个 SKU 成员。注意：映射以飞书表为准，每天 00:00 同步会覆盖手工修改。</p>
 
         <div class="member-editor">
           <div v-for="(m, idx) in formMembers" :key="idx" class="member-row">
@@ -659,6 +746,73 @@ onMounted(() => {
   gap: 8px;
   margin-top: 8px;
 }
+.log-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.log-modal {
+  width: min(860px, 94vw);
+}
+.log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 52vh;
+  overflow-y: auto;
+}
+.log-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.log-item header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.log-time {
+  margin-left: auto;
+}
+.log-tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: #eef2ff;
+  color: #4f46e5;
+}
+.log-tag[data-type='add'] { background: #e7f8ee; color: #1a9d55; }
+.log-tag[data-type='modify'] { background: #fff4e5; color: #d97706; }
+.log-tag[data-type='remove'] { background: #ffeceb; color: #e5322b; }
+.log-new {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #ff3b30;
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+}
+.log-line {
+  margin: 2px 0;
+  display: flex;
+  gap: 8px;
+  word-break: break-all;
+}
+.log-line i {
+  font-style: normal;
+  flex: none;
+  width: 18px;
+  text-align: center;
+  border-radius: 4px;
+  font-size: 11px;
+}
+.log-line.before { color: #8a8a8e; text-decoration: line-through; }
+.log-line.before i { background: #f0f0f2; }
+.log-line.after i { background: #e7f8ee; color: #1a9d55; }
+.log-summary { margin: 0; }
+.log-err { color: #e5322b; }
 @media (max-width: 900px) {
   .naming {
     grid-template-columns: 1fr;

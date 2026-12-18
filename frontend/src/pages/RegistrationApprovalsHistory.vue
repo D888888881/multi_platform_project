@@ -6,6 +6,7 @@ import ApprovalSubNav from '../components/ApprovalSubNav.vue'
 import { api } from '../api/client'
 import { useAuth } from '../stores/auth'
 import { formatBeijingTime } from '../time'
+import { toast } from '../composables/toast'
 
 type HistoryRow = {
   user_id: number
@@ -28,12 +29,10 @@ const items = ref<HistoryRow[]>([])
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
-const error = ref<string | null>(null)
 const loading = ref(false)
 
 async function load() {
   loading.value = true
-  error.value = null
   try {
     const data = await api.authRegistrationHistory({
       page: page.value,
@@ -44,7 +43,7 @@ async function load() {
     page.value = data.page
     pageSize.value = data.page_size
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -68,8 +67,6 @@ onMounted(() => {
     <h1>注册审批 · 审批记录</h1>
     <p class="muted">已通过 / 已拒绝的注册申请历史</p>
     <ApprovalSubNav />
-
-    <p v-if="error" class="err">{{ error }}</p>
 
     <section class="panel">
       <div class="panel-head">

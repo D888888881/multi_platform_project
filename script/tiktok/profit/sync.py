@@ -137,26 +137,27 @@ def _tracking_index_from_db() -> dict[str, dict]:
         f.name == "outbound_qty" for f in MapTracking._meta.get_fields()
     )
     out: dict[str, dict] = {}
-    if has_outbound_qty:
-        rows = MapTracking.objects.values_list(
-            "tracking_id", "local_sku", "pack_state", "source", "outbound_qty"
-        )
-    else:
-        rows = MapTracking.objects.values_list(
-            "tracking_id", "local_sku", "pack_state", "source"
-        )
+    rows = MapTracking.objects.values_list(
+        "tracking_id",
+        "local_sku",
+        "pack_state",
+        "source",
+        "outbound_qty" if has_outbound_qty else "pack_state",
+        "outbound_warehouse",
+    )
     for row in rows:
-        if has_outbound_qty:
-            tid, local, pack_state, source, outbound_qty = row
-        else:
-            tid, local, pack_state, source = row
+        tid, local, pack_state, source, outbound_qty, outbound_wh = row
+        if not has_outbound_qty:
             outbound_qty = None
         tid_n = normalize_tracking_id(tid)
         if tid_n and local:
             src = source or "db"
+            wh_label = warehouse_label_for_source(src)
+            if src == "lingxing" and outbound_wh:
+                wh_label = outbound_wh
             item: dict[str, Any] = {
                 "local_sku": local,
-                "warehouse": warehouse_label_for_source(src),
+                "warehouse": wh_label,
                 "source": src,
                 "state": str(pack_state or "").strip(),
                 "pack_state": str(pack_state or "").strip(),
@@ -317,13 +318,26 @@ def _refresh_partner_warehouse_outbound(
                 entry.get("pack_state") or entry.get("state") or ""
             ).strip()
             outbound_qty = entry.get("outbound_qty")
+            try:
+                from langex_pack_state import resolve_outbound_order_no
+
+                outbound_order_no = resolve_outbound_order_no(entry)
+            except Exception:
+                outbound_order_no = str(
+                    entry.get("outbound_order_no")
+                    or entry.get("outbound_order_code")
+                    or entry.get("pack_code")
+                    or ""
+                ).strip()
             written_rows.append(
                 {
                     "tracking_id": tid,
                     "local_sku": local,
                     "source": str(entry.get("source") or "langex"),
+                    "warehouse": str(entry.get("warehouse") or ""),
                     "pack_state": pack_state,
                     "outbound_qty": outbound_qty,
+                    "outbound_order_no": outbound_order_no,
                 }
             )
             oid = str(entry.get("order_no") or "").strip()
@@ -334,8 +348,10 @@ def _refresh_partner_warehouse_outbound(
                         "tracking_id": oid,
                         "local_sku": local,
                         "source": str(entry.get("source") or "langex"),
+                        "warehouse": str(entry.get("warehouse") or ""),
                         "pack_state": pack_state,
                         "outbound_qty": outbound_qty,
+                        "outbound_order_no": outbound_order_no,
                     }
                 )
         if verbose and entries:
@@ -414,6 +430,12 @@ def _reconcile_langex_jmx_waybills_for_orders(
             if tid:
                 index[tid] = pack_index_row(entry)
             hits += 1
+            try:
+                from langex_pack_state import resolve_outbound_order_no
+
+                _out_no = resolve_outbound_order_no(entry)
+            except Exception:
+                _out_no = str(entry.get("outbound_order_no") or entry.get("pack_code") or "").strip()
             written.append(
                 {
                     "tracking_id": str(entry.get("tracking_id") or "").strip(),
@@ -423,6 +445,7 @@ def _reconcile_langex_jmx_waybills_for_orders(
                         entry.get("pack_state") or entry.get("state") or ""
                     ).strip()[:32],
                     "outbound_qty": entry.get("outbound_qty"),
+                    "outbound_order_no": _out_no,
                 }
             )
     if written:
@@ -568,6 +591,7 @@ def _enrich_xinhong_outbound_for_orders(
                     "tracking_id": map_tid,
                     "local_sku": local,
                     "source": row_source,
+                    "warehouse": str(entry.get("warehouse") or ""),
                     "pack_state": pack_state,
                     "outbound_qty": outbound_qty,
                 }
@@ -702,12 +726,21 @@ def _build_profit_tracking_index(
             local = str(entry.get("local_sku") or "").strip()
             if not tid or not local:
                 continue
+            try:
+                from langex_pack_state import resolve_outbound_order_no
+
+                outbound_order_no = resolve_outbound_order_no(entry)
+            except Exception:
+                outbound_order_no = str(
+                    entry.get("outbound_order_no") or entry.get("pack_code") or ""
+                ).strip()
             written_rows.append(
                 {
                     "tracking_id": tid,
                     "local_sku": local,
                     "source": "langex",
                     "pack_state": pack_state,
+                    "outbound_order_no": outbound_order_no,
                 }
             )
         # 拉成功即记覆盖：与店铺无关，下一店/下次不再重拉该日
@@ -1015,6 +1048,7 @@ def _row_to_profit_fields(row: dict[str, Any], shop_id: str) -> dict[str, Any]:
         "product_name": str(row.get("product_name") or "")[:512],
         "warehouse": str(row.get("海外仓") or ""),
         "langex_pack_state": str(row.get("langex_pack_state") or ""),
+        "outbound_order_number": str(row.get("outbound_order_number") or "")[:128],
         "origin_sale_price_mxn": float(row.get("main_order_origin_sale_price") or 0),
         "seller_discount_mxn": float(row.get("seller_discount_total") or 0),
         "net_sales_mxn": float(row.get("net_sales_mxn") or 0),
@@ -1055,6 +1089,9 @@ def bulk_upsert_profit_orders(rows: list[dict[str, Any]]) -> int:
     }
     to_create: list[ProfitOrder] = []
     to_update: list[ProfitOrder] = []
+    has_outbound_order_number = any(
+        f.name == "outbound_order_number" for f in ProfitOrder._meta.get_fields()
+    )
     update_fields = [
         "seller_sku",
         "local_sku",
@@ -1090,9 +1127,13 @@ def bulk_upsert_profit_orders(rows: list[dict[str, Any]]) -> int:
         "computed_at",
         "updated_at",
     ]
+    if has_outbound_order_number:
+        update_fields.insert(update_fields.index("langex_pack_state"), "outbound_order_number")
     for r in rows:
         key = (r["shop_id"], r["order_id"])
         payload = {**r, "computed_at": now, "updated_at": now}
+        if not has_outbound_order_number:
+            payload.pop("outbound_order_number", None)
         obj = existing.get(key)
         if obj is None:
             to_create.append(ProfitOrder(**payload))

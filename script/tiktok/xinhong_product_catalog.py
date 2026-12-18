@@ -1,15 +1,14 @@
-"""芯宏 OMS 商品主数据（产品管理同步）。"""
+"""芯宏商品主数据（产品管理同步）：WMS Open API，不依赖网页 JWT。"""
 
 from __future__ import annotations
 
 import json
 from typing import Any
 
-from xinhong_outbound import WAREHOUSE_LABEL, _oms_post_json
+from xinhong_open_api import load_xinhong_credential, wms_post
+from xinhong_outbound import WAREHOUSE_LABEL
 
-PRODUCT_LIST_URL = (
-    "https://oms.xhsnw.com/api/product/ReceptionApi/ProductSku/getProductList"
-)
+PRODUCT_LIST_PATH = "/v2/scmproduct/getProductList"
 DEFAULT_PAGE_SIZE = 100
 
 
@@ -60,17 +59,10 @@ def fetch_xinhong_product_page(
     size: int = DEFAULT_PAGE_SIZE,
     sku_value: str = "",
 ) -> tuple[list[dict[str, Any]], int]:
-    payload = {
-        "sku_key": "customer_sku" if sku_value else "sku",
-        "measure_source": "",
-        "sku_value": sku_value or "",
-        "name_key": "name_cn",
-        "name_value": "",
-        "is_new": "",
-        "current": int(current),
-        "size": int(size),
-    }
-    result = _oms_post_json(PRODUCT_LIST_URL, payload)
+    payload: dict[str, Any] = {"current": int(current), "size": int(size)}
+    if sku_value:
+        payload["customer_sku"] = sku_value
+    result = wms_post(PRODUCT_LIST_PATH, payload, load_xinhong_credential())
     data = result.get("data") or {}
     rows = list(data.get("list") or data.get("records") or [])
     try:

@@ -1783,8 +1783,8 @@ def notify_pending_replenish_new_skus(
     lines = [
         "【防超卖·待补货】清单新增未执行 SKU",
         f"本次新增 SKU 总数：{int(new_total)}",
-        f"· 可执行补货（原蓝舸库存为 0）：{int(new_eligible)}",
-        f"· 暂不可执行（原蓝舸库存不为 0）：{int(new_ineligible)}",
+        f"· 可执行补货（标记库存≥原蓝舸×倍数）：{int(new_eligible)}",
+        f"· 暂不可执行（涨幅未达倍数）：{int(new_ineligible)}",
     ]
     if list_not_executed_total is not None:
         lines.append("")

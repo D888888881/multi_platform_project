@@ -102,7 +102,12 @@ def match_local_sku(
     from oversell_app.models import ShopListingSku
 
     from .link_guard import local_sku_same_community
-    from .sku_naming import naming_base_candidates, parse_seller_sku
+    from .sku_naming import (
+        has_seller_mark_prefix,
+        naming_base_candidates,
+        parse_seller_sku,
+        strip_seller_mark_prefix,
+    )
 
     seller = str(seller_sku or "").strip()
     shop = str(shop_id or "").strip()
@@ -110,6 +115,8 @@ def match_local_sku(
         return "", ShopListingSku.MATCH_UNMATCHED, False
 
     mapped = str(seller_map.get((shop, seller)) or "").strip()
+    if mapped and has_seller_mark_prefix(mapped):
+        mapped = strip_seller_mark_prefix(mapped)
 
     parsed = parse_seller_sku(seller)
     candidates: list[str] = []
@@ -123,14 +130,23 @@ def match_local_sku(
 
     named_owner = ""
     for c in candidates:
+        # 跳过仍带（A）/(G) 的脏候选，优先干净本地 SKU
+        if has_seller_mark_prefix(c):
+            continue
         if c in known_locals:
             named_owner = c
             break
-    if not named_owner and seller in known_locals:
+    if not named_owner:
+        for raw in (seller, parsed.body or seller):
+            clean = strip_seller_mark_prefix(str(raw or "").strip())
+            if clean and not has_seller_mark_prefix(clean) and clean in known_locals:
+                named_owner = clean
+                break
+    if not named_owner and seller in known_locals and not has_seller_mark_prefix(seller):
         named_owner = seller
     if not named_owner:
         body = parsed.body or seller
-        if body in known_locals:
+        if body in known_locals and not has_seller_mark_prefix(body):
             named_owner = body
 
     if named_owner and mapped and named_owner != mapped:
@@ -151,9 +167,21 @@ def match_local_sku(
 def _load_known_locals() -> set[str]:
     from oversell_app.models import SkuAliasMember, StockSnapshot
 
+    from .sku_naming import has_seller_mark_prefix, strip_seller_mark_prefix
+
     known = set(StockSnapshot.objects.values_list("local_sku", flat=True))
     known.update(SkuAliasMember.objects.values_list("local_sku", flat=True))
-    return {str(x).strip() for x in known if str(x).strip()}
+    out: set[str] = set()
+    for x in known:
+        raw = str(x or "").strip()
+        if not raw:
+            continue
+        clean = strip_seller_mark_prefix(raw)
+        if clean and not has_seller_mark_prefix(clean):
+            out.add(clean)
+        elif not has_seller_mark_prefix(raw):
+            out.add(raw)
+    return out
 
 
 def _load_seller_map(shop_ids: list[str] | None = None) -> dict[tuple[str, str], str]:

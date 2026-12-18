@@ -16,6 +16,7 @@ RULE_KEYS: tuple[str, ...] = (
     "BUDGET_BREACH_COOLDOWN_SECONDS",
     "STOCK_SAFETY_BUFFER_UNITS",
     "STOCK_SAFETY_BUFFER_DAYS",
+    "REPLENISH_ELIGIBLE_RATIO",
     "ALERT_COOLDOWN_SECONDS",
     "WEIGHT_3D",
     "WEIGHT_7D",
@@ -32,6 +33,8 @@ RULE_KEYS: tuple[str, ...] = (
     "LISTING_V_WEIGHT_3D",
     "LISTING_V_WEIGHT_7D",
     "ALLOCATE_KEEP_TOP",
+    "ALLOCATE_RESERVE_UNITS",
+    "ALLOCATE_RESERVE_DAYS",
     "HOT_WARN_DAYS",
     "HOT_STRONG_DAYS",
     "HOT_EMERGENCY_DAYS",
@@ -115,6 +118,16 @@ FIELD_META: list[dict[str, Any]] = [
         "type": "number",
         "min": 0,
         "max": 30,
+    },
+    {
+        "key": "REPLENISH_ELIGIBLE_RATIO",
+        "group": "runtime",
+        "group_label": "运行开关",
+        "label": "待补货可执行倍数",
+        "hint": "标记时库存 ≥ 原蓝舸×该倍数才可执行补货，默认 2.1；推送量仍为 to−from",
+        "type": "number",
+        "min": 1,
+        "max": 20,
     },
     {
         "key": "ALERT_COOLDOWN_SECONDS",
@@ -275,6 +288,26 @@ FIELD_META: list[dict[str, Any]] = [
         "type": "int",
         "min": 1,
         "max": 20,
+    },
+    {
+        "key": "ALLOCATE_RESERVE_UNITS",
+        "group": "listing_alloc",
+        "group_label": "链接分配日销（仅 TopN）",
+        "label": "分配预留件数",
+        "hint": "链接实写前至少预留件数；最终预留=max(件数, ceil(V×天数))，默认 3",
+        "type": "number",
+        "min": 0,
+        "max": 1000,
+    },
+    {
+        "key": "ALLOCATE_RESERVE_DAYS",
+        "group": "listing_alloc",
+        "group_label": "链接分配日销（仅 TopN）",
+        "label": "分配预留天数",
+        "hint": "按 SKU 日销 V 预留天数；默认 0.3。可分配=0 时全链接调零",
+        "type": "number",
+        "min": 0,
+        "max": 30,
     },
     {
         "key": "HOT_WARN_DAYS",
@@ -718,8 +751,10 @@ def public_payload() -> dict[str, Any]:
         "logic_summary": (
             "SKU 标签/可卖天数用 3/7/14 加权日销；"
             "跨店 TopN 分配用链接 3/7 日销比例分蓝舸真库存；"
+            "分配前预留 max(件数, ceil(V×天数))，可分配为 0 则全链接调零；"
             "写入真库存后记可卖预算，到货补货累加；出单超过预算或空仓仍出单则紧急全关；"
-            "蓝舸补货仅门户「刷新库存」勾选推送，轮询不自动加库存；"
+            "蓝舸补货仅门户待补货清单执行；可执行条件为标记库存≥原蓝舸×倍数（默认 2.1）；"
+            "轮询不自动加库存；"
             "自动调库存 + DRY_RUN 开关；"
             "运营在个人中心配置飞书匹配名；超管可额外抄送名单；"
             "通讯录可自动按小时刷新，也可手动立即刷新；"

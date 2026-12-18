@@ -4,9 +4,9 @@ import { RouterLink } from 'vue-router'
 import EChart from '../../components/EChart.vue'
 import type { EChartsCoreOption } from 'echarts/core'
 import { api, type SupplyDashboardData, type TagDimensionRow } from '../../api/client'
+import { toast } from '../../composables/toast'
 
 const loading = ref(true)
-const error = ref<string | null>(null)
 const data = ref<SupplyDashboardData | null>(null)
 
 function fmtMoney(n: number | null | undefined) {
@@ -38,11 +38,10 @@ function tagRows(map: Record<string, TagDimensionRow> | undefined, order?: strin
 
 async function load() {
   loading.value = true
-  error.value = null
   try {
     data.value = await api.supplyDashboard()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -188,7 +187,6 @@ onMounted(() => void load())
       <div class="hero-glow" aria-hidden="true" />
     </header>
 
-    <p v-if="error" class="err">{{ error }}</p>
 
     <div v-if="loading && !data" class="skeleton">
       <div v-for="n in 4" :key="n" class="sk-card" />

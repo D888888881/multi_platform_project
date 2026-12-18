@@ -2,12 +2,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, RouterLink } from 'vue-router'
 import { api, ApiRequestError, type Sku360Data } from '../../api/client'
+import { toast } from '../../composables/toast'
 
 const route = useRoute()
 const q = ref(String(route.query.q || route.query.local_sku || ''))
 const qDraft = ref(q.value)
 const loading = ref(false)
-const error = ref<string | null>(null)
+const loadFailed = ref(false)
 const data = ref<Sku360Data | null>(null)
 
 const metrics = computed(() => data.value?.metrics)
@@ -17,20 +18,23 @@ async function load() {
   const sku = q.value.trim()
   if (!sku) {
     data.value = null
+    loadFailed.value = false
     return
   }
   loading.value = true
-  error.value = null
+  loadFailed.value = false
   try {
     data.value = await api.sku360(sku)
   } catch (e) {
-    error.value =
+    toast.err(
       e instanceof ApiRequestError
         ? e.message
         : e instanceof Error
           ? e.message
-          : '加载失败'
+          : '加载失败',
+    )
     data.value = null
+    loadFailed.value = true
   } finally {
     loading.value = false
   }
@@ -98,8 +102,7 @@ onMounted(() => {
       <button type="submit" class="btn btn-sm btn-primary" :disabled="loading">查询</button>
     </form>
 
-    <p v-if="error" class="err">{{ error }}</p>
-    <p v-else-if="!loading && q && !data" class="hint">未找到该 SKU，或不在产品信息/产品管理白名单内</p>
+    <p v-if="!loading && q && !data && !loadFailed" class="hint">未找到该 SKU，或不在产品信息/产品管理白名单内</p>
     <div v-if="loading" class="skeleton">
       <div v-for="n in 4" :key="n" class="sk-card" />
     </div>

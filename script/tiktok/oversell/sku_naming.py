@@ -8,8 +8,8 @@ from dataclasses import dataclass
 # 公共店运营前缀：YY + 姓名缩写 + -
 _OP_PREFIX_RE = re.compile(r"^YY[A-Z]{2,}-", re.IGNORECASE)
 
-# 卖家侧标记前缀（非蓝舸本地 SKU）：半角/全角 (G)
-_SELLER_MARK_PREFIX_RE = re.compile(r"^[\(（]G[\)）]", re.IGNORECASE)
+# 卖家侧字母标记前缀（非蓝舸本地 SKU）：半角/全角 (A)/(G)/(F)…
+_SELLER_MARK_PREFIX_RE = re.compile(r"^[\(（]([A-Za-z])[\)）]")
 
 # 组合：ZH-(A+B+C) 可选 --kN（无 pcs 后缀的严格形态）
 _COMBO_RE = re.compile(
@@ -75,11 +75,21 @@ def strip_operator_prefix(seller_sku: str) -> str:
 
 
 def strip_seller_mark_prefix(sku: str) -> str:
-    """去掉卖家侧 (G)/（G）标记；蓝舸本地 SKU 不会带此前缀。"""
+    """去掉卖家侧 (A)/(G)/（F）等字母标记（可叠多层）；蓝舸本地 SKU 不会带此前缀。"""
     s = str(sku or "").strip()
     if not s:
         return ""
-    return _SELLER_MARK_PREFIX_RE.sub("", s, count=1).strip()
+    while True:
+        nxt = _SELLER_MARK_PREFIX_RE.sub("", s, count=1).strip()
+        if nxt == s:
+            return s
+        s = nxt
+
+
+def extract_seller_mark_letter(sku: str) -> str:
+    """取首个卖家字母标，如 （A）AFS-… → A；无则空串。"""
+    m = _SELLER_MARK_PREFIX_RE.match(str(sku or "").strip())
+    return (m.group(1) or "").upper() if m else ""
 
 
 def has_seller_mark_prefix(sku: str) -> bool:
@@ -88,16 +98,18 @@ def has_seller_mark_prefix(sku: str) -> bool:
 
 def naming_base_candidates(base: str) -> list[str]:
     """
-    命名还原后的候选「原 SKU」：原文 + 去掉 (G) 标记。
+    命名还原后的候选「原 SKU」：优先去字母标后的干净编码，再回退原文。
     注意：候选仍可能只是卖家自编码，必须再用库存/映射表校验，不能直接当本地 SKU。
     """
     raw = str(base or "").strip()
     if not raw:
         return []
-    out: list[str] = [raw]
+    out: list[str] = []
     stripped = strip_seller_mark_prefix(raw)
-    if stripped and stripped not in out:
+    if stripped:
         out.append(stripped)
+    if raw and raw not in out:
+        out.append(raw)
     return out
 
 

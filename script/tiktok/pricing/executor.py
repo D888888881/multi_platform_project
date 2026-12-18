@@ -44,6 +44,9 @@ def execute_price_update(
     1) 更新 SKU 零售价
     2) 同步进行中秒杀/一口价等固定活动价（可选）
     """
+    from .rule_settings import ensure_runtime_config
+
+    ensure_runtime_config()
     if dry_run is None:
         dry_run = bool(cfg.DRY_RUN)
     if sync_promotion is None:

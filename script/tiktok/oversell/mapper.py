@@ -350,6 +350,7 @@ def _entries_to_tracking_rows(entries: list[dict]) -> list[dict[str, str]]:
                 "tracking_id": tid,
                 "local_sku": local_sku,
                 "source": str(entry.get("source") or "langex"),
+                "warehouse": str(entry.get("warehouse") or ""),
                 "pack_state": str(
                     entry.get("state") or entry.get("pack_state") or ""
                 ).strip(),

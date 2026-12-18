@@ -21,7 +21,11 @@ from oversell_app.models import (
 )
 
 from . import config as sp_cfg
-from .compare import batch_price_flags, classify_links_for_sku
+from oversell.order_portal.sku_compare import (
+    batch_sku_order_price_flags,
+    list_sku_order_price_compare,
+    mexico_today as _mx_today,
+)
 
 
 def _serialize_sync(key: str) -> dict[str, Any]:
@@ -482,18 +486,12 @@ def list_board(
         )
         filtered = [s for s in filtered if s in soon]
 
-    # 高低价筛：仅对候选做 flags（可能较慢；默认筛选不会走这里）
+    # 高低价筛：复用订单信息页当天高低价订单数
     if need_flag_filter and filtered:
-        limit_map_all = {
-            s: (prices[s].selling_price_mxn if s in prices else None) for s in filtered
-        }
-        # 缺价对象补齐
-        missing = [s for s in filtered if s not in prices]
-        if missing:
-            for p in SkuSellingPriceLimit.objects.filter(local_sku__in=missing):
-                prices[p.local_sku] = p
-                limit_map_all[p.local_sku] = p.selling_price_mxn
-        flags_all = batch_price_flags(filtered, limit_map_all, shop_ids=shop_ids)
+        day = _mx_today()
+        flags_all = batch_sku_order_price_flags(
+            filtered, start=day, end=day, shop_ids=shop_ids
+        )
         if has_low in ("1", "true"):
             filtered = [s for s in filtered if flags_all.get(s, {}).get("low_count", 0) > 0]
         if has_high in ("1", "true"):
@@ -526,10 +524,10 @@ def list_board(
     }
     logistics_map = _logistics_summary_map(page_skus)
     list_counts = _listing_counts(page_skus)
-    limit_map = {
-        s: (prices[s].selling_price_mxn if s in prices else None) for s in page_skus
-    }
-    flags = batch_price_flags(page_skus, limit_map, shop_ids=shop_ids)
+    day = _mx_today()
+    flags = batch_sku_order_price_flags(
+        page_skus, start=day, end=day, shop_ids=shop_ids
+    )
 
     today = date.today()
     # 近 7 日键：今天 → 6 天前（与表头从近到远一致）
@@ -709,40 +707,34 @@ def get_price_links(
     *,
     side: str = "low",
     shop_ids: list[str] | None = None,
+    start: str = "",
+    end: str = "",
+    page: int = 1,
+    page_size: int = 50,
 ) -> dict[str, Any]:
+    """链接对比弹窗：直接筛订单信息页同构数据。"""
     sku = (local_sku or "").strip()
     limit_obj = SkuSellingPriceLimit.objects.filter(pk=sku).first()
     limit = limit_obj.selling_price_mxn if limit_obj else None
-    if limit is None:
-        cost = PurchaseHeadwayCost.objects.filter(local_sku=sku).first()
-        # 无限价时仍返回结构
-        _ = cost
-    data = classify_links_for_sku(sku, limit, shop_ids=shop_ids)
-    side_n = (side or "low").strip().lower()
-    if side_n == "high":
-        links = data.get("high") or []
-    elif side_n == "equal":
-        links = data.get("equal") or []
-    else:
-        links = data.get("low") or []
     name = ""
     if limit_obj:
         name = limit_obj.product_name or ""
     if not name:
         c = PurchaseHeadwayCost.objects.filter(local_sku=sku).first()
         name = (c.product_name if c else "") or ""
-    return {
-        "local_sku": sku,
-        "side": side_n,
-        "limit_price_mxn": limit,
-        "product_name": name,
-        "links": links,
-        "low_count": data.get("low_count") or 0,
-        "high_count": data.get("high_count") or 0,
-        "priced_link_count": data.get("priced_link_count") or 0,
-        "lookback_days": data.get("lookback_days"),
-        "note": data.get("note") or "",
-    }
+
+    data = list_sku_order_price_compare(
+        sku,
+        side=side,
+        start=start,
+        end=end,
+        shop_ids=shop_ids,
+        page=page,
+        page_size=page_size,
+    )
+    data["limit_price_mxn"] = limit
+    data["product_name"] = name
+    return data
 
 
 def get_shop_listing_modal(
@@ -957,7 +949,11 @@ def upload_sku_image(
     cost = PurchaseHeadwayCost.objects.filter(local_sku=sku).first()
     if cost is None:
         cost = PurchaseHeadwayCost(local_sku=sku)
+    if cost.image_file and cost.image_file != rel:
+        cost.image_prev_file = cost.image_file
     cost.image_file = rel
+    cost.image_source = "manual"
+    cost.image_updated_at = now
     cost.updated_by = updated_by or "portal"
     cost.updated_at = now
     cost.save()

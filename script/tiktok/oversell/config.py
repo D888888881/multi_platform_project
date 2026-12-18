@@ -57,6 +57,8 @@ AUTO_ADJUST_INVENTORY = False
 AUTO_REPLENISH_INVENTORY = False
 # 补货最小推送量（还原到货量后）；小于此值视为噪声不推
 REPLENISH_MIN_DELTA = 1
+# 待补货可执行：标记时库存 to >= 原蓝舸 from × 倍数（默认 2.1）
+REPLENISH_ELIGIBLE_RATIO = 2.1
 
 # 可卖预算击穿 / 空仓仍出单：紧急全关（实改仍受 DRY_RUN）
 BUDGET_BREACH_DETECT = True
@@ -170,6 +172,10 @@ HOT_EMERGENCY_DAYS = 3.0
 HOT_KEEP_TOP_STRONG = 3
 HOT_KEEP_TOP_EMERGENCY = 3
 ALLOCATE_KEEP_TOP = 3
+# 链接分配安全垫：allocatable = max(0, avail - max(件数, ceil(V×天数)))
+# 可分配为 0 时全链接调零（含 TopN）；组合装按当前 SKU 自己的 avail/V 扣
+ALLOCATE_RESERVE_UNITS = 3
+ALLOCATE_RESERVE_DAYS = 0.3
 
 NORMAL_SOFT_DAYS = 7.0
 NORMAL_STANDARD_DAYS = 5.0

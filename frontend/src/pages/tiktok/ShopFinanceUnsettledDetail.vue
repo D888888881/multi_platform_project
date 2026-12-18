@@ -9,6 +9,7 @@ import {
   type TikTokFinanceUnsettledOrderRow,
 } from '../../api/client'
 import { clampMexicoDateRange, mexicoToday } from '../../time'
+import { toast } from '../../composables/toast'
 
 const route = useRoute()
 const router = useRouter()
@@ -30,7 +31,6 @@ const total = ref(0)
 const hasMore = ref(false)
 const loading = ref(false)
 const exporting = ref(false)
-const error = ref<string | null>(null)
 const warnings = ref<string[]>([])
 
 function fmtMoney(v: number | null | undefined, cur = 'MXN') {
@@ -50,7 +50,6 @@ async function loadDetail() {
   if (!shopId.value) return
   clampRange()
   loading.value = true
-  error.value = null
   try {
     const data = await api.tiktokFinanceUnsettledDetail({
       shop_id: shopId.value,
@@ -68,7 +67,7 @@ async function loadDetail() {
     warnings.value = data.warnings || []
     if (data.reason_options?.length) reasonOptions.value = data.reason_options
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载未结算详情失败'
+    toast.err(e instanceof Error ? e.message : '加载未结算详情失败')
     rows.value = []
   } finally {
     loading.value = false
@@ -79,7 +78,6 @@ async function exportExcel() {
   if (!shopId.value) return
   clampRange()
   exporting.value = true
-  error.value = null
   try {
     const { blob } = await api.tiktokFinanceUnsettledExport({
       shop_id: shopId.value,
@@ -97,7 +95,7 @@ async function exportExcel() {
     a.remove()
     URL.revokeObjectURL(url)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '导出失败'
+    toast.err(e instanceof Error ? e.message : '导出失败')
   } finally {
     exporting.value = false
   }
@@ -123,7 +121,7 @@ onMounted(() => {
     shopId.value = String(route.params.shopId || '').trim()
   }
   if (!shopId.value) {
-    error.value = '缺少店铺参数'
+    toast.err('缺少店铺参数')
     return
   }
   void loadDetail()
@@ -176,7 +174,6 @@ onMounted(() => {
       </div>
     </header>
 
-    <p v-if="error" class="banner-err">{{ error }}</p>
     <p v-for="(w, i) in warnings" :key="i" class="banner-warn">{{ w }}</p>
 
     <section class="panel">

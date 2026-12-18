@@ -1,0 +1,37 @@
+# Python / Django
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+*.sqlite3
+*.db
+
+# Frontend
+node_modules/
+frontend/dist/
+
+# IDE / OS
+.idea/
+.vscode/
+.cursor/
+.DS_Store
+Thumbs.db
+
+# Local runtime / intermediate outputs (not for repo)
+logs/
+media/sku_image_staging/
+script/tiktok/oversell/data/sku_image_candidates.jsonl
+script/tiktok/oversell/data/sku_image_compare.html
+script/tiktok/oversell/data/sku_image_verdicts.json
+script/tiktok/oversell/data/backup_sku_alias_*.json
+
+# Secrets (keep *.example.txt templates tracked)
+.env
+.env.*
+script/tiktok/file/密钥.txt
+script/tiktok/file/芯宏OMS密钥.txt
+
+# Product images: not stored in git (deploy separately)
+media/sku_info_images/
+
+media/finance_settlement/

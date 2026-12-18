@@ -16,6 +16,44 @@ from typing import Any
 from . import config as cfg
 
 
+def replenish_eligible_ratio() -> float:
+    """待补货可执行倍数：to >= from × ratio。"""
+    try:
+        r = float(getattr(cfg, "REPLENISH_ELIGIBLE_RATIO", 2.1) or 2.1)
+    except (TypeError, ValueError):
+        r = 2.1
+    return max(1.0, r)
+
+
+def is_replenish_eligible(from_langex: int | None, to_langex: int | None) -> bool:
+    """
+    可执行补货：标记时库存 ≥ 原蓝舸 × 倍数。
+    from=0 时只要 to≥0 即通过（兼容「从空仓补货」）。
+    """
+    try:
+        fr = int(from_langex if from_langex is not None else 0)
+        to = int(to_langex if to_langex is not None else 0)
+    except (TypeError, ValueError):
+        return False
+    return float(to) >= float(fr) * replenish_eligible_ratio()
+
+
+def replenish_ineligible_note(
+    from_langex: int | None = None,
+    to_langex: int | None = None,
+) -> str:
+    ratio = replenish_eligible_ratio()
+    try:
+        fr = int(from_langex if from_langex is not None else 0)
+        to = int(to_langex if to_langex is not None else 0)
+        need = fr * ratio
+        return (
+            f"涨幅未达 {ratio:g} 倍（{to} < {fr}×{ratio:g}≈{need:g}），不参与补货"
+        )
+    except (TypeError, ValueError):
+        return f"涨幅未达 {ratio:g} 倍，不参与补货"
+
+
 def _pending_replenish_base_qs():
     from oversell_app.models import StockSnapshot
 
@@ -128,7 +166,26 @@ def _pending_eligible_qs(
     attempt_start: str = "",
     attempt_end: str = "",
 ):
-    qs = _pending_replenish_base_qs().filter(pending_replenish_from=0)
+    """to_langex >= from_langex × REPLENISH_ELIGIBLE_RATIO。"""
+    from django.db.models import F, FloatField, Value
+    from django.db.models.functions import Cast, Coalesce
+
+    ratio = replenish_eligible_ratio()
+    qs = (
+        _pending_replenish_base_qs()
+        .annotate(
+            _elig_from=Cast(
+                Coalesce(F("pending_replenish_from"), Value(0)),
+                FloatField(),
+            ),
+            _elig_to=Cast(
+                Coalesce(F("pending_replenish_to"), Value(0)),
+                FloatField(),
+            ),
+        )
+        .annotate(_elig_need=F("_elig_from") * Value(ratio))
+        .filter(_elig_to__gte=F("_elig_need"))
+    )
     qs = _apply_pending_execute_filter(qs, execute_filter)
     qs = _apply_pending_attempt_day_filter(
         qs, attempt_start=attempt_start, attempt_end=attempt_end
@@ -143,7 +200,7 @@ def count_pending_replenish_eligible(
     attempt_start: str = "",
     attempt_end: str = "",
 ) -> int:
-    """原蓝舸库存为 0 的待补 SKU 数量（可执行补货），可叠加 execute_filter / SKU 筛选。"""
+    """涨幅达标的待补 SKU 数量（可执行补货），可叠加 execute_filter / SKU 筛选。"""
     return _pending_eligible_qs(
         q=q,
         execute_filter=execute_filter,
@@ -170,8 +227,10 @@ def list_pending_replenish_executable_skus(
 
 
 def _replenish_eligible_from_snap(snap) -> bool:
-    raw = snap.pending_replenish_from
-    return raw is not None and int(raw) == 0
+    return is_replenish_eligible(
+        getattr(snap, "pending_replenish_from", None),
+        getattr(snap, "pending_replenish_to", None),
+    )
 
 
 def list_pending_replenish_items(
@@ -209,7 +268,9 @@ def list_pending_replenish_items(
                 ),
                 "replenish_eligible": eligible,
                 "replenish_note": (
-                    None if eligible else "原蓝舸库存不为0，不参与补货"
+                    None
+                    if eligible
+                    else replenish_ineligible_note(from_langex, int(s.pending_replenish_to or 0))
                 ),
                 "attempt_status": (s.pending_replenish_attempt_status or None),
                 "attempt_msg": (s.pending_replenish_attempt_msg or None),
@@ -326,7 +387,14 @@ def list_pending_replenish_links(local_sku: str) -> dict[str, Any]:
         "to_langex": int(snap.pending_replenish_to or 0),
         "current_langex": int(snap.langex_avail or 0),
         "replenish_eligible": eligible,
-        "replenish_note": None if eligible else "原蓝舸库存不为0，不参与补货",
+        "replenish_note": (
+            None
+            if eligible
+            else replenish_ineligible_note(
+                int(snap.pending_replenish_from or 0),
+                int(snap.pending_replenish_to or 0),
+            )
+        ),
         "link_count": len(rows),
         "links": rows,
         "incomplete_count": len(incomplete),
@@ -417,7 +485,7 @@ def mark_pending_replenish_from_langex_sync(
             obj.pending_replenish_from = old_langex
             obj.pending_replenish_at = now
             marked += 1
-            if old_langex == 0:
+            if is_replenish_eligible(old_langex, new_avail):
                 new_eligible += 1
             else:
                 new_ineligible += 1
@@ -1920,13 +1988,14 @@ def apply_pending_replenish(
         if not sku or stored_delta <= 0:
             continue
 
-        if pfrom > 0:
+        if not is_replenish_eligible(pfrom, pto):
             skipped.append(
                 {
                     "local_sku": sku,
-                    "reason": "原蓝舸库存不为0，不参与补货",
+                    "reason": replenish_ineligible_note(pfrom, pto),
                     "db_langex": db_cur,
                     "from_langex": pfrom,
+                    "to_langex": pto,
                 }
             )
             continue

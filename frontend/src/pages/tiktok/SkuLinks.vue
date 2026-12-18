@@ -16,6 +16,7 @@ import {
   type ZeroSimulateResult,
   type ZeroSimulateSkuItem,
 } from '../../api/client'
+import { toast } from '../../composables/toast'
 import { useAuth } from '../../stores/auth'
 import { mexicoToday } from '../../time'
 import { SKU_LINKS_TEAM_OPTIONS } from '../../utils/teamOptions'
@@ -47,8 +48,6 @@ const availZeroOnly = ref(false)
 const sortBy = ref('local_sku')
 const teamFilter = ref('')
 const loading = ref(true)
-const error = ref<string | null>(null)
-const actionMsg = ref<string | null>(null)
 const canEdit = ref(false)
 
 const expanded = ref<Record<string, boolean>>({})
@@ -86,7 +85,6 @@ const missingShopsSku = ref('')
 const missingShopsSkuDraft = ref('')
 const missingShopsTeam = ref('')
 const missingShopsLoading = ref(false)
-const missingShopsError = ref<string | null>(null)
 const missingShopsResult = ref<SkuMissingShopsResult | null>(null)
 let missingShopsReqSeq = 0
 
@@ -118,7 +116,6 @@ const pendingAddInvBatchProgress = ref<{
 } | null>(null)
 const pendingAddInvSelected = ref<Record<string, boolean>>({})
 const pendingAddInvQtyDraft = ref<Record<string, number>>({})
-const pendingAddInvLoadError = ref<string | null>(null)
 const pendingAddInvPhase = ref<string | null>(null)
 const pendingAddInvActiveJobId = ref<number | null>(null)
 const pendingAddInvCancelling = ref(false)
@@ -206,12 +203,11 @@ function missingShopsButtonDisabled(g: SkuLinkGroup) {
 async function loadMissingShops(localSku?: string) {
   const sku = String(localSku || missingShopsSkuDraft.value || missingShopsSku.value || '').trim()
   if (!sku) {
-    missingShopsError.value = '请输入本地 SKU'
+    toast.warn('请输入本地 SKU')
     return
   }
   const seq = ++missingShopsReqSeq
   missingShopsLoading.value = true
-  missingShopsError.value = null
   try {
     const data = await api.oversellSkuLinksMissingShops(sku, {
       team: missingShopsTeam.value || undefined,
@@ -226,7 +222,7 @@ async function loadMissingShops(localSku?: string) {
   } catch (e) {
     if (seq !== missingShopsReqSeq) return
     missingShopsResult.value = null
-    missingShopsError.value = e instanceof Error ? e.message : '查询未上架店铺失败'
+    toast.err(e instanceof Error ? e.message : '查询未上架店铺失败')
   } finally {
     if (seq === missingShopsReqSeq) missingShopsLoading.value = false
   }
@@ -239,7 +235,6 @@ function openMissingShopsModal(g: SkuLinkGroup) {
   missingShopsSkuDraft.value = g.local_sku
   missingShopsTeam.value = teamFilter.value
   missingShopsResult.value = null
-  missingShopsError.value = null
   void loadMissingShops(g.local_sku)
 }
 
@@ -332,7 +327,6 @@ async function openPendingAddInvModal() {
   pendingAddInvOpen.value = true
   pendingAddInvDetailSku.value = null
   pendingAddInvDetail.value = null
-  pendingAddInvLoadError.value = null
   try {
     await loadPendingAddInvList()
     const { job } = await api.oversellPendingAddInvJobActive()
@@ -356,10 +350,11 @@ async function openPendingAddInvModal() {
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : '加载待加库存清单失败'
-    pendingAddInvLoadError.value =
+    toast.err(
       msg.includes('404') || msg.includes('HTTP 404')
         ? '接口未找到（HTTP 404）：请重启 Django 后端并执行 migrate oversell_app 0048'
-        : msg
+        : msg,
+    )
   }
 }
 
@@ -367,7 +362,6 @@ function closePendingAddInvModal() {
   pendingAddInvOpen.value = false
   pendingAddInvDetailSku.value = null
   pendingAddInvDetail.value = null
-  pendingAddInvLoadError.value = null
   pendingAddInvProgress.value = null
   pendingAddInvPhase.value = null
   pendingAddInvActiveJobId.value = null
@@ -397,12 +391,11 @@ async function pollPendingAddInvJob(jobId: number) {
         pendingAddInvLastJob.value = job
         if (job.status === 'succeeded') {
           await loadPendingAddInvList()
-          actionMsg.value = job.message || '待加库存清单已完成'
-          pendingAddInvLoadError.value = null
-        } else if (job.status === 'failed') {
-          pendingAddInvLoadError.value = job.error || job.message || '任务失败'
+          toast.ok(job.message || '待加库存清单已完成')
+                } else if (job.status === 'failed') {
+          toast.err(job.error || job.message || '任务失败')
         } else if (job.status === 'cancelled') {
-          actionMsg.value = job.message || '已取消刷新/分析'
+          toast.warn(job.message || '已取消刷新/分析')
         }
         pendingAddInvProgress.value = null
         pendingAddInvPhase.value = null
@@ -414,7 +407,7 @@ async function pollPendingAddInvJob(jobId: number) {
       // retry
     }
   }
-  pendingAddInvLoadError.value = '任务仍在后台执行，请稍后重新打开本弹窗查看进度'
+  toast.warn('任务仍在后台执行，请稍后重新打开本弹窗查看进度')
   return false
 }
 
@@ -424,7 +417,6 @@ async function onScanPendingAddInv() {
   pendingAddInvScanBusy.value = true
   pendingAddInvPhase.value = 'refresh'
   pendingAddInvProgress.value = { pct: 0, text: '提交任务…' }
-  pendingAddInvLoadError.value = null
   try {
     const r = await api.oversellPendingAddInvScan()
     if (!r.enqueued) {
@@ -449,10 +441,11 @@ async function onScanPendingAddInv() {
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : '提交任务失败'
-    pendingAddInvLoadError.value =
+    toast.err(
       msg.includes('404') || msg.includes('HTTP 404')
         ? '接口未找到（HTTP 404）：请重启 Django 后端并执行 migrate'
-        : msg
+        : msg,
+    )
   } finally {
     pendingAddInvScanBusy.value = false
   }
@@ -461,7 +454,6 @@ async function onScanPendingAddInv() {
 async function onCancelPendingAddInv() {
   if (!isSuperAdmin.value || !pendingAddInvActiveJobId.value) return
   pendingAddInvCancelling.value = true
-  pendingAddInvLoadError.value = null
   try {
     const { job, forced } = await api.oversellPendingAddInvJobCancel(
       pendingAddInvActiveJobId.value,
@@ -478,10 +470,10 @@ async function onCancelPendingAddInv() {
       pendingAddInvPhase.value = null
       pendingAddInvActiveJobId.value = null
       pendingAddInvCancelRequested.value = false
-      actionMsg.value = job.message || '已取消'
+      toast.warn(job.message || '已取消')
     }
   } catch (e) {
-    pendingAddInvLoadError.value = e instanceof Error ? e.message : '取消失败'
+    toast.err(e instanceof Error ? e.message : '取消失败')
   } finally {
     pendingAddInvCancelling.value = false
   }
@@ -498,7 +490,7 @@ async function openPendingAddInvDetail(item: PendingAddInvSkuItem) {
         item.suggested_qty_per_link > 0 ? item.suggested_qty_per_link : 100
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载链接详情失败'
+    toast.err(e instanceof Error ? e.message : '加载链接详情失败')
   } finally {
     pendingAddInvDetailLoading.value = false
   }
@@ -519,7 +511,7 @@ async function dismissPendingAddInvSku(item: PendingAddInvSkuItem) {
     )
     if (pendingAddInvDetailSku.value === item.local_sku) closePendingAddInvDetail()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '移除失败'
+    toast.err(e instanceof Error ? e.message : '移除失败')
   }
 }
 
@@ -599,11 +591,12 @@ async function applyPendingAddInvBulkSet(
       quantity: qty,
       source: 'pending_add_inv',
     })
-    actionMsg.value =
+    const tip =
       res.note ||
       `已更新 ${item.local_sku}：${res.success_count}/${res.link_update_count} 条 → ${qty}`
     if (opts?.reloadAfter !== false) {
       removePendingAddInvSkuFromList(item.local_sku)
+      toast.ok(tip)
     }
     return { ok: true as const, res }
   } catch (e) {
@@ -627,7 +620,7 @@ async function onPendingAddInvBatchApply(useAll = false) {
     ? [...pendingAddInvItems.value]
     : pendingAddInvItems.value.filter((x) => pendingAddInvSelected.value[x.local_sku])
   if (!targets.length) {
-    error.value = useAll ? '清单为空' : '请先勾选要执行的 SKU'
+    toast.warn(useAll ? '清单为空' : '请先勾选要执行的 SKU')
     return
   }
   const totalLinks = targets.reduce((n, x) => n + (x.zero_link_count || 0), 0)
@@ -642,7 +635,6 @@ async function onPendingAddInvBatchApply(useAll = false) {
 
   pendingAddInvBatchApplyBusy.value = true
   pendingAddInvBatchProgress.value = { done: 0, total: targets.length, sku: '', ok: 0, fail: 0 }
-  pendingAddInvLoadError.value = null
   let okCount = 0
   let failCount = 0
   const errors: string[] = []
@@ -675,9 +667,15 @@ async function onPendingAddInvBatchApply(useAll = false) {
 
   pendingAddInvBatchApplyBusy.value = false
   pendingAddInvBatchProgress.value = null
-  actionMsg.value = `批量加库存完成：成功 ${okCount}，失败 ${failCount} / ${targets.length} 个 SKU`
+  const batchTip = `批量加库存完成：成功 ${okCount}，失败 ${failCount} / ${targets.length} 个 SKU`
+  if (failCount > 0) {
+    if (okCount > 0) toast.warn(batchTip)
+    else toast.err(batchTip)
+  } else {
+    toast.ok(batchTip)
+  }
   if (errors.length) {
-    pendingAddInvLoadError.value = errors.slice(0, 5).join('\n') + (errors.length > 5 ? '\n…' : '')
+    toast.err(errors.slice(0, 5).join('\n') + (errors.length > 5 ? '\n…' : ''))
   }
 }
 
@@ -692,7 +690,7 @@ async function onPendingAddInvBulkSet(item: PendingAddInvSkuItem) {
   if (!isSuperAdmin.value) return
   const qty = pendingAddInvQtyFor(item)
   if (!Number.isFinite(qty) || qty < 0) {
-    error.value = '请输入 ≥0 的整数库存'
+    toast.warn('请输入 ≥0 的整数库存')
     return
   }
   const ok = window.confirm(
@@ -701,7 +699,7 @@ async function onPendingAddInvBulkSet(item: PendingAddInvSkuItem) {
   if (!ok) return
   const result = await applyPendingAddInvBulkSet(item)
   if (!result.ok) {
-    error.value = result.error
+    toast.err(result.error)
   }
 }
 
@@ -712,11 +710,10 @@ function toggleZeroSimSku(sku: string) {
 async function runZeroSimulate() {
   const text = zeroSimInput.value.trim()
   if (!text) {
-    error.value = '请输入至少一个 local SKU'
+    toast.warn('请输入至少一个 local SKU')
     return
   }
   zeroSimLoading.value = true
-  error.value = null
   zeroSimResult.value = null
   try {
     const data = await api.oversellSkuLinksZeroSimulate({ text })
@@ -733,7 +730,7 @@ async function runZeroSimulate() {
     }
     zeroSimExpanded.value = exp
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '调零演练失败'
+    toast.err(e instanceof Error ? e.message : '调零演练失败')
   } finally {
     zeroSimLoading.value = false
   }
@@ -893,9 +890,6 @@ function buildInvCacheApiParams() {
   return {}
 }
 
-const copyHint = ref<string | null>(null)
-let copyHintTimer: ReturnType<typeof setTimeout> | null = null
-
 async function copyLocalSku(sku: string, ev?: Event) {
   ev?.stopPropagation()
   const text = String(sku || '').trim()
@@ -912,11 +906,7 @@ async function copyLocalSku(sku: string, ev?: Event) {
     document.execCommand('copy')
     document.body.removeChild(ta)
   }
-  copyHint.value = `已复制 ${text}`
-  if (copyHintTimer) clearTimeout(copyHintTimer)
-  copyHintTimer = setTimeout(() => {
-    copyHint.value = null
-  }, 2000)
+  toast.ok(`已复制 ${text}`)
 }
 
 function syncEditQty(groups: SkuLinkGroup[]) {
@@ -939,7 +929,6 @@ function syncEditQty(groups: SkuLinkGroup[]) {
 
 async function loadList(silent = false) {
   if (!silent) loading.value = true
-  error.value = null
   try {
     if (productId.value) {
       const data = await api.oversellSkuLinksByProduct(productId.value, {
@@ -974,7 +963,7 @@ async function loadList(silent = false) {
     canEdit.value = !!data.can_edit
     syncEditQty(data.items)
   } catch (e) {
-    if (!silent) error.value = e instanceof Error ? e.message : '加载失败'
+    if (!silent) toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     if (!silent) loading.value = false
   }
@@ -1090,7 +1079,6 @@ function toggleExpand(g: SkuLinkGroup) {
 
 async function loadLinksForSku(g: SkuLinkGroup) {
   linksLoading.value = { ...linksLoading.value, [g.local_sku]: true }
-  error.value = null
   try {
     const detail = await api.oversellSkuLinksDetail(g.local_sku, {
       team: teamFilter.value || undefined,
@@ -1106,7 +1094,7 @@ async function loadLinksForSku(g: SkuLinkGroup) {
     syncEditQty([g])
     initZeroLinkSelection(g)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载链接失败'
+    toast.err(e instanceof Error ? e.message : '加载链接失败')
   } finally {
     linksLoading.value = { ...linksLoading.value, [g.local_sku]: false }
   }
@@ -1155,11 +1143,10 @@ async function refreshInventoryForSku(
   }
   const links = g.links.filter((lk) => lk.product_id && lk.sku_id && lk.shop_id)
   if (!links.length) {
-    error.value = '该 SKU 没有可刷新的完整链接（缺商品/规格 ID）'
+    toast.warn('该 SKU 没有可刷新的完整链接（缺商品/规格 ID）')
     return
   }
   invLoading.value = { ...invLoading.value, [g.local_sku]: true }
-  error.value = null
   const payloads = links.map((lk) => ({
     shop_id: lk.shop_id,
     product_id: lk.product_id,
@@ -1176,10 +1163,10 @@ async function refreshInventoryForSku(
       totalFetched += res.count
     }
     if (!opts?.silentMsg) {
-      actionMsg.value = `已刷新 ${g.local_sku} 线上库存（${totalFetched}/${payloads.length} 条）`
+      toast.ok(`已刷新 ${g.local_sku} 线上库存（${totalFetched}/${payloads.length} 条）`)
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '刷新线上库存失败'
+    toast.err(e instanceof Error ? e.message : '刷新线上库存失败')
     throw e
   } finally {
     invLoading.value = { ...invLoading.value, [g.local_sku]: false }
@@ -1193,12 +1180,12 @@ async function onBulkSetInventory(g: SkuLinkGroup, ev?: Event) {
   ev?.stopPropagation()
   if (!canEdit.value) return
   if (bulkSetBusy.value || pendingAddInvBulkBusy.value) {
-    error.value = '加库存任务进行中，请勿重复点击'
+    toast.warn('加库存任务进行中，请勿重复点击')
     return
   }
   const qty = Number(bulkQtyDraft.value[g.local_sku])
   if (!Number.isFinite(qty) || qty < 0) {
-    error.value = '请输入 ≥0 的整数库存'
+    toast.warn('请输入 ≥0 的整数库存')
     return
   }
   bulkSetBusy.value = g.local_sku
@@ -1227,25 +1214,25 @@ async function onBulkSetInventory(g: SkuLinkGroup, ev?: Event) {
       `确认将本地 SKU「${g.local_sku}」下【${teamFilterLabel()}】在售可解析链接\n虚拟库存统一设为 ${Math.round(qty)}？\n${countHint}\n（将真实调用 TikTok API）`,
     )
     if (!okConfirm) return
-    error.value = null
-    actionMsg.value = null
     const res = await api.oversellSkuLinksBulkSetInventory({
       local_sku: g.local_sku,
       quantity: Math.round(qty),
       team: teamFilter.value || undefined,
     })
-    actionMsg.value =
+    let tip =
       res.note ||
       `已更新 ${g.local_sku}：${res.success_count}/${res.link_update_count} 条 → ${Math.round(qty)}`
     expanded.value = { ...expanded.value, [g.local_sku]: true }
     try {
       await refreshInventoryForSku(g, { silentMsg: true })
-      actionMsg.value = `${actionMsg.value} · 已同步最新线上库存`
+      tip = `${tip} · 已同步最新线上库存`
+      toast.ok(tip)
     } catch {
-      actionMsg.value = `${actionMsg.value} · 加库存完成，但自动刷新库存失败，请手动点「刷新库存」`
+      tip = `${tip} · 加库存完成，但自动刷新库存失败，请手动点「刷新库存」`
+      toast.warn(tip)
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '一键加库存失败'
+    toast.err(e instanceof Error ? e.message : '一键加库存失败')
   } finally {
     bulkSetBusy.value = null
   }
@@ -1256,11 +1243,11 @@ async function onUpdateOne(g: SkuLinkGroup, lk: SkuLinkItem) {
   const k = linkKey(g, lk)
   const qty = Number(editQty.value[k])
   if (!Number.isFinite(qty) || qty < 0) {
-    error.value = '请输入 ≥0 的整数库存'
+    toast.warn('请输入 ≥0 的整数库存')
     return
   }
   if (!lk.shop_id || !lk.product_id || !lk.sku_id) {
-    error.value = '该链接缺少商品/规格 ID，无法改库存'
+    toast.warn('该链接缺少商品/规格 ID，无法改库存')
     return
   }
   const okConfirm = window.confirm(
@@ -1268,8 +1255,6 @@ async function onUpdateOne(g: SkuLinkGroup, lk: SkuLinkItem) {
   )
   if (!okConfirm) return
   editBusy.value = k
-  error.value = null
-  actionMsg.value = null
   try {
     await api.oversellSkuLinksUpdateInventory({
       shop_id: lk.shop_id,
@@ -1280,9 +1265,9 @@ async function onUpdateOne(g: SkuLinkGroup, lk: SkuLinkItem) {
     lk.inventory = Math.round(qty)
     lk.inventory_fetched_at = new Date().toISOString()
     lk.inventory_error = null
-    actionMsg.value = `已更新 ${lk.seller_sku || lk.sku_id} → ${Math.round(qty)}`
+    toast.ok(`已更新 ${lk.seller_sku || lk.sku_id} → ${Math.round(qty)}`)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '改库存失败'
+    toast.err(e instanceof Error ? e.message : '改库存失败')
   } finally {
     editBusy.value = null
   }
@@ -1297,18 +1282,21 @@ async function applyZeroJobResult(job: {
   const res = (job.result || {}) as Record<string, unknown>
   if (job.status === 'succeeded') {
     const already = Number(res.skipped_already_zero_count || 0)
-    actionMsg.value =
+    let tip =
       job.message ||
       `调零完成：链接 ${res.link_update_count ?? '—'}，成功 ${res.success_count ?? '—'}，已是0跳过 ${already}`
     if (res.truncated) {
-      actionMsg.value += `；注意：已达上限 ${res.limit_skus ?? ''}，可能还有未处理共同体`
+      tip += `；注意：已达上限 ${res.limit_skus ?? ''}，可能还有未处理共同体`
     }
-    if (res.warning) actionMsg.value += `；${res.warning}`
-    error.value = null
+    if (res.warning) tip += `；${res.warning}`
+    if (res.truncated || res.warning) toast.warn(tip)
+    else toast.ok(tip)
     return true
   }
   if (job.status === 'failed' || job.status === 'cancelled') {
-    error.value = job.error || job.message || '调零失败'
+    const tip = job.error || job.message || '调零失败'
+    if (job.status === 'cancelled') toast.warn(tip)
+    else toast.err(tip)
     return false
   }
   return false
@@ -1343,14 +1331,12 @@ async function pollZeroJob(jobId: number) {
   try {
     const { job } = await api.oversellBulkZeroJob(jobId)
     if (job.status === 'queued' || job.status === 'running') {
-      actionMsg.value = `调零仍在后台执行（#${jobId}，${Math.round(job.progress_pct || 0)}%）。可离开本页，稍后回来会自动显示进度。`
-      error.value = null
+      toast.warn(`调零仍在后台执行（#${jobId}，${Math.round(job.progress_pct || 0)}%）。可离开本页，稍后回来会自动显示进度。`)
       return false
     }
     return await applyZeroJobResult(job)
   } catch {
-    actionMsg.value = `调零任务 #${jobId} 仍可能在后台执行，请稍后刷新本页查看结果。`
-    error.value = null
+    toast.warn(`调零任务 #${jobId} 仍可能在后台执行，请稍后刷新本页查看结果。`)
     return false
   }
 }
@@ -1381,7 +1367,7 @@ async function onZeroOne(g: SkuLinkGroup, ev?: Event) {
   ev?.stopPropagation()
   if (!canEdit.value) return
   if (!canZeroSku(g)) {
-    error.value = `该共同体库存合计>${ZERO_ONE_AVAIL_MAX}，已禁止调零（白名单 SKU 除外）`
+    toast.warn(`该共同体库存合计>${ZERO_ONE_AVAIL_MAX}，已禁止调零（白名单 SKU 除外）`)
     return
   }
   if (!g.links_loaded) {
@@ -1389,7 +1375,7 @@ async function onZeroOne(g: SkuLinkGroup, ev?: Event) {
   }
   const picked = selectedZeroLinks(g)
   if (!picked.length) {
-    error.value = '请至少勾选一条含完整商品/规格 ID 的链接'
+    toast.warn('请至少勾选一条含完整商品/规格 ID 的链接')
     return
   }
   let preview: Awaited<ReturnType<typeof api.oversellSkuLinksPlanPreview>> | null = null
@@ -1418,8 +1404,6 @@ async function onZeroOne(g: SkuLinkGroup, ev?: Event) {
   if (!okConfirm) return
   zeroOneBusy.value = g.local_sku
   zeroBusy.value = true
-  error.value = null
-  actionMsg.value = null
   zeroProgress.value = { pct: 0, text: '已提交…' }
   try {
     const r = await api.oversellSkuLinksZeroOne(
@@ -1444,7 +1428,7 @@ async function onZeroOne(g: SkuLinkGroup, ev?: Event) {
       }
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '单 SKU 调零失败'
+    toast.err(e instanceof Error ? e.message : '单 SKU 调零失败')
   } finally {
     zeroOneBusy.value = null
     zeroBusy.value = false
@@ -1459,8 +1443,6 @@ async function onZeroEmpty() {
   )
   if (!okConfirm) return
   zeroBusy.value = true
-  error.value = null
-  actionMsg.value = null
   zeroProgress.value = { pct: 0, text: '已提交…' }
   try {
     const r = await api.oversellSkuLinksZeroEmpty()
@@ -1473,7 +1455,7 @@ async function onZeroEmpty() {
       if (ok) await loadList(true)
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '一键调零失败'
+    toast.err(e instanceof Error ? e.message : '一键调零失败')
   } finally {
     zeroBusy.value = false
     zeroProgress.value = null
@@ -1576,9 +1558,6 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <div v-if="error" class="banner-error" role="alert">{{ error }}</div>
-    <p v-if="copyHint" class="banner-ok">{{ copyHint }}</p>
-    <p v-if="actionMsg" class="banner-ok">{{ actionMsg }}</p>
     <p v-if="zeroProgress" class="banner-ok muted">{{ zeroProgress.text }}</p>
 
     <section class="toolbar panel fade-up">
@@ -2219,10 +2198,6 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <div v-if="missingShopsError" class="banner-error" role="alert">
-            {{ missingShopsError }}
-          </div>
-
           <div v-if="missingShopsResult" class="missing-shops-summary">
             <span class="mono">{{ missingShopsResult.local_sku }}</span>
             <span>绑定 {{ missingShopsResult.bound_shop_count }}</span>
@@ -2296,10 +2271,6 @@ onUnmounted(() => {
         </header>
 
         <div class="zero-sim-body">
-          <div v-if="pendingAddInvLoadError" class="banner-error" role="alert">
-            {{ pendingAddInvLoadError }}
-          </div>
-
           <div class="zero-sim-actions pending-add-inv-toolbar">
             <button
               type="button"
@@ -2366,7 +2337,7 @@ onUnmounted(() => {
               已刷新 {{ pendingAddInvSummary.refresh.links_refreshed }} 条链接
             </span>
           </div>
-          <p v-else-if="!pendingAddInvScanBusy && !pendingAddInvLoadError" class="muted">
+          <p v-else-if="!pendingAddInvScanBusy" class="muted">
             尚未加载。点击上方按钮：先刷新有库存 SKU 的线上库存，再生成清单（后台异步，带进度条）。
           </p>
 

@@ -32,10 +32,28 @@ _catalog_tag_map: dict[str, str] | None = None
 _product_manage_sku_set: set[str] | None = None
 _product_manage_sku_ci: dict[str, str] | None = None
 
+# 多进程（web / celery / 脚本）各持一份内存缓存，别处改了产品信息后本进程需自行过期
+_WHITELIST_CACHE_TTL_SEC = 60.0
+_cache_loaded_at: dict[str, float] = {}
+
+
+def _cache_fresh(name: str) -> bool:
+    import time
+
+    at = _cache_loaded_at.get(name)
+    return at is not None and (time.monotonic() - at) < _WHITELIST_CACHE_TTL_SEC
+
+
+def _cache_mark(name: str) -> None:
+    import time
+
+    _cache_loaded_at[name] = time.monotonic()
+
 
 def invalidate_cost_cache() -> None:
     global _maps_cache, _catalog_sku_set, _catalog_sku_ci, _catalog_tag_map
     global _product_manage_sku_set, _product_manage_sku_ci
+    _cache_loaded_at.clear()
     _maps_cache = None
     _catalog_sku_set = None
     _catalog_sku_ci = None
@@ -295,7 +313,7 @@ def load_price_maps(*, use_cache: bool = True) -> tuple[dict[str, float], dict[s
 def load_catalog_local_sku_set(*, use_cache: bool = True) -> set[str]:
     """毛利配置「产品信息」Tab 全部 local_sku（货盘白名单）。"""
     global _catalog_sku_set, _catalog_sku_ci
-    if use_cache and _catalog_sku_set is not None:
+    if use_cache and _catalog_sku_set is not None and _cache_fresh("catalog_sku"):
         return set(_catalog_sku_set)
 
     skus: set[str] = set()
@@ -331,6 +349,7 @@ def load_catalog_local_sku_set(*, use_cache: bool = True) -> set[str]:
     if use_cache:
         _catalog_sku_set = set(skus)
         _catalog_sku_ci = dict(ci)
+        _cache_mark("catalog_sku")
     return set(skus)
 
 
@@ -377,7 +396,7 @@ def invalidate_product_manage_cache() -> None:
 def load_product_manage_sku_set(*, use_cache: bool = True) -> set[str]:
     """毛利配置「产品管理」Tab 全部 local_sku（多仓主数据）。"""
     global _product_manage_sku_set, _product_manage_sku_ci
-    if use_cache and _product_manage_sku_set is not None:
+    if use_cache and _product_manage_sku_set is not None and _cache_fresh("pm_sku"):
         return set(_product_manage_sku_set)
 
     skus: set[str] = set()
@@ -402,6 +421,7 @@ def load_product_manage_sku_set(*, use_cache: bool = True) -> set[str]:
     if use_cache:
         _product_manage_sku_set = set(skus)
         _product_manage_sku_ci = dict(ci)
+        _cache_mark("pm_sku")
     return set(skus)
 
 
@@ -471,7 +491,7 @@ def _norm_product_tag(raw: str | None) -> str:
 def load_catalog_product_tag_map(*, use_cache: bool = True) -> dict[str, str]:
     """local_sku → 产品标签（毛利配置 / 产品信息）。"""
     global _catalog_tag_map
-    if use_cache and _catalog_tag_map is not None:
+    if use_cache and _catalog_tag_map is not None and _cache_fresh("catalog_tag"):
         return dict(_catalog_tag_map)
 
     tags: dict[str, str] = {}
@@ -494,6 +514,7 @@ def load_catalog_product_tag_map(*, use_cache: bool = True) -> dict[str, str]:
 
     if use_cache:
         _catalog_tag_map = dict(tags)
+        _cache_mark("catalog_tag")
     return dict(tags)
 
 

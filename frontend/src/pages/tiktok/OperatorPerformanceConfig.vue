@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { api, type OperatorPerformanceConfigRow } from '../../api/client'
 import { useAuth } from '../../stores/auth'
 import { mexicoToday } from '../../time'
+import { toast } from '../../composables/toast'
 
 const { isSuperAdmin, isTeamAdmin, currentUser } = useAuth()
 const allowed = computed(() => isSuperAdmin.value || isTeamAdmin.value)
@@ -18,22 +19,18 @@ const scopeHint = computed(() => {
 
 const loading = ref(false)
 const saving = ref(false)
-const error = ref<string | null>(null)
-const msg = ref<string | null>(null)
 const period = ref(mexicoToday().slice(0, 7))
 const items = ref<OperatorPerformanceConfigRow[]>([])
 
 async function load() {
   if (!allowed.value) return
   loading.value = true
-  error.value = null
-  msg.value = null
   try {
     const data = await api.operatorPerformanceConfigGet(period.value)
     period.value = data.period
     items.value = data.items.map((r) => ({ ...r }))
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -42,8 +39,6 @@ async function load() {
 async function save() {
   if (!allowed.value) return
   saving.value = true
-  error.value = null
-  msg.value = null
   try {
     const data = await api.operatorPerformanceConfigSave({
       period: period.value,
@@ -55,10 +50,10 @@ async function save() {
         note: r.note || '',
       })),
     })
-    msg.value = `已保存 ${data.saved} 条目标（${data.period}）`
+    toast.ok(`已保存 ${data.saved} 条目标（${data.period}）`)
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '保存失败'
+    toast.err(e instanceof Error ? e.message : '保存失败')
   } finally {
     saving.value = false
   }
@@ -93,8 +88,6 @@ onMounted(() => { void load() })
     <p v-if="!allowed" class="banner-warn">
       仅超级管理员、财务或团队管理员可编辑运营业绩目标。若权限已变更，请重新登录后再试。
     </p>
-    <p v-if="error" class="banner-err">{{ error }}</p>
-    <p v-if="msg" class="banner-ok">{{ msg }}</p>
 
     <div v-if="allowed" class="table-wrap">
       <table class="data-table">
@@ -163,15 +156,13 @@ onMounted(() => { void load() })
   border-radius: 8px;
   border: 1px solid rgba(0, 0, 0, 0.12);
 }
-.banner-warn, .banner-err, .banner-ok {
+.banner-warn {
   padding: 10px 14px;
   border-radius: 10px;
   font-size: 13px;
   margin-bottom: 12px;
 }
 .banner-warn { background: #fff8eb; border: 1px solid rgba(255, 159, 10, 0.35); color: #7a5a00; }
-.banner-err { background: #fff2f2; border: 1px solid rgba(255, 59, 48, 0.35); color: #a01000; }
-.banner-ok { background: #edfbf3; border: 1px solid rgba(52, 199, 89, 0.35); color: #0a5c28; }
 .table-wrap {
   background: #fff;
   border-radius: 14px;

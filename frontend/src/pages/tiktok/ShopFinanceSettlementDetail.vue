@@ -7,6 +7,7 @@ import {
   type FinanceSettlementExportJob,
   type FinanceSettlementOrderRow,
 } from '../../api/client'
+import { toast } from '../../composables/toast'
 
 const route = useRoute()
 const router = useRouter()
@@ -22,7 +23,6 @@ const loading = ref(false)
 const exporting = ref(false)
 const forceRefreshing = ref(false)
 const cancelling = ref(false)
-const error = ref<string | null>(null)
 
 const jobActive = computed(() => {
   const s = job.value?.status
@@ -64,7 +64,6 @@ function formatTime(iso: string | null | undefined) {
 async function loadJob() {
   if (!jobId.value) return
   loading.value = true
-  error.value = null
   try {
     const data = await api.tiktokFinanceSettlementJobPreview({
       job_id: jobId.value,
@@ -84,7 +83,7 @@ async function loadJob() {
         // ignore
       }
     }
-    error.value = e instanceof Error ? e.message : '加载详情失败'
+    toast.err(e instanceof Error ? e.message : '加载详情失败')
     rows.value = []
   } finally {
     loading.value = false
@@ -94,7 +93,6 @@ async function loadJob() {
 async function downloadExcel() {
   if (!jobId.value) return
   exporting.value = true
-  error.value = null
   try {
     const { blob, filename } = await api.tiktokFinanceSettlementJobDownload(jobId.value)
     const url = URL.createObjectURL(blob)
@@ -106,7 +104,7 @@ async function downloadExcel() {
     a.remove()
     URL.revokeObjectURL(url)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '下载失败'
+    toast.err(e instanceof Error ? e.message : '下载失败')
   } finally {
     exporting.value = false
   }
@@ -119,12 +117,11 @@ function goBack() {
 async function cancelJob() {
   if (!jobId.value || !jobActive.value) return
   cancelling.value = true
-  error.value = null
   try {
     const data = await api.tiktokFinanceSettlementJobCancel(jobId.value)
     job.value = data.job
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '取消失败'
+    toast.err(e instanceof Error ? e.message : '取消失败')
   } finally {
     cancelling.value = false
   }
@@ -133,7 +130,6 @@ async function cancelJob() {
 async function forceReExport() {
   if (!job.value) return
   forceRefreshing.value = true
-  error.value = null
   try {
     await api.tiktokFinanceSettlementJobsCreate({
       settle_start: job.value.settle_start,
@@ -144,7 +140,7 @@ async function forceReExport() {
     })
     router.push({ name: 'tiktok-finance' })
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '强制重拉失败'
+    toast.err(e instanceof Error ? e.message : '强制重拉失败')
   } finally {
     forceRefreshing.value = false
   }
@@ -157,7 +153,7 @@ watch(page, () => {
 onMounted(() => {
   jobId.value = Number(route.params.jobId)
   if (!jobId.value) {
-    error.value = '无效的任务 ID'
+    toast.err('无效的任务 ID')
     return
   }
   void loadJob()
@@ -204,8 +200,6 @@ onMounted(() => {
         </button>
       </div>
     </header>
-
-    <p v-if="error" class="banner-err">{{ error }}</p>
 
     <section v-if="job" class="meta-grid">
       <div class="meta-card">

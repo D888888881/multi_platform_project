@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import Pagination from '../../components/Pagination.vue'
 import MexicoClock from '../../components/MexicoClock.vue'
 import DateRangePicker from '../../components/DateRangePicker.vue'
@@ -16,6 +17,7 @@ import {
   type ProfitOrderRow,
   type ProfitSummary,
 } from '../../api/client'
+import { toast } from '../../composables/toast'
 import { useShop } from '../../stores/shop'
 import { useAuth } from '../../stores/auth'
 import {
@@ -29,9 +31,19 @@ import {
 import { formatTkOrderStatus, TK_STATUS_FILTER_OPTIONS } from '../../utils/tkOrderStatus'
 import { TEAM_OPTIONS } from '../../utils/teamOptions'
 
+const router = useRouter()
 const { currentShopId, shops, loadShops } = useShop()
 const { canViewAllShops, isSuperAdmin, isFinance } = useAuth()
 const canEditFormula = computed(() => isSuperAdmin.value || isFinance.value)
+
+function openOrderDetail(_shopId: string | undefined | null, orderId: string) {
+  const oid = String(orderId || '').trim()
+  if (!oid) return
+  void router.push({
+    name: 'tiktok-orders',
+    query: { q: oid },
+  })
+}
 
 const range = defaultDateRange(14)
 const start = ref(range.start)
@@ -133,9 +145,6 @@ const merging = ref(false)
 /** 列表行操作：合并明细 / 合并 Excel */
 const runAction = ref<{ type: 'detail' | 'export'; key: string } | null>(null)
 const actionHint = ref<string | null>(null)
-const error = ref<string | null>(null)
-const recomputeMsg = ref<string | null>(null)
-let recomputeMsgTimer: ReturnType<typeof setTimeout> | null = null
 const activeJob = ref<ProfitJob | null>(null)
 /** 最近一次全店并发任务（用于手动下载合并 Excel，避免浏览器拦截异步自动下载） */
 const recentMultiJob = ref<{
@@ -261,7 +270,7 @@ function closeFormulaModal() {
 async function refreshExchangeRate() {
   if (!canEditFormula.value) {
     formulaError.value = '仅超管或财务可更新汇率'
-    showOkMsg('仅超管或财务可更新汇率')
+    toast.warn('仅超管或财务可更新汇率')
     return
   }
   formulaRefreshingFx.value = true
@@ -277,7 +286,7 @@ async function refreshExchangeRate() {
   } catch (e) {
     const msg = e instanceof Error ? e.message : '更新汇率失败'
     formulaError.value = msg
-    showOkMsg(msg)
+    toast.err(msg)
   } finally {
     formulaRefreshingFx.value = false
   }
@@ -317,12 +326,7 @@ async function saveFormula() {
 }
 
 function showOkMsg(text: string, ms = 8000) {
-  recomputeMsg.value = text
-  if (recomputeMsgTimer) clearTimeout(recomputeMsgTimer)
-  recomputeMsgTimer = setTimeout(() => {
-    recomputeMsg.value = null
-    recomputeMsgTimer = null
-  }, ms)
+  toast.ok(text, ms)
 }
 
 const selectedIds = ref<number[]>([])
@@ -444,8 +448,6 @@ async function loadDetail() {
 
 async function loadAll() {
   loading.value = true
-  error.value = null
-  recomputeMsg.value = null
   try {
     await loadShops()
     if (!computeShopId.value) {
@@ -465,7 +467,7 @@ async function loadAll() {
     if (inDetail.value) await loadDetail()
     else await loadRuns()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -533,7 +535,6 @@ async function downloadMergedExcelForJob(
   opts?: { silent?: boolean; retries?: number },
 ) {
   merging.value = true
-  error.value = null
   const retries = opts?.retries ?? 4
   let lastErr: unknown = null
   try {
@@ -562,7 +563,7 @@ async function downloadMergedExcelForJob(
     }
     throw lastErr
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '合并 Excel 下载失败'
+    toast.err(e instanceof Error ? e.message : '合并 Excel 下载失败')
     showOkMsg(
       '全店已算完；若未自动下载，请点下方「下载全店合并 Excel」（浏览器可能拦截长时间任务后的自动下载）',
       12000,
@@ -592,13 +593,12 @@ async function openDetail(run: ProfitComputeRun) {
   actionHint.value = isBatchRun(run)
     ? '正在加载全店合并明细，订单较多时请稍候…'
     : '正在加载店铺毛利明细…'
-  error.value = null
   try {
     if (isBatchRun(run)) {
       const jobId = run.portal_job_id ?? undefined
       const runIds = run.run_ids?.length ? [...run.run_ids] : []
       if (!jobId && runIds.length === 0) {
-        error.value = '无法打开合并明细（缺少任务关联，请刷新列表后重试）'
+        toast.warn('无法打开合并明细（缺少任务关联，请刷新列表后重试）')
         return
       }
       enterMergedDetailShell({
@@ -628,7 +628,7 @@ async function openDetail(run: ProfitComputeRun) {
     await waitForPaint()
     await loadDetail()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载详情失败'
+    toast.err(e instanceof Error ? e.message : '加载详情失败')
   } finally {
     runAction.value = null
     if (!inDetail.value) {
@@ -657,7 +657,6 @@ async function openMergedFromJob(job: ProfitJob) {
   if (!actionHint.value) {
     actionHint.value = '正在加载全店合并明细，订单较多时请稍候…'
   }
-  error.value = null
   enterMergedDetailShell({
     jobId: job.id,
     runIds: [],
@@ -670,7 +669,7 @@ async function openMergedFromJob(job: ProfitJob) {
   try {
     await loadDetail()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载合并明细失败'
+    toast.err(e instanceof Error ? e.message : '加载合并明细失败')
     mergedContext.value = null
     await loadRuns()
   }
@@ -763,7 +762,7 @@ async function onJobTerminal(job: ProfitJob) {
       await loadRuns()
     }
   } else if (job.status === 'cancelled') {
-    showOkMsg(job.message || '计算已取消（已完成店铺结果已保留）')
+    toast.warn(job.message || '计算已取消（已完成店铺结果已保留）')
     if ((job.done_shops || 0) > 1 && (job.total_shops || 0) > 1) {
       await openMergedFromJob(job)
     } else {
@@ -772,7 +771,7 @@ async function onJobTerminal(job: ProfitJob) {
       await loadRuns()
     }
   } else if (job.status === 'failed') {
-    error.value = job.error || job.message || '计算失败'
+    toast.err(job.error || job.message || '计算失败')
     if (job.done_shops > 1 && (job.total_shops || 0) > 1) {
       await openMergedFromJob(job)
     } else if (job.done_shops > 0) {
@@ -797,7 +796,7 @@ async function onCancelJob() {
       showOkMsg('已请求取消；准备出库索引阶段也会尽快停下。若久停 0% 请再点「强制结束」')
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '取消失败'
+    toast.err(e instanceof Error ? e.message : '取消失败')
   } finally {
     cancellingJob.value = false
   }
@@ -824,32 +823,30 @@ async function onQuickCompute(preset: 'today' | 'week' | 'month') {
 async function onRecompute() {
   clampComputeRange()
   if (!start.value || !end.value) {
-    error.value = '请选择开始与结束日期'
+    toast.warn('请选择开始与结束日期')
     return
   }
   if (end.value > mxToday.value) {
-    error.value = `结束日期不能超过墨西哥今日（${mxToday.value}）`
+    toast.warn(`结束日期不能超过墨西哥今日（${mxToday.value}）`)
     return
   }
   if (start.value > end.value) {
-    error.value = '开始日期不能晚于结束日期'
+    toast.warn('开始日期不能晚于结束日期')
     return
   }
   const target = computeShopId.value || currentShopId.value
   if (!target) {
-    error.value = '请选择店铺'
+    toast.warn('请选择店铺')
     return
   }
   if (target === '__all__' && !canComputeAll.value) {
-    error.value = '运营不可计算全部店铺'
+    toast.warn('运营不可计算全部店铺')
     return
   }
   if (jobActive.value) {
-    error.value = '已有计算任务进行中'
+    toast.warn('已有计算任务进行中')
     return
   }
-  error.value = null
-  recomputeMsg.value = null
   recomputing.value = true
   try {
     const body =
@@ -881,15 +878,15 @@ async function onRecompute() {
       if (data?.job) {
         applyJobState(data.job)
         startJobPoll()
-        error.value = e.message || '已有任务进行中'
+        toast.warn(e.message || '已有任务进行中')
       } else {
         recomputing.value = false
-        error.value = e.message || '后台毛利任务占用中，请稍后再试'
+        toast.warn(e.message || '后台毛利任务占用中，请稍后再试')
       }
       return
     }
     recomputing.value = false
-    error.value = e instanceof Error ? e.message : '计算失败'
+    toast.err(e instanceof Error ? e.message : '计算失败')
   }
 }
 
@@ -912,7 +909,6 @@ async function onExport() {
     merging.value = true
     actionHint.value =
       '正在生成全店合并 Excel（店铺多时需要 1～3 分钟，请勿关闭页面）…'
-    error.value = null
     try {
       const blob = await api.profitRunsExportMerge({
         run_ids: mergedContext.value.runIds,
@@ -925,7 +921,7 @@ async function onExport() {
       URL.revokeObjectURL(url)
       showOkMsg(`已导出 ${mergedContext.value.shopCount} 店合并 Excel`)
     } catch (e) {
-      error.value = e instanceof Error ? e.message : '合并导出失败'
+      toast.err(e instanceof Error ? e.message : '合并导出失败')
     } finally {
       merging.value = false
       actionHint.value = null
@@ -955,7 +951,6 @@ function toggleSelectAllPage() {
 
 async function onBatchExport() {
   exporting.value = true
-  error.value = null
   try {
     const blob =
       selectedIds.value.length > 0
@@ -983,7 +978,7 @@ async function onBatchExport() {
         : '已按当前筛选导出计算记录（ZIP）',
     )
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '批量导出失败'
+    toast.err(e instanceof Error ? e.message : '批量导出失败')
   } finally {
     exporting.value = false
   }
@@ -991,11 +986,10 @@ async function onBatchExport() {
 
 async function onMergeExport() {
   if (selectedIds.value.length < 2) {
-    error.value = '请至少勾选 2 条计算记录再合并导出'
+    toast.warn('请至少勾选 2 条计算记录再合并导出')
     return
   }
   merging.value = true
-  error.value = null
   try {
     const blob = await api.profitRunsExportMerge({ run_ids: selectedIds.value })
     const url = URL.createObjectURL(blob)
@@ -1008,7 +1002,7 @@ async function onMergeExport() {
       `已合并导出 ${selectedIds.value.length} 条计算记录为一张 Excel`,
     )
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '合并导出失败'
+    toast.err(e instanceof Error ? e.message : '合并导出失败')
   } finally {
     merging.value = false
   }
@@ -1099,21 +1093,21 @@ watch(
     return
   }
   void loadRuns().catch((e) => {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   })
 })
 
 watch([runPage, runPageSize], () => {
   if (loading.value || inDetail.value) return
   void loadRuns().catch((e) => {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   })
 })
 
 watch([page, pageSize, q, statusFilter, langexPackStateFilter, showInactiveOrders], () => {
   if (loading.value || !inDetail.value) return
   void loadDetail().catch((e) => {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   })
 })
 
@@ -1124,7 +1118,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (recomputeMsgTimer) clearTimeout(recomputeMsgTimer)
   stopJobPoll()
 })
 </script>
@@ -1178,12 +1171,10 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <div v-if="error" class="banner-error fade-up" role="alert">{{ error }}</div>
     <div v-if="actionHint" class="banner-loading fade-up" role="status">
       <span class="banner-loading-spinner" aria-hidden="true"></span>
       {{ actionHint }}
     </div>
-    <div v-if="recomputeMsg" class="banner-ok fade-up" role="status">{{ recomputeMsg }}</div>
 
     <!-- 列表：v-show 避免 v-if 销毁大 DOM 导致点击合并明细后长时间无响应 -->
     <div v-show="!inDetail" class="profit-pane profit-pane-list">
@@ -1697,7 +1688,15 @@ onUnmounted(() => {
                   {{ r.shop_name || r.shop_id || '—' }}
                 </td>
                 <td class="mono">{{ r.create_date || '—' }}</td>
-                <td class="mono">{{ r.order_id }}</td>
+                <td class="mono">
+                  <button
+                    type="button"
+                    class="linkish"
+                    @click="openOrderDetail(r.shop_id || currentShopId, r.order_id)"
+                  >
+                    {{ r.order_id }}
+                  </button>
+                </td>
                 <td class="mono">{{ r.seller_sku || '—' }}</td>
                 <td class="mono">{{ r.local_sku || '—' }}</td>
                 <td>{{ r.qty }}</td>
@@ -2000,5 +1999,15 @@ onUnmounted(() => {
 }
 .pack-state-empty {
   color: var(--muted, #888);
+}
+.linkish {
+  border: 0;
+  background: none;
+  color: #c2410c;
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 </style>

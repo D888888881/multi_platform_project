@@ -92,7 +92,10 @@ def plan_for_row(row: dict[str, Any]) -> ActionPlan | None:
                 message=(
                     f"畅销紧急：可卖 {d_f:.1f} 天≤{cfg.HOT_EMERGENCY_DAYS}，"
                     f"跨店保留 Top{cfg.HOT_KEEP_TOP_EMERGENCY}，"
-                    f"按 3/7 日销比例分配真库存 {avail}，其余调零"
+                    f"按 3/7 日销比例分配真库存（先预留 "
+                    f"max({int(getattr(cfg, 'ALLOCATE_RESERVE_UNITS', 3))}, "
+                    f"ceil(V×{float(getattr(cfg, 'ALLOCATE_RESERVE_DAYS', 0.3))})))，"
+                    f"决策库存 {avail}；预留耗尽则全调零"
                 ),
             )
         if d_f <= cfg.HOT_STRONG_DAYS:
@@ -110,7 +113,10 @@ def plan_for_row(row: dict[str, Any]) -> ActionPlan | None:
                 message=(
                     f"畅销强告警：可卖 {d_f:.1f} 天≤{cfg.HOT_STRONG_DAYS}，"
                     f"跨店保留 Top{cfg.HOT_KEEP_TOP_STRONG}，"
-                    f"按 3/7 日销比例分配真库存 {avail}，其余调零"
+                    f"按 3/7 日销比例分配真库存（先预留 "
+                    f"max({int(getattr(cfg, 'ALLOCATE_RESERVE_UNITS', 3))}, "
+                    f"ceil(V×{float(getattr(cfg, 'ALLOCATE_RESERVE_DAYS', 0.3))})))，"
+                    f"决策库存 {avail}；预留耗尽则全调零"
                 ),
             )
         if d_f <= cfg.HOT_WARN_DAYS:

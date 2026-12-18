@@ -3,13 +3,13 @@ import { onMounted, ref, watch } from 'vue'
 import Pagination from '../../components/Pagination.vue'
 import { api, type InventoryAdjustLogRow } from '../../api/client'
 import { formatBeijingTime } from '../../time'
+import { toast } from '../../composables/toast'
 
 const items = ref<InventoryAdjustLogRow[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
 const loading = ref(true)
-const error = ref<string | null>(null)
 const shops = ref<Array<{ shop_id: string; shop_name: string }>>([])
 
 const shopFilter = ref('')
@@ -23,7 +23,6 @@ const productId = ref('')
 
 async function load() {
   loading.value = true
-  error.value = null
   try {
     const data = await api.adjustmentLogs({
       page: page.value,
@@ -42,7 +41,7 @@ async function load() {
       shops.value = data.shops
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -131,8 +130,6 @@ onMounted(() => {
         {{ loading ? '刷新中…' : '刷新' }}
       </button>
     </header>
-
-    <p v-if="error" class="err banner fade-up">{{ error }}</p>
 
     <section class="panel fade-up fade-up-d1">
       <div class="panel-toolbar">

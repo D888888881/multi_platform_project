@@ -638,7 +638,10 @@ def parse_lingxing_outbound_detail(
     trackings = _tracking_candidates(record)
     if not trackings:
         return []
-    wh = str(record.get("whCode") or warehouse or "").strip() or warehouse
+    # 仓库一律取「领星账号 label」（刘林/刘林二号仓/孙总/美妆2号仓）；
+    # whCode 仅作参考（刘林与刘林二号仓共用 GFXD01，不能用来区分账号）
+    wh = str(warehouse or "").strip() or str(record.get("whCode") or "").strip()
+    wh_code = str(record.get("whCode") or "").strip()
     outbound_no = record.get("outboundOrderNo") or record.get("orderNo")
     try:
         from lingxing_pack_state import parse_lingxing_pack_state
@@ -649,6 +652,7 @@ def parse_lingxing_outbound_detail(
     base = {
         "local_sku": local_sku,
         "warehouse": wh,
+        "wh_code": wh_code,
         "source": "lingxing",
         "outbound_order_no": outbound_no,
         "platform_order_no": record.get("platformOrderNo"),
@@ -727,6 +731,7 @@ def fetch_lingxing_outbound_index(
                         "tracking_id": e["tracking_id"],
                         "local_sku": e["local_sku"],
                         "source": "lingxing",
+                        "warehouse": e.get("warehouse") or "",
                         "pack_state": str(
                             e.get("pack_state") or e.get("state") or ""
                         ).strip(),

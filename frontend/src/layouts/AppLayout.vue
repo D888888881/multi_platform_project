@@ -5,6 +5,7 @@ import SideMenu from '../components/SideMenu.vue'
 import TopBar from '../components/TopBar.vue'
 import { useMessages } from '../stores/messages'
 import { useNotifications } from '../stores/notifications'
+import { useSkuAliasChanges } from '../stores/skuAlias'
 import { usePlatform } from '../stores/platform'
 import { useTabs } from '../stores/tabs'
 
@@ -14,6 +15,8 @@ const { openTab, viewKey } = useTabs()
 const { startPolling: startMessages, stopPolling: stopMessages } = useMessages()
 const { startPolling: startNotifications, stopPolling: stopNotifications } =
   useNotifications()
+
+const { startPolling: startAlias, stopPolling: stopAlias } = useSkuAliasChanges()
 
 const pageKey = computed(() => viewKey(route.path))
 
@@ -38,11 +41,13 @@ watch(
 onMounted(() => {
   startMessages(15_000)
   startNotifications(15_000)
+  startAlias(60_000)
 })
 
 onUnmounted(() => {
   stopMessages()
   stopNotifications()
+  stopAlias()
 })
 </script>
 

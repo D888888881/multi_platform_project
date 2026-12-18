@@ -39,6 +39,21 @@ def lingxing_label_to_slot_key(label: str) -> str | None:
     return LINGXING_LABEL_TO_SLOT.get(str(label or "").strip())
 
 
+_LINGXING_ACCOUNT_ALIASES: dict[str, str] = {
+    "刘林2号仓": "刘林二号仓",
+}
+
+
+def normalize_lingxing_account_label(raw: Any) -> str:
+    """
+    仅接受明确的领星账号名（刘林/刘林二号仓/孙总/美妆2号仓），其余（含「领星」、仓库编码）返回空。
+    用于避免把不确定的仓库值写进 MapTracking。
+    """
+    w = str(raw or "").strip()
+    w = _LINGXING_ACCOUNT_ALIASES.get(w, w)
+    return w if w in LINGXING_LABEL_TO_SLOT else ""
+
+
 def empty_warehouse_avail() -> dict[str, int]:
     return {s.key: 0 for s in WAREHOUSE_SLOTS}
 

@@ -92,6 +92,18 @@ const menus: Record<PlatformId, MenuItem[]> = {
           path: '/app/tiktok/selling-price',
           ready: true,
         },
+        {
+          key: 'price-adjust',
+          title: '价格调整',
+          path: '/app/tiktok/price-adjust',
+          ready: true,
+        },
+        {
+          key: 'orders',
+          title: '订单信息',
+          path: '/app/tiktok/orders',
+          ready: true,
+        },
       ],
     },
     {

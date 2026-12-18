@@ -995,7 +995,7 @@ def calc_oms_warehouse_fees(
         "warehouse_op_fee_cny": 0.0,
     }
 
-    if warehouse == "刘林":
+    if warehouse in ("刘林", "刘林二号仓"):
         result["warehouse_op_fee_mxn"] = LIULIN_OP_FEE_MXN
         result["warehouse_op_fee_cny"] = LIULIN_OP_FEE_MXN * fx
     elif warehouse == "孙总":
@@ -1168,6 +1168,15 @@ def calc_profit_row(
         tracking_index,
         order_id=order.get("main_order_id"),
     )
+    outbound_order_number = ""
+    try:
+        from langex_pack_state import resolve_outbound_order_no
+        from outbound_tracking import lookup_outbound_match_for_order
+
+        match = lookup_outbound_match_for_order(order, tracking_index or {})
+        outbound_order_number = resolve_outbound_order_no(match)
+    except Exception:
+        outbound_order_number = ""
     refund_rate = default_refund_rate
     refund_project_group = ""
     if refund_rate_ctx is not None:
@@ -1274,6 +1283,7 @@ def calc_profit_row(
         "physical_qty": physical_qty,
         "seller_pcs": int(parsed.pcs or 1),
         "langex_pack_state": langex_pack_state,
+        "outbound_order_number": outbound_order_number,
         "cost_parts": "+".join(
             f"{ln.local_sku or ln.part_sku}×{ln.physical_qty}" for ln in cost_lines
         ),
@@ -1338,6 +1348,16 @@ def build_cancelled_profit_row(order: dict, tracking_index: dict[str, dict]) -> 
         tracking_index,
         order_id=order.get("main_order_id"),
     )
+    outbound_order_number = ""
+    try:
+        from langex_pack_state import resolve_outbound_order_no
+        from outbound_tracking import lookup_outbound_match_for_order
+
+        outbound_order_number = resolve_outbound_order_no(
+            lookup_outbound_match_for_order(order, tracking_index or {})
+        )
+    except Exception:
+        outbound_order_number = ""
     return {
         **order,
         "local_sku": local_sku,
@@ -1345,6 +1365,7 @@ def build_cancelled_profit_row(order: dict, tracking_index: dict[str, dict]) -> 
         "physical_qty": physical_qty,
         "seller_pcs": int(parsed.pcs or 1),
         "langex_pack_state": langex_pack_state,
+        "outbound_order_number": outbound_order_number,
         "cost_parts": "",
         "exchange_rate": float(rates["exchange_rate"]),
         "refund_rate": float(rates["refund_rate"]),

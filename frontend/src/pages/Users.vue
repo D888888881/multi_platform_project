@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import { useAuth } from '../stores/auth'
 import { TEAM_OPTIONS } from '../utils/teamOptions'
 import { formatBeijingTime } from '../time'
+import { toast } from '../composables/toast'
 
 type UserRow = {
   user_id: number
@@ -41,14 +42,11 @@ const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const loading = ref(false)
-const error = ref<string | null>(null)
-const msg = ref<string | null>(null)
 const busyId = ref<number | null>(null)
 const roleDraft = ref<Record<number, { role: string; team: string }>>({})
 
 async function load() {
   loading.value = true
-  error.value = null
   try {
     const data = await api.authUsers({
       page: page.value,
@@ -67,7 +65,7 @@ async function load() {
     }
     roleDraft.value = next
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -79,14 +77,12 @@ watch([page, pageSize], () => {
 
 async function setActive(row: UserRow, is_active: boolean) {
   busyId.value = row.user_id
-  error.value = null
-  msg.value = null
   try {
     await api.authUserSetActive(row.user_id, is_active)
-    msg.value = is_active ? `已启用 ${row.display_name}` : `已禁用 ${row.display_name}`
+    toast.ok(is_active ? `已启用 ${row.display_name}` : `已禁用 ${row.display_name}`)
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '操作失败'
+    toast.err(e instanceof Error ? e.message : '操作失败')
   } finally {
     busyId.value = null
   }
@@ -96,21 +92,19 @@ async function saveRole(row: UserRow) {
   const draft = roleDraft.value[row.user_id]
   if (!draft) return
   if (draft.role === 'team_admin' && !draft.team) {
-    error.value = '团队管理员须选择 TikTok团队 或 多平台团队'
+    toast.warn('团队管理员须选择 TikTok团队 或 多平台团队')
     return
   }
   busyId.value = row.user_id
-  error.value = null
-  msg.value = null
   try {
     await api.authUserSetRole(row.user_id, {
       role: draft.role,
       team: draft.role === 'finance' ? undefined : draft.team || undefined,
     })
-    msg.value = `已更新 ${row.display_name} 的角色`
+    toast.ok(`已更新 ${row.display_name} 的角色`)
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '角色更新失败'
+    toast.err(e instanceof Error ? e.message : '角色更新失败')
   } finally {
     busyId.value = null
   }
@@ -125,14 +119,12 @@ async function removeUser(row: UserRow) {
     return
   }
   busyId.value = row.user_id
-  error.value = null
-  msg.value = null
   try {
     await api.authUserDelete(row.user_id)
-    msg.value = `已删除 ${row.username}`
+    toast.ok(`已删除 ${row.username}`)
     await load()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '删除失败'
+    toast.err(e instanceof Error ? e.message : '删除失败')
   } finally {
     busyId.value = null
   }
@@ -169,9 +161,6 @@ onMounted(() => {
       <button type="button" class="btn btn-sm" :disabled="loading" @click="load()">刷新</button>
     </header>
     <ApprovalSubNav />
-
-    <p v-if="error" class="err">{{ error }}</p>
-    <p v-if="msg" class="ok">{{ msg }}</p>
 
     <section class="panel">
       <table class="data-table">

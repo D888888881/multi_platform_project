@@ -501,6 +501,159 @@ export type Sku360Data = {
   stockout_open: boolean
 }
 
+export type OrderPriceLimitLine = {
+  sku: string
+  amount: number
+  unitPrice: number | null
+  lineMinPrice: number | null
+}
+
+export type OrderListRow = {
+  shop_id: string
+  shop_name: string
+  operator_name?: string
+  order_id: string
+  create_date: string
+  create_time: string
+  order_type?: string
+  status: string
+  langex_pack_state: string
+  order_info_text?: string
+  outbound_sku_text?: string
+  outbound_sku_parts?: string[]
+  tracking_id: string
+  outbound_order_number?: string
+  seller_sku: string
+  local_sku: string
+  local_skus?: string[]
+  sku_qty?: Record<string, number>
+  qty: number
+  product_name?: string
+  product_images?: string[]
+  warehouse?: string
+  origin_sale_price_mxn: number | null
+  seller_discount_mxn: number | null
+  order_sale_price_mxn: number | null
+  user_payment_amount_mxn?: number | null
+  gross_profit?: number | null
+  avail?: number | null
+  lock_qty?: number | null
+  days_left?: number | null
+  sales_tag?: string
+  advertising_fee?: number | null
+  influencer_commission?: number | null
+  influencer_ad_commission?: number | null
+  platform_commission?: number | null
+  last_mile_fee?: number | null
+  tax_total?: number | null
+  platform_net_receipt?: number | null
+  order_roi?: number | null
+  profit_margin?: number | null
+  gross_profit_mxn?: number | null
+  gross_profit_rmb?: number | null
+  purchase_cost_total?: number | null
+  headway_cost_total?: number | null
+  warehousing_fee?: number | null
+  outbound_fee?: number | null
+  storage_fee?: number | null
+  price_limit_status: string
+  low_price_sale: string
+  min_sale_price_limit: number | null
+  below_price_amount: number | null
+  above_price_amount: number | null
+  price_limit_formula: string | null
+  price_limit_detail_lines: OrderPriceLimitLine[]
+}
+
+export type OrderListSummary = {
+  count: number
+  scanned?: number
+  truncated?: boolean
+  origin_sale_price_sum: number
+  order_sale_price_sum: number
+  below_price_sum: number
+  above_price_sum: number
+  advertising_fee_sum?: number
+  price_limit_status_counts?: Record<string, number>
+  price_limit_config?: {
+    multi_piece_qty_threshold: number
+    multi_piece_limit_discount_mxn: number
+  }
+  job_last_end?: string
+  job_last_status?: string
+}
+
+export type OrderDetailData = {
+  shop_id: string
+  shop_name: string
+  operator_name?: string
+  order_id: string
+  create_date: string
+  create_time: string
+  status: string
+  langex_pack_state: string
+  tracking_id: string
+  recipient_state?: string
+  recipient_city?: string
+  product_name?: string
+  origin_sale_price_mxn: number | null
+  seller_discount_mxn: number | null
+  order_sale_price_mxn: number | null
+  lines: Array<{
+    line_key: string
+    seller_sku: string
+    local_sku: string
+    map_status: string
+    qty: number
+    tracking_id: string
+    product_id?: string
+    sku_id?: string
+    product_name: string
+    status: string
+    paid_at: string
+    recipient_state?: string
+    recipient_city?: string
+    stock_deducted: boolean
+    avail?: number | null
+    days_left?: number | null
+    sales_tag?: string
+  }>
+  oversell_skus: Array<{
+    local_sku: string
+    order_qty?: number
+    avail?: number | null
+    stock_avail?: number | null
+    langex_avail?: number | null
+    v?: number | null
+    days_left?: number | null
+    sales_tag?: string
+    life_tag?: string
+    sold_3d?: number | null
+    sold_7d?: number | null
+    sold_14d?: number | null
+    is_clearance?: boolean
+    is_stockout?: boolean
+  }>
+  price_limit: {
+    price_limit_status: string
+    low_price_sale: string
+    min_sale_price_limit: number | null
+    below_price_amount: number | null
+    above_price_amount: number | null
+    price_limit_formula: string | null
+    price_limit_detail_lines: OrderPriceLimitLine[]
+    multi_piece_discount?: number
+    total_qty?: number
+  }
+  profit: Record<string, number | string | null> | null
+  price_limit_config?: {
+    multi_piece_qty_threshold: number
+    multi_piece_limit_discount_mxn: number
+  }
+  job_last_end?: string
+  job_last_status?: string
+}
+
 export type SellingPriceRow = {
   local_sku: string
   cost_id?: number | null
@@ -618,32 +771,48 @@ export type SellingPriceListData = {
 
 export type SellingPriceLinkRow = {
   shop_id: string
-  product_id: string
-  sku_id: string
-  seller_sku: string
-  product_name: string
-  local_sku: string
-  unit_price_mxn: number
-  min_price_mxn?: number
-  max_price_mxn?: number
-  sample_count?: number
-  order_count?: number
-  last_order_date?: string
-  limit_price_mxn?: number
+  shop_name?: string
+  operator_name?: string
+  order_id: string
+  product_images?: string[]
+  outbound_sku_text?: string
+  origin_sale_price_mxn?: number | null
+  order_sale_price_mxn?: number | null
+  min_sale_price_limit?: number | null
+  below_price_amount?: number | null
+  above_price_amount?: number | null
+  price_limit_status?: string
+  create_date?: string
+  create_time?: string
+  local_sku?: string
+  // 旧链接维度字段（兼容）
+  product_id?: string
+  sku_id?: string
+  seller_sku?: string
+  product_name?: string
+  unit_price_mxn?: number
   diff_mxn?: number
 }
 
 export type SellingPriceLinksData = {
   local_sku: string
   side: string
+  start?: string
+  end?: string
   limit_price_mxn: number | null
   product_name: string
   links: SellingPriceLinkRow[]
+  items?: SellingPriceLinkRow[]
+  orders?: SellingPriceLinkRow[]
   low_count: number
   high_count: number
   priced_link_count: number
+  total?: number
+  page?: number
+  page_size?: number
   lookback_days?: number
   note?: string
+  source?: string
 }
 
 export type SellingPriceAlertCard = {
@@ -1113,6 +1282,21 @@ export type FinanceSettlementExportJob = {
   is_active: boolean
 }
 
+export type FinanceOverviewExportRecord = {
+  id: number
+  kind: 'overview' | 'unsettled' | string
+  kind_label: string
+  start: string
+  end: string
+  shop_id: string
+  shop_count: number
+  filename: string
+  file_size: number
+  warnings?: string[]
+  created_by: string
+  created_at: string | null
+}
+
 export type FinanceSettlementOrderRow = {
   shop_label: string
   statement_id: string
@@ -1564,6 +1748,43 @@ export type SkuAliasMemberItem = {
   role: 'multi' | 'tk' | 'supplier' | 'extra' | string
 }
 
+export type SkuAliasChangeSnap = {
+  canonical: string
+  multi: string
+  tk: string
+  supplier: string
+  extra: string[]
+}
+
+export type SkuAliasChangeItem = {
+  id: number
+  change_type: 'add' | 'modify' | 'remove' | 'baseline'
+  change_label: string
+  canonical_sku: string
+  before: SkuAliasChangeSnap[]
+  after: SkuAliasChangeSnap[]
+  summary: string
+  created_at: string
+  unread: boolean
+}
+
+export type SkuAliasChangesResult = {
+  items: SkuAliasChangeItem[]
+  total: number
+  page: number
+  page_size: number
+  total_pages: number
+  unread_count: number
+  keep_days: number
+  sync: {
+    last_ok: boolean
+    last_finished_at: string
+    last_error: string
+    last_stats: Record<string, unknown>
+    schedule: string
+  }
+}
+
 export type SkuAliasGroupItem = {
   id: number
   canonical_sku: string
@@ -1841,6 +2062,35 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ local_sku, is_stockout }),
     }),
+  bulkSetStockout: (payload: {
+    local_skus?: string[] | string
+    text?: string
+    is_stockout?: boolean
+  }) =>
+    request<{
+      ok: boolean
+      is_stockout: boolean
+      total: number
+      success_count: number
+      skipped_count: number
+      failed_count: number
+      items: Array<{
+        local_sku: string
+        ok: boolean
+        skipped?: string
+        error?: string
+        is_stockout?: boolean
+        community_members?: string[]
+        updated_count?: number
+        episode_id?: number | null
+      }>
+    }>('/api/tiktok/oversell/metrics/stockout/bulk/', {
+      method: 'POST',
+      body: JSON.stringify({
+        local_skus: payload.local_skus ?? payload.text ?? '',
+        is_stockout: payload.is_stockout !== false,
+      }),
+    }),
   stockoutLogs: (params: {
     page?: number
     page_size?: number
@@ -2038,6 +2288,28 @@ export const api = {
     request<{ deleted: boolean }>('/api/tiktok/sku-alias/groups/delete/', {
       method: 'POST',
       body: JSON.stringify({ id }),
+    }),
+  skuAliasChanges: (params: { q?: string; page?: number; page_size?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<SkuAliasChangesResult>(
+      `/api/tiktok/sku-alias/changes/${qs ? `?${qs}` : ''}`,
+    )
+  },
+  skuAliasChangesUnread: () =>
+    request<{ unread_count: number }>('/api/tiktok/sku-alias/changes/unread/'),
+  skuAliasChangesSeen: () =>
+    request<{ unread_count: number }>('/api/tiktok/sku-alias/changes/seen/', {
+      method: 'POST',
+      body: '{}',
+    }),
+  skuAliasSyncNow: () =>
+    request<Record<string, unknown>>('/api/tiktok/sku-alias/sync/', {
+      method: 'POST',
+      body: '{}',
     }),
   skuAliasImportDefault: () =>
     request<{
@@ -2597,7 +2869,54 @@ export const api = {
     const warnings = res.headers.get('X-Finance-Export-Warnings')
     const workers = res.headers.get('X-Finance-Export-Workers')
     const shopCount = res.headers.get('X-Finance-Export-Shop-Count')
-    return { blob: await res.blob(), warnings, workers, shopCount }
+    const exportId = res.headers.get('X-Finance-Export-Id')
+    return { blob: await res.blob(), warnings, workers, shopCount, exportId }
+  },
+  tiktokFinanceExportHistory: (params?: {
+    kind?: string
+    page?: number
+    page_size?: number
+  }) => {
+    const sp = new URLSearchParams()
+    if (params?.kind) sp.set('kind', params.kind)
+    if (params?.page) sp.set('page', String(params.page))
+    if (params?.page_size) sp.set('page_size', String(params.page_size))
+    const qs = sp.toString()
+    return request<{
+      items: FinanceOverviewExportRecord[]
+      total: number
+      page: number
+      page_size: number
+      retain_days: number
+    }>(`/api/tiktok/finance/export/history/${qs ? `?${qs}` : ''}`)
+  },
+  tiktokFinanceExportHistoryDownload: async (recordId: number) => {
+    const res = await fetch(
+      `/api/tiktok/finance/export/history/${recordId}/download/`,
+      {
+        credentials: 'include',
+        headers: {
+          Accept:
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        },
+      },
+    )
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = (await res.json()) as { error?: string }
+        if (j?.error) msg = j.error
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+    const cd = res.headers.get('Content-Disposition') || ''
+    const m = /filename="?([^";]+)"?/i.exec(cd)
+    return {
+      blob: await res.blob(),
+      filename: m?.[1] || `finance_export_${recordId}.xlsx`,
+    }
   },
   tiktokFinanceUnsettledSummary: () =>
     request<{
@@ -3921,8 +4240,144 @@ export const api = {
     if (params.page_size) sp.set('page_size', String(params.page_size))
     return request<SellingPriceListData>(`/api/tiktok/selling-price/?${sp}`)
   },
-  sellingPriceLinks: (local_sku: string, side: 'low' | 'high' | 'equal' = 'low') => {
+  tiktokOrders: (params: {
+    shop_id?: string
+    shop_ids?: string
+    start?: string
+    end?: string
+    q?: string
+    status?: string
+    langex_pack_state?: string
+    price_limit_status?: string
+    order_type?: string
+    operator_user_id?: number | string
+    page?: number
+    page_size?: number
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.shop_id) sp.set('shop_id', params.shop_id)
+    if (params.shop_ids) sp.set('shop_ids', params.shop_ids)
+    if (params.start) sp.set('start', params.start)
+    if (params.end) sp.set('end', params.end)
+    if (params.q) sp.set('q', params.q)
+    if (params.status) sp.set('status', params.status)
+    if (params.langex_pack_state) sp.set('langex_pack_state', params.langex_pack_state)
+    if (params.price_limit_status) sp.set('price_limit_status', params.price_limit_status)
+    if (params.order_type) sp.set('order_type', params.order_type)
+    if (params.operator_user_id != null && params.operator_user_id !== '') {
+      sp.set('operator_user_id', String(params.operator_user_id))
+    }
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    return request<{
+      items: OrderListRow[]
+      count: number
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+      truncated?: boolean
+      price_limit_config?: {
+        multi_piece_qty_threshold: number
+        multi_piece_limit_discount_mxn: number
+      }
+      job_last_end?: string
+      job_last_status?: string
+    }>(`/api/tiktok/orders/?${sp}`)
+  },
+  tiktokOrdersSummary: (params: {
+    shop_id?: string
+    shop_ids?: string
+    start?: string
+    end?: string
+    q?: string
+    status?: string
+    langex_pack_state?: string
+    price_limit_status?: string
+    order_type?: string
+    operator_user_id?: number | string
+  } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.shop_id) sp.set('shop_id', params.shop_id)
+    if (params.shop_ids) sp.set('shop_ids', params.shop_ids)
+    if (params.start) sp.set('start', params.start)
+    if (params.end) sp.set('end', params.end)
+    if (params.q) sp.set('q', params.q)
+    if (params.status) sp.set('status', params.status)
+    if (params.langex_pack_state) sp.set('langex_pack_state', params.langex_pack_state)
+    if (params.price_limit_status) sp.set('price_limit_status', params.price_limit_status)
+    if (params.order_type) sp.set('order_type', params.order_type)
+    if (params.operator_user_id != null && params.operator_user_id !== '') {
+      sp.set('operator_user_id', String(params.operator_user_id))
+    }
+    return request<OrderListSummary>(`/api/tiktok/orders/summary/?${sp}`)
+  },
+  tiktokOrdersExport: async (params: {
+    shop_id?: string
+    shop_ids?: string
+    start: string
+    end: string
+    q?: string
+    status?: string
+    langex_pack_state?: string
+    price_limit_status?: string
+    order_type?: string
+    operator_user_id?: number | string
+  }) => {
+    const sp = new URLSearchParams()
+    if (params.shop_id) sp.set('shop_id', params.shop_id)
+    if (params.shop_ids) sp.set('shop_ids', params.shop_ids)
+    sp.set('start', params.start)
+    sp.set('end', params.end)
+    if (params.q) sp.set('q', params.q)
+    if (params.status) sp.set('status', params.status)
+    if (params.langex_pack_state) sp.set('langex_pack_state', params.langex_pack_state)
+    if (params.price_limit_status) sp.set('price_limit_status', params.price_limit_status)
+    if (params.order_type) sp.set('order_type', params.order_type)
+    if (params.operator_user_id != null && params.operator_user_id !== '') {
+      sp.set('operator_user_id', String(params.operator_user_id))
+    }
+    const res = await fetch(`/api/tiktok/orders/export/?${sp}`, {
+      credentials: 'include',
+      headers: {
+        Accept:
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      },
+    })
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try {
+        const j = (await res.json()) as { error?: string }
+        if (j?.error) msg = j.error
+      } catch {
+        // ignore
+      }
+      throw new Error(msg)
+    }
+    const disp = res.headers.get('Content-Disposition') || ''
+    const m = /filename="?([^";]+)"?/.exec(disp)
+    return {
+      blob: await res.blob(),
+      filename: m?.[1] || `orders_${params.start}_${params.end}.xlsx`,
+      count: Number(res.headers.get('X-Export-Count') || 0),
+      total: Number(res.headers.get('X-Export-Total') || 0),
+      truncated: res.headers.get('X-Export-Truncated') === '1',
+    }
+  },
+  tiktokOrderDetail: (shop_id: string, order_id: string) => {
+    const sp = new URLSearchParams({ shop_id, order_id })
+    return request<OrderDetailData>(`/api/tiktok/orders/detail/?${sp}`)
+  },
+  sellingPriceLinks: (
+    local_sku: string,
+    side: 'low' | 'high' | 'equal' = 'low',
+    opts?: { start?: string; end?: string; page?: number; page_size?: number },
+  ) => {
     const sp = new URLSearchParams({ local_sku, side })
+    if (opts?.start) sp.set('start', opts.start)
+    if (opts?.end) sp.set('end', opts.end)
+    if (opts?.page) sp.set('page', String(opts.page))
+    if (opts?.page_size) sp.set('page_size', String(opts.page_size))
     return request<SellingPriceLinksData>(`/api/tiktok/selling-price/links/?${sp}`)
   },
   sellingPriceShops: (local_sku: string, team?: string) => {
@@ -4016,4 +4471,181 @@ export const api = {
       `/api/tiktok/selling-price/export/?${sp}`,
     )
   },
+
+  priceAdjustSkus: (params: { q?: string; page?: number; page_size?: number } = {}) => {
+    const sp = new URLSearchParams()
+    if (params.q) sp.set('q', params.q)
+    if (params.page) sp.set('page', String(params.page))
+    if (params.page_size) sp.set('page_size', String(params.page_size))
+    return request<{
+      items: PriceAdjustSkuRow[]
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+    }>(`/api/tiktok/price-adjust/skus/?${sp}`)
+  },
+  priceAdjustListings: (local_sku: string) => {
+    const sp = new URLSearchParams({ local_sku })
+    return request<PriceAdjustListingsData>(
+      `/api/tiktok/price-adjust/listings/?${sp}`,
+    )
+  },
+  priceAdjustRefreshPrices: (local_sku: string) =>
+    request<PriceAdjustListingsData>('/api/tiktok/price-adjust/refresh-prices/', {
+      method: 'POST',
+      body: JSON.stringify({ local_sku }),
+    }),
+  priceAdjustPreview: (body: {
+    targets: PriceAdjustTarget[]
+    mode: 'absolute' | 'pct' | 'delta'
+    value: number
+    allow_below_limit?: boolean
+    variant_scope?: 'selected' | 'local_sku' | 'sku' | 'product'
+  }) =>
+    request<PriceAdjustPreviewData>('/api/tiktok/price-adjust/preview/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  priceAdjustExecute: (body: {
+    items: PriceAdjustPreviewItem[]
+    allow_below_limit?: boolean
+    dry_run?: boolean
+    sync_promotion?: boolean
+  }) =>
+    request<PriceAdjustExecuteData>('/api/tiktok/price-adjust/execute/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  priceAdjustRules: () =>
+    request<PriceAdjustRuleConfig>('/api/tiktok/price-adjust/rules/'),
+  priceAdjustRulesUpdate: (body: {
+    values: Partial<PriceAdjustRuleValues>
+    note?: string
+  }) =>
+    request<PriceAdjustRuleConfig>('/api/tiktok/price-adjust/rules/update/', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+}
+
+export type PriceAdjustSkuRow = {
+  local_sku: string
+  /** 卖家字母标，如 A/G；仅展示，复制/改价键仍用 local_sku */
+  seller_mark?: string
+  product_name: string
+  listing_count: number
+  shop_count: number
+  limit_price_mxn: number | null
+  price_cached_at?: string | null
+}
+
+export type PriceAdjustListingRow = {
+  shop_id: string
+  shop_name?: string
+  product_id: string
+  sku_id: string
+  seller_sku: string
+  product_title?: string
+  local_sku: string
+  current_price_mxn: number | null
+  limit_price_mxn: number | null
+  price_source?: string
+  price_cached_at?: string | null
+  link_source?: string
+  sold_7d?: number | null
+  v?: number | null
+}
+
+export type PriceAdjustListingsData = {
+  local_sku: string
+  product_name: string
+  community_members?: string[]
+  limit_price_mxn: number | null
+  listing_count: number
+  price_cached_at?: string | null
+  items: PriceAdjustListingRow[]
+  error?: string
+}
+
+export type PriceAdjustTarget = {
+  shop_id: string
+  product_id: string
+  sku_id: string
+  local_sku?: string
+  seller_sku?: string
+  shop_name?: string
+  current_price_mxn?: number | null
+}
+
+export type PriceAdjustPreviewItem = PriceAdjustTarget & {
+  new_price_mxn: number | null
+  current_promo_mxn?: number | null
+  new_promo_mxn?: number | null
+  limit_price_mxn?: number | null
+  status: 'ready' | 'blocked' | string
+  note?: string
+  variant_role?: 'anchor' | 'sibling' | string
+  price_source?: string
+  product_title?: string
+}
+
+export type PriceAdjustPreviewData = {
+  ok: boolean
+  error?: string
+  mode: string
+  value: number
+  variant_scope?: 'selected' | 'local_sku' | string
+  allow_below_limit: boolean
+  items: PriceAdjustPreviewItem[]
+  ready_count: number
+  blocked_count: number
+  total: number
+  expanded_count?: number
+}
+
+export type PriceAdjustExecuteData = {
+  ok: boolean
+  error?: string
+  dry_run: boolean
+  success: number
+  failed: number
+  total: number
+  note?: string
+  results: Array<
+    PriceAdjustPreviewItem & {
+      ok: boolean
+      error?: string | null
+      dry_run?: boolean
+      partial?: boolean
+      note?: string
+    }
+  >
+}
+
+export type PriceAdjustRuleValues = {
+  DRY_RUN: boolean
+  SYNC_PROMOTION_PRICE: boolean
+  PROMO_SYNC_MODE: 'target' | 'ratio' | 'step' | string
+  PROMO_ONGOING_FLASH_FALLBACK: 'remove' | 'error' | string
+}
+
+export type PriceAdjustRuleField = {
+  key: keyof PriceAdjustRuleValues | string
+  group: string
+  group_label: string
+  label: string
+  hint?: string
+  type: 'bool' | 'choice' | 'string' | 'number'
+  choices?: Array<{ value: string; label: string }>
+}
+
+export type PriceAdjustRuleConfig = {
+  values: PriceAdjustRuleValues
+  fields: PriceAdjustRuleField[]
+  groups: Array<{ id: string; label: string }>
+  logic_summary?: string
+  note?: string
+  updated_by?: string
+  updated_at?: string | null
 }

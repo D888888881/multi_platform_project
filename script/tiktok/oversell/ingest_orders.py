@@ -117,6 +117,9 @@ def expand_order_lines(
                 "product_id": str(line.get("product_id") or ""),
                 "sku_id": str(line.get("sku_id") or ""),
                 "product_name": str(line.get("product_name") or ""),
+                "image_url": str(
+                    line.get("sku_image") or line.get("skuImage") or ""
+                ).strip()[:1024],
                 "status": status,
                 "paid_at": paid_at,
                 "recipient_state": recipient_state,

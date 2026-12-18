@@ -74,6 +74,8 @@ class OrderLine(models.Model):
     product_id = models.CharField(max_length=64, blank=True, default="")
     sku_id = models.CharField(max_length=64, blank=True, default="")
     product_name = models.CharField(max_length=512, blank=True, default="")
+    # TikTok Open API line_items.sku_image
+    image_url = models.CharField(max_length=1024, blank=True, default="")
     status = models.CharField(max_length=64, blank=True, default="")
     paid_at = models.CharField(max_length=32, blank=True, default="")
     recipient_state = models.CharField(max_length=128, blank=True, default="", db_index=True)
@@ -83,7 +85,9 @@ class OrderLine(models.Model):
     origin_sale_price_mxn = models.FloatField(null=True, blank=True)
     seller_discount_mxn = models.FloatField(null=True, blank=True)
     local_sku = models.CharField(max_length=128, blank=True, null=True, db_index=True)
-    map_status = models.CharField(max_length=32, default="pending")
+    map_status = models.CharField(
+        max_length=32, default="pending", db_index=True
+    )
     stock_deducted = models.BooleanField(default=False, db_index=True)
     updated_at = models.DateTimeField(default=timezone.now)
 
@@ -94,6 +98,14 @@ class OrderLine(models.Model):
             models.Index(fields=["stock_deducted", "local_sku"]),
             models.Index(fields=["shop_id", "create_date"]),
             models.Index(fields=["shop_id", "order_id"]),
+            models.Index(
+                fields=["status", "stock_deducted"],
+                name="oversell_ol_status_deduct_idx",
+            ),
+            models.Index(
+                fields=["local_sku", "status"],
+                name="oversell_ol_local_status_idx",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -131,6 +143,10 @@ class MapTracking(models.Model):
     pack_state = models.CharField(max_length=32, blank=True, default="")
     # 仓库实际出库件数（芯宏/蓝舸明细）；毛利 physical_qty 优先参考
     outbound_qty = models.IntegerField(null=True, blank=True)
+    # 仓配出库单号：蓝舸 pack.code / 芯宏 WO… / 领星 outboundOrderNo
+    outbound_order_no = models.CharField(max_length=128, blank=True, default="")
+    # 领星来源：实际出库的领星账号（刘林/刘林二号仓/孙总/美妆2号仓）；其它来源为空
+    outbound_warehouse = models.CharField(max_length=64, blank=True, default="")
     updated_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
@@ -463,6 +479,8 @@ class ProfitOrder(models.Model):
     tracking_id = models.CharField(max_length=128, blank=True, default="")
     product_name = models.CharField(max_length=512, blank=True, default="")
     warehouse = models.CharField(max_length=64, blank=True, default="")
+    # 仓配出库单号（蓝舸 C… / 芯宏 WO… / 领星 outboundOrderNo）
+    outbound_order_number = models.CharField(max_length=128, blank=True, default="")
     # 蓝舸出库状态：已作废/未提交不计入销售额/毛利；未匹配表示无出库单
     langex_pack_state = models.CharField(
         max_length=32, blank=True, default="", db_index=True
@@ -710,6 +728,50 @@ class FinanceSettlementExportJob(models.Model):
         if self.status == self.ST_SUCCEEDED:
             return 100.0
         return 0.0
+
+
+class FinanceOverviewExportRecord(models.Model):
+    """店铺财务：同步 Excel 导出存档（默认保留约 30 天，供二次下载）。"""
+
+    KIND_OVERVIEW = "overview"
+    KIND_UNSETTLED = "unsettled"
+    KIND_CHOICES = (
+        (KIND_OVERVIEW, "全店汇总导出"),
+        (KIND_UNSETTLED, "未结算明细导出"),
+    )
+
+    id = models.BigAutoField(primary_key=True)
+    kind = models.CharField(
+        max_length=16, choices=KIND_CHOICES, default=KIND_OVERVIEW, db_index=True
+    )
+    start = models.CharField(max_length=16, blank=True, default="")
+    end = models.CharField(max_length=16, blank=True, default="")
+    shop_id = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    shop_count = models.PositiveIntegerField(default=0)
+    filename = models.CharField(max_length=255, blank=True, default="")
+    file_path = models.CharField(max_length=512, blank=True, default="")
+    file_size = models.PositiveIntegerField(default=0)
+    warnings = models.JSONField(default=list, blank=True)
+    created_by = models.CharField(max_length=64, blank=True, default="")
+    created_by_user_id = models.PositiveIntegerField(
+        null=True, blank=True, db_index=True
+    )
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "oversell_finance_overview_export_record"
+        indexes = [
+            models.Index(fields=["-created_at"]),
+            models.Index(fields=["kind", "-created_at"]),
+            models.Index(fields=["created_by_user_id", "-created_at"]),
+        ]
+        ordering = ["-id"]
+
+    def __str__(self) -> str:
+        return (
+            f"FinanceOverviewExportRecord#{self.id}[{self.kind}] "
+            f"{self.start}~{self.end}"
+        )
 
 
 class StockSyncJob(models.Model):
@@ -1181,6 +1243,11 @@ class PurchaseHeadwayCost(models.Model):
     product_name = models.CharField(max_length=256, blank=True, default="")
     image_key = models.CharField(max_length=128, blank=True, default="")
     image_file = models.CharField(max_length=256, blank=True, default="")
+    # 图片来源：excel(老图) / tiktok(商品链接图) / manual(手工上传)；image_prev_file 为被覆盖前的旧图，可回退
+    image_source = models.CharField(max_length=16, blank=True, default="excel")
+    image_prev_file = models.CharField(max_length=256, blank=True, default="")
+    image_tk_uri = models.CharField(max_length=160, blank=True, default="")
+    image_updated_at = models.DateTimeField(null=True, blank=True)
     size_cm = models.CharField(max_length=64, blank=True, default="")
     volume_m3 = models.FloatField(default=0)
     weight_kg = models.FloatField(default=0)
@@ -1323,6 +1390,55 @@ class SkuAliasMember(models.Model):
         return int(self.ROLE_DEDUCT_PRIORITY.get(self.role, 9))
 
 
+class SkuAliasChangeLog(models.Model):
+    """多产品映射：飞书每日同步产生的变更记录（保留 30 天）。"""
+
+    TYPE_ADD = "add"
+    TYPE_MODIFY = "modify"
+    TYPE_REMOVE = "remove"
+    TYPE_BASELINE = "baseline"
+    TYPE_CHOICES = (
+        (TYPE_ADD, "新增"),
+        (TYPE_MODIFY, "修改"),
+        (TYPE_REMOVE, "删除"),
+        (TYPE_BASELINE, "首次覆盖"),
+    )
+
+    id = models.BigAutoField(primary_key=True)
+    change_type = models.CharField(max_length=16, choices=TYPE_CHOICES, db_index=True)
+    canonical_sku = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    before = models.JSONField(default=list, blank=True)
+    after = models.JSONField(default=list, blank=True)
+    summary = models.CharField(max_length=512, blank=True, default="")
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "oversell_sku_alias_change_log"
+        ordering = ["-id"]
+
+
+class SkuAliasSyncState(models.Model):
+    """多产品映射飞书同步状态（单行 pk=1）；last_seen_log_id 为全局已读水位。"""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    last_seen_log_id = models.BigIntegerField(default=0)
+    baseline_done = models.BooleanField(default=False)
+    last_ok = models.BooleanField(null=True, blank=True)
+    last_started_at = models.DateTimeField(null=True, blank=True)
+    last_finished_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True, default="")
+    last_stats = models.JSONField(default=dict, blank=True)
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "oversell_sku_alias_sync_state"
+
+    @classmethod
+    def get_solo(cls) -> "SkuAliasSyncState":
+        obj, _ = cls.objects.get_or_create(id=1)
+        return obj
+
+
 class SkuNamingRuleDoc(models.Model):
     """商家 SKU 命名规则说明（页面可编辑；解析逻辑以代码为准）。"""
 
@@ -1370,6 +1486,36 @@ class ListingInventoryCache(models.Model):
 
     def __str__(self) -> str:
         return f"{self.shop_id}:{self.product_id}:{self.sku_id}={self.inventory}"
+
+
+class ListingPriceCache(models.Model):
+    """价格调整页：TikTok 链接现价快照（手动「加载现价」后写入）。"""
+
+    id = models.BigAutoField(primary_key=True)
+    shop_id = models.CharField(max_length=64, db_index=True)
+    product_id = models.CharField(max_length=64, db_index=True)
+    sku_id = models.CharField(max_length=64, db_index=True)
+    local_sku = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    price_mxn = models.FloatField(null=True, blank=True)
+    currency = models.CharField(max_length=8, blank=True, default="MXN")
+    error = models.CharField(max_length=512, blank=True, default="")
+    fetched_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        db_table = "oversell_listing_price_cache"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["shop_id", "product_id", "sku_id"],
+                name="uniq_listing_price_cache",
+            )
+        ]
+        indexes = [
+            models.Index(fields=["local_sku", "fetched_at"]),
+            models.Index(fields=["shop_id", "product_id"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.shop_id}:{self.product_id}:{self.sku_id}={self.price_mxn}"
 
 
 class ShopListingSku(models.Model):
@@ -1560,6 +1706,27 @@ class SkuLogisticsShipment(models.Model):
 
     def __str__(self) -> str:
         return f"{self.local_sku or self.raw_sku} depart={self.depart_at}"
+
+
+class PricingRuleConfig(models.Model):
+    """调价运行开关（单例 pk=1）。价格调整页可改，执行前 apply 到 pricing.config。"""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    values = models.JSONField(default=dict, blank=True)
+    note = models.CharField(max_length=255, blank=True, default="")
+    updated_by = models.CharField(max_length=64, blank=True, default="")
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "pricing_rule_config"
+
+    def __str__(self) -> str:
+        return f"PricingRule[{self.updated_by or 'system'}]"
+
+    @classmethod
+    def get_solo(cls) -> "PricingRuleConfig":
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
 
 
 class SellingPriceSyncState(models.Model):

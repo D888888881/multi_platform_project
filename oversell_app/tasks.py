@@ -874,6 +874,69 @@ def sync_product_catalog_incremental(self) -> dict:
     return _run_product_catalog("incremental", token)
 
 
+SKU_ALIAS_SYNC_LOCK_KEY = "oversell:sku_alias_sync:lock"
+
+
+@shared_task(
+    name="oversell.sync_sku_alias_feishu",
+    bind=True,
+    ignore_result=False,
+    soft_time_limit=10 * 60,
+    time_limit=15 * 60,
+)
+def sync_sku_alias_feishu(self) -> dict:
+    """每日：飞书表覆盖多产品映射，并写变更记录。"""
+    token = self.request.id or "manual-alias"
+    if not cache.add(SKU_ALIAS_SYNC_LOCK_KEY, token, timeout=15 * 60):
+        return {"ok": True, "skipped": True, "reason": "previous_run_in_progress"}
+    try:
+        from oversell.sku_alias_sync import sync_alias_from_feishu
+
+        res = sync_alias_from_feishu(updated_by="feishu-sync")
+        logger.info("[sku_alias_sync] %s", res)
+        return res
+    finally:
+        if cache.get(SKU_ALIAS_SYNC_LOCK_KEY) == token:
+            cache.delete(SKU_ALIAS_SYNC_LOCK_KEY)
+
+
+WAREHOUSE_PRODUCT_LOCK_KEY = "oversell:warehouse_product_sync:lock"
+
+
+@shared_task(
+    name="oversell.sync_warehouse_products",
+    bind=True,
+    ignore_result=False,
+    soft_time_limit=20 * 60,
+    time_limit=25 * 60,
+)
+def sync_warehouse_products(self) -> dict:
+    """蓝舸/芯宏/领星 SKU 主数据 → 产品管理（本地 SKU 白名单），新上架 SKU 自动入库。"""
+    token = self.request.id or "manual-wh-products"
+    if not cache.add(WAREHOUSE_PRODUCT_LOCK_KEY, token, timeout=30 * 60):
+        return {"ok": True, "skipped": True, "reason": "previous_run_in_progress"}
+    try:
+        from profit.product_catalog import sync_all_warehouses
+
+        stats = sync_all_warehouses(updated_by="beat", verbose=False)
+        try:
+            from profit.cost_catalog import invalidate_cost_cache
+
+            invalidate_cost_cache()
+        except Exception:
+            pass
+        logger.info(
+            "[warehouse_products] 新增=%s 更新=%s 失败仓=%s",
+            stats.get("created"),
+            stats.get("updated"),
+            list((stats.get("errors") or {}).keys()),
+        )
+        return {"ok": not stats.get("errors"), "skipped": False, **stats}
+    finally:
+        if cache.get(WAREHOUSE_PRODUCT_LOCK_KEY) == token:
+            cache.delete(WAREHOUSE_PRODUCT_LOCK_KEY)
+
+
 # ---------------------------------------------------------------------------
 # 蓝舸库存同步（与防超卖主轮询解耦）
 # ---------------------------------------------------------------------------

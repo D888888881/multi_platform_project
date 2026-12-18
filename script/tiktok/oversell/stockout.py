@@ -177,6 +177,96 @@ def _close_open_episodes(
     return n
 
 
+def parse_stockout_sku_text(raw: str | list[str] | None) -> list[str]:
+    """多行 / 逗号 / 空白分隔的 SKU 文本 → 去重保序列表。"""
+    if isinstance(raw, list):
+        parts = [str(x or "") for x in raw]
+        text = "\n".join(parts)
+    else:
+        text = str(raw or "")
+    for sep in (",", ";", "\t", "，", "；"):
+        text = text.replace(sep, "\n")
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in text.splitlines():
+        sku = line.strip()
+        if not sku:
+            continue
+        # 同一行多个空格分隔
+        for token in sku.split():
+            key = token.strip()
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(key)
+    return out
+
+
+def bulk_set_stockout(
+    local_skus: list[str] | str,
+    enabled: bool = True,
+    *,
+    user: Any | None = None,
+) -> dict[str, Any]:
+    """
+    批量设置/取消断货中：逐个复用 set_stockout（共同体 + Episode 一致）。
+    已是目标状态 → skipped；无 metrics → failed。
+    """
+    skus = parse_stockout_sku_text(local_skus)
+    items: list[dict[str, Any]] = []
+    ok_n = skip_n = fail_n = 0
+    for sku in skus:
+        state = get_stockout_state(sku)
+        cur = bool(state.get("is_stockout"))
+        if enabled and cur:
+            skip_n += 1
+            items.append(
+                {
+                    "local_sku": sku,
+                    "ok": True,
+                    "skipped": "already_stockout",
+                    "is_stockout": True,
+                    "community_members": state.get("community_members") or [],
+                }
+            )
+            continue
+        if (not enabled) and (not cur):
+            skip_n += 1
+            items.append(
+                {
+                    "local_sku": sku,
+                    "ok": True,
+                    "skipped": "not_stockout",
+                    "is_stockout": False,
+                    "community_members": state.get("community_members") or [],
+                }
+            )
+            continue
+        out = set_stockout(sku, enabled, user=user)
+        if not out.get("ok"):
+            fail_n += 1
+            items.append(
+                {
+                    "local_sku": sku,
+                    "ok": False,
+                    "error": out.get("error") or "update failed",
+                    "community_members": out.get("community_members") or [],
+                }
+            )
+            continue
+        ok_n += 1
+        items.append({**out, "skipped": ""})
+    return {
+        "ok": fail_n == 0,
+        "is_stockout": bool(enabled),
+        "total": len(skus),
+        "success_count": ok_n,
+        "skipped_count": skip_n,
+        "failed_count": fail_n,
+        "items": items,
+    }
+
+
 def set_stockout(
     local_sku: str,
     enabled: bool,

@@ -277,10 +277,31 @@ def health(_request):
     return ok({"service": "portal_api", "status": "up"})
 
 
+_OVERSELL_SUMMARY_CACHE: dict | None = None
+_OVERSELL_SUMMARY_CACHE_AT = 0.0
+_OVERSELL_SUMMARY_TTL_SEC = 90.0
+
+
+def invalidate_oversell_summary_cache() -> None:
+    global _OVERSELL_SUMMARY_CACHE, _OVERSELL_SUMMARY_CACHE_AT
+    _OVERSELL_SUMMARY_CACHE = None
+    _OVERSELL_SUMMARY_CACHE_AT = 0.0
+
+
 @require_GET
 def oversell_summary(_request):
     """看板摘要：销量标签/SKU 数按多产品共同体去重，与指标列表一致。"""
+    import time
+
     from oversell.sku_alias import CommunityIndex
+
+    global _OVERSELL_SUMMARY_CACHE, _OVERSELL_SUMMARY_CACHE_AT
+    now = time.monotonic()
+    if (
+        _OVERSELL_SUMMARY_CACHE is not None
+        and now - _OVERSELL_SUMMARY_CACHE_AT < _OVERSELL_SUMMARY_TTL_SEC
+    ):
+        return ok(_OVERSELL_SUMMARY_CACHE)
 
     idx = CommunityIndex()
     rows = list(
@@ -343,6 +364,7 @@ def oversell_summary(_request):
     except Exception:
         stock_synced_at = None
 
+    # 订单表约数十万行：用索引友好写法，避免 OR + exclude(local_sku) 全表扫
     pending_map = (
         OrderLine.objects.filter(Q(local_sku__isnull=True) | Q(local_sku=""))
         .exclude(map_status="cancelled_skip")
@@ -350,12 +372,13 @@ def oversell_summary(_request):
         .count()
     )
     unpaid_pending = OrderLine.objects.filter(map_status="unpaid_pending").count()
-    unpaid_reserved = (
-        OrderLine.objects.filter(status__in=UNPAID_STATUSES, stock_deducted=True)
-        .exclude(local_sku__isnull=True)
-        .exclude(local_sku="")
-        .count()
-    )
+    # 按 status 等值分别 count，强制走 (status, stock_deducted) 复合索引。
+    # status__in + stock_deducted 会被 MySQL 错选 stock_deducted 单列索引，冷启动可卡 50s+。
+    unpaid_reserved = 0
+    for st in UNPAID_STATUSES:
+        unpaid_reserved += OrderLine.objects.filter(
+            status=st, stock_deducted=True
+        ).count()
 
     pending_replenish_count = 0
     try:
@@ -365,23 +388,24 @@ def oversell_summary(_request):
     except Exception:
         pending_replenish_count = 0
 
-    return ok(
-        {
-            "sku_total": sku_total,
-            "stock_sku_total": stock_sku_total,
-            "stock_langex_total": stock_langex_total,
-            "stock_synced_at": stock_synced_at,
-            "low_stock_count": low_stock,
-            "low_stock_threshold": LOW_STOCK_THRESHOLD,
-            "by_sales_tag": by_tag,
-            "clearance_count": clearance_count,
-            "stockout_count": stockout_count,
-            "pending_map_count": pending_map,
-            "unpaid_pending_count": unpaid_pending,
-            "unpaid_reserved_count": unpaid_reserved,
-            "pending_replenish_count": pending_replenish_count,
-        }
-    )
+    payload = {
+        "sku_total": sku_total,
+        "stock_sku_total": stock_sku_total,
+        "stock_langex_total": stock_langex_total,
+        "stock_synced_at": stock_synced_at,
+        "low_stock_count": low_stock,
+        "low_stock_threshold": LOW_STOCK_THRESHOLD,
+        "by_sales_tag": by_tag,
+        "clearance_count": clearance_count,
+        "stockout_count": stockout_count,
+        "pending_map_count": pending_map,
+        "unpaid_pending_count": unpaid_pending,
+        "unpaid_reserved_count": unpaid_reserved,
+        "pending_replenish_count": pending_replenish_count,
+    }
+    _OVERSELL_SUMMARY_CACHE = payload
+    _OVERSELL_SUMMARY_CACHE_AT = time.monotonic()
+    return ok(payload)
 
 
 @require_GET
@@ -578,14 +602,18 @@ def oversell_metrics(request):
     grouped = list(groups.values())
     if product_tag:
         grouped = [g for g in grouped if str(g.get("product_tag") or "") == product_tag]
-    from oversell.combo_bundle import ComboBundleIndex
-    from oversell.db import stock_avail_map
-    from oversell.sku_alias import community_avail_sum
 
-    stock_map = stock_avail_map()
-    combo_idx = ComboBundleIndex()
+    # 库存 / 组合索引仅在搜索补全或缺指标行时需要；默认列表延后到分页后再算
+    stock_map = None
+    combo_idx = None
 
     if explicit_q:
+        from oversell.combo_bundle import ComboBundleIndex
+        from oversell.db import stock_avail_map
+        from oversell.sku_alias import community_avail_sum
+
+        stock_map = stock_avail_map()
+        combo_idx = ComboBundleIndex()
         from oversell.sku_links import expand_local_sku_search_terms
 
         for sku in expand_local_sku_search_terms(q):
@@ -636,7 +664,7 @@ def oversell_metrics(request):
                     if mname.lower() == canon.lower():
                         rep = mname
                         break
-                avail = community_avail_sum(canon or sku, stock_map)
+                avail = community_avail_sum(canon or sku, stock_map or {})
                 row = {
                     "local_sku": rep,
                     "avail": avail,
@@ -697,6 +725,14 @@ def oversell_metrics(request):
         page = total_pages
     offset = (page - 1) * page_size
     page_rows = grouped[offset : offset + page_size]
+
+    if stock_map is None or combo_idx is None:
+        from oversell.combo_bundle import ComboBundleIndex
+        from oversell.db import stock_avail_map
+        from oversell.sku_alias import community_avail_sum
+
+        stock_map = stock_avail_map()
+        combo_idx = ComboBundleIndex()
 
     items = []
     for m in page_rows:
@@ -834,6 +870,38 @@ def oversell_metrics_stockout(request):
     out = set_stockout(local_sku, is_stockout, user=request.user)
     if not out.get("ok"):
         return fail(out.get("error") or "update failed", status=404)
+    return ok(out)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+def oversell_metrics_stockout_bulk(request):
+    """批量设置/取消断货中（复用单条 set_stockout，防超卖字段同步更新）。"""
+    from oversell.stockout import bulk_set_stockout, parse_stockout_sku_text
+
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return fail("invalid json", status=400)
+
+    raw = body.get("local_skus")
+    if raw is None:
+        raw = body.get("skus")
+    if raw is None:
+        raw = body.get("text") or body.get("sku_text") or ""
+    skus = parse_stockout_sku_text(raw)
+    if not skus:
+        return fail("local_skus required", status=400)
+    if len(skus) > 500:
+        return fail("一次最多 500 个 SKU", status=400)
+
+    if "is_stockout" in body:
+        is_stockout = bool(body.get("is_stockout"))
+    else:
+        is_stockout = True
+
+    out = bulk_set_stockout(skus, is_stockout, user=request.user)
     return ok(out)
 
 
@@ -4233,6 +4301,213 @@ def tiktok_finance_unsettled_detail(request):
         return fail(_finance_api_error_message(exc), status=500)
 
 
+FINANCE_EXPORT_HISTORY_DAYS = 30
+
+
+def _finance_export_history_cutoff():
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    return timezone.now() - timedelta(days=FINANCE_EXPORT_HISTORY_DAYS)
+
+
+def _purge_expired_finance_overview_exports() -> int:
+    """删除超过保留期的汇总/未结算导出文件与记录。"""
+    from pathlib import Path
+
+    from django.conf import settings
+    from oversell_app.models import FinanceOverviewExportRecord
+
+    cutoff = _finance_export_history_cutoff()
+    qs = FinanceOverviewExportRecord.objects.filter(created_at__lt=cutoff)
+    removed = 0
+    media = Path(settings.MEDIA_ROOT)
+    for row in qs.iterator():
+        rel = str(row.file_path or "").strip().replace("\\", "/")
+        if rel:
+            path = media / rel
+            try:
+                if path.is_file():
+                    path.unlink()
+            except OSError:
+                pass
+        removed += 1
+    if removed:
+        qs.delete()
+    return removed
+
+
+def _save_finance_overview_export_file(
+    *,
+    request,
+    kind: str,
+    content: bytes,
+    filename: str,
+    start: str = "",
+    end: str = "",
+    shop_id: str = "",
+    shop_count: int = 0,
+    warnings: list | None = None,
+):
+    """落盘并写入导出历史；返回记录（失败时返回 None，不影响本次下载）。"""
+    import uuid
+    from pathlib import Path
+
+    from django.conf import settings
+    from django.utils import timezone
+    from oversell_app.models import FinanceOverviewExportRecord
+
+    try:
+        _purge_expired_finance_overview_exports()
+        safe_name = (
+            str(filename or "export.xlsx")
+            .replace("/", "_")
+            .replace("\\", "_")
+            .replace("..", ".")
+        )
+        day = timezone.now().strftime("%Y%m%d")
+        rel_dir = Path("finance_exports") / kind / day
+        abs_dir = Path(settings.MEDIA_ROOT) / rel_dir
+        abs_dir.mkdir(parents=True, exist_ok=True)
+        rel_path = rel_dir / f"{uuid.uuid4().hex[:12]}_{safe_name}"
+        abs_path = Path(settings.MEDIA_ROOT) / rel_path
+        abs_path.write_bytes(content)
+        display = (
+            getattr(request.user, "username", "")
+            or str(getattr(request.user, "id", "") or "")
+        )
+        return FinanceOverviewExportRecord.objects.create(
+            kind=kind,
+            start=str(start or "")[:16],
+            end=str(end or "")[:16],
+            shop_id=str(shop_id or "").strip()[:64],
+            shop_count=max(0, int(shop_count or 0)),
+            filename=safe_name[:255],
+            file_path=str(rel_path).replace("\\", "/"),
+            file_size=len(content),
+            warnings=list(warnings or [])[:50],
+            created_by=str(display)[:64],
+            created_by_user_id=int(getattr(request.user, "id", 0) or 0) or None,
+        )
+    except Exception:
+        return None
+
+
+def _serialize_finance_overview_export(row) -> dict:
+    return {
+        "id": row.id,
+        "kind": row.kind,
+        "kind_label": (
+            "全店汇总"
+            if row.kind == "overview"
+            else "未结算明细"
+            if row.kind == "unsettled"
+            else row.kind
+        ),
+        "start": row.start or "",
+        "end": row.end or "",
+        "shop_id": row.shop_id or "",
+        "shop_count": int(row.shop_count or 0),
+        "filename": row.filename or "",
+        "file_size": int(row.file_size or 0),
+        "warnings": list(row.warnings or [])[:20],
+        "created_by": row.created_by or "",
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def _finance_overview_export_queryset(request):
+    from oversell_app.models import FinanceOverviewExportRecord
+
+    qs = FinanceOverviewExportRecord.objects.filter(
+        created_at__gte=_finance_export_history_cutoff()
+    )
+    if not can_view_all_shops(request.user):
+        uid = getattr(request.user, "id", None)
+        visible = visible_shop_ids(request.user)
+        q = Q(created_by_user_id=uid)
+        if visible:
+            q |= Q(kind="unsettled", shop_id__in=list(visible))
+        qs = qs.filter(q)
+    return qs
+
+
+@require_GET
+@require_login
+@require_super_or_finance
+def tiktok_finance_export_history(request):
+    """近 30 天财务 Excel 导出历史（汇总 / 未结算）。"""
+    try:
+        _purge_expired_finance_overview_exports()
+        page = max(int(request.GET.get("page") or 1), 1)
+    except ValueError:
+        return fail("page must be an integer", status=400)
+    try:
+        page_size = min(max(int(request.GET.get("page_size") or 20), 1), 50)
+    except ValueError:
+        return fail("page_size must be an integer", status=400)
+    kind = (request.GET.get("kind") or "").strip().lower()
+    qs = _finance_overview_export_queryset(request)
+    if kind in ("overview", "unsettled"):
+        qs = qs.filter(kind=kind)
+    total = qs.count()
+    offset = (page - 1) * page_size
+    items = [
+        _serialize_finance_overview_export(r)
+        for r in qs.order_by("-id")[offset : offset + page_size]
+    ]
+    return ok(
+        {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "retain_days": FINANCE_EXPORT_HISTORY_DAYS,
+        }
+    )
+
+
+@require_GET
+@require_login
+@require_super_or_finance
+def tiktok_finance_export_history_download(request, record_id: int):
+    """二次下载财务 Excel 导出存档。"""
+    from pathlib import Path
+
+    from django.conf import settings
+    from django.http import FileResponse, Http404
+    from oversell_app.models import FinanceOverviewExportRecord
+
+    _purge_expired_finance_overview_exports()
+    row = (
+        _finance_overview_export_queryset(request)
+        .filter(pk=record_id)
+        .first()
+    )
+    if not row:
+        return fail("导出记录不存在或已过期", status=404)
+    rel = str(row.file_path or "").strip().replace("\\", "/")
+    if not rel:
+        return fail("文件不存在", status=404)
+    path = Path(settings.MEDIA_ROOT) / rel
+    if not path.is_file():
+        return fail("文件已丢失，请重新导出", status=404)
+    try:
+        fh = path.open("rb")
+    except OSError as exc:
+        raise Http404(str(exc)) from exc
+    resp = FileResponse(
+        fh,
+        as_attachment=True,
+        filename=row.filename or path.name,
+        content_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ),
+    )
+    return resp
+
+
 @require_GET
 @require_login
 @require_super_or_finance
@@ -4264,6 +4539,7 @@ def tiktok_finance_unsettled_export(request):
             build_unsettled_detail_workbook,
             fetch_unsettled_filtered,
         )
+        from oversell_app.models import FinanceOverviewExportRecord
         from tiktok_open_api_client import TikTokOpenAPIError
 
         shop = Shop.objects.filter(pk=shop_id).first()
@@ -4294,13 +4570,27 @@ def tiktok_finance_unsettled_export(request):
         buf = BytesIO()
         wb.save(buf)
         buf.seek(0)
+        content = buf.getvalue()
         safe_shop = shop_id.replace("/", "_").replace("\\", "_")
         filename = f"unsettled_{safe_shop}.xlsx"
+        record = _save_finance_overview_export_file(
+            request=request,
+            kind=FinanceOverviewExportRecord.KIND_UNSETTLED,
+            content=content,
+            filename=filename,
+            start=start,
+            end=end,
+            shop_id=shop_id,
+            shop_count=1,
+            warnings=warnings,
+        )
         resp = HttpResponse(
-            buf.getvalue(),
+            content,
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
         resp["Content-Disposition"] = f'attachment; filename="{filename}"'
+        if record is not None:
+            resp["X-Finance-Export-Id"] = str(record.id)
         if warnings:
             resp["X-Finance-Export-Warnings"] = "; ".join(warnings)[:2000]
         return resp
@@ -4329,7 +4619,7 @@ def tiktok_finance_export(request):
     try:
         from . import tiktok_bridge  # noqa: F401
         from finance.settlement_api import export_finance_excel_all_shops
-        from oversell_app.models import Shop
+        from oversell_app.models import FinanceOverviewExportRecord
         from tiktok_open_api_client import TikTokOpenAPIError
 
         shops = _finance_visible_tiktok_shops(request.user)
@@ -4345,14 +4635,27 @@ def tiktok_finance_export(request):
         buf = BytesIO()
         wb.save(buf)
         buf.seek(0)
+        content = buf.getvalue()
         filename = f"finance_all_shops_{start}_{end}.xlsx"
+        record = _save_finance_overview_export_file(
+            request=request,
+            kind=FinanceOverviewExportRecord.KIND_OVERVIEW,
+            content=content,
+            filename=filename,
+            start=start,
+            end=end,
+            shop_count=len(shops),
+            warnings=warnings,
+        )
         resp = HttpResponse(
-            buf.getvalue(),
+            content,
             content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
         resp["Content-Disposition"] = f'attachment; filename="{filename}"'
         resp["X-Finance-Export-Workers"] = str(export_workers)
         resp["X-Finance-Export-Shop-Count"] = str(len(shops))
+        if record is not None:
+            resp["X-Finance-Export-Id"] = str(record.id)
         if warnings:
             resp["X-Finance-Export-Warnings"] = "; ".join(warnings)[:2000]
         return resp
@@ -4562,7 +4865,9 @@ def tiktok_finance_settlement_jobs(request):
     except ValueError:
         return fail("page_size must be an integer", status=400)
 
-    qs = _finance_settlement_job_queryset(request)
+    qs = _finance_settlement_job_queryset(request).filter(
+        created_at__gte=_finance_export_history_cutoff()
+    )
     if shop_id:
         if not shop_allowed(request.user, shop_id):
             return fail("无权查看该店铺", status=403)
@@ -6638,6 +6943,114 @@ def sku_alias_import(request):
     a = import_alias_excel(updated_by=username, replace=replace)
     n = import_naming_rule_docs(updated_by=username, replace=replace)
     return ok({"alias": a, "naming": n})
+
+
+@require_GET
+@require_login
+def sku_alias_changes(request):
+    """多产品映射更新记录（近 30 天）+ 全局未读数。"""
+    from datetime import timedelta
+
+    from django.utils import timezone
+    from oversell.sku_alias_sync import CHANGE_LOG_KEEP_DAYS
+    from oversell_app.models import SkuAliasChangeLog, SkuAliasSyncState
+
+    state = SkuAliasSyncState.get_solo()
+    since = timezone.now() - timedelta(days=CHANGE_LOG_KEEP_DAYS)
+    qs = SkuAliasChangeLog.objects.filter(created_at__gte=since)
+    try:
+        page = max(int(request.GET.get("page") or 1), 1)
+        page_size = min(max(int(request.GET.get("page_size") or 30), 1), 200)
+    except ValueError:
+        return fail("page/page_size must be integers", status=400)
+    q = (request.GET.get("q") or "").strip()
+    if q:
+        qs = qs.filter(
+            Q(canonical_sku__icontains=q)
+            | Q(before__icontains=q)
+            | Q(after__icontains=q)
+            | Q(summary__icontains=q)
+        )
+    total = qs.count()
+    total_pages = max(1, (total + page_size - 1) // page_size) if total else 1
+    page = min(page, total_pages)
+    offset = (page - 1) * page_size
+    labels = {"add": "新增", "modify": "修改", "remove": "删除", "baseline": "首次覆盖"}
+    items = [
+        {
+            "id": r.id,
+            "change_type": r.change_type,
+            "change_label": labels.get(r.change_type, r.change_type),
+            "canonical_sku": r.canonical_sku,
+            "before": r.before or [],
+            "after": r.after or [],
+            "summary": r.summary,
+            "created_at": r.created_at.isoformat() if r.created_at else "",
+            "unread": r.id > state.last_seen_log_id,
+        }
+        for r in qs.order_by("-id")[offset : offset + page_size]
+    ]
+    unread = SkuAliasChangeLog.objects.filter(
+        created_at__gte=since, id__gt=state.last_seen_log_id
+    ).count()
+    return ok(
+        {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+            "unread_count": unread,
+            "keep_days": CHANGE_LOG_KEEP_DAYS,
+            "sync": {
+                "last_ok": state.last_ok,
+                "last_finished_at": state.last_finished_at.isoformat() if state.last_finished_at else "",
+                "last_error": state.last_error,
+                "last_stats": state.last_stats or {},
+                "schedule": "每天 00:00（北京时间）",
+            },
+        }
+    )
+
+
+@require_GET
+@require_login
+def sku_alias_changes_unread(request):
+    from oversell.sku_alias_sync import unread_count
+
+    return ok({"unread_count": unread_count()})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+def sku_alias_changes_seen(request):
+    """打开更新记录后全局标记已读。"""
+    from django.db.models import Max
+    from django.utils import timezone
+    from oversell_app.models import SkuAliasChangeLog, SkuAliasSyncState
+
+    state = SkuAliasSyncState.get_solo()
+    mx = SkuAliasChangeLog.objects.aggregate(m=Max("id"))["m"] or 0
+    if mx > state.last_seen_log_id:
+        state.last_seen_log_id = mx
+        state.updated_at = timezone.now()
+        state.save(update_fields=["last_seen_log_id", "updated_at"])
+    return ok({"unread_count": 0})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@require_login
+@require_super_or_finance
+def sku_alias_sync_now(request):
+    """手动立即从飞书同步一次（与每日定时同逻辑）。"""
+    from oversell.sku_alias_sync import sync_alias_from_feishu
+
+    res = sync_alias_from_feishu(updated_by=getattr(request.user, "username", "") or "manual")
+    if not res.get("ok"):
+        return fail(res.get("error") or "同步失败", status=500)
+    return ok(res)
 
 
 @require_GET

@@ -2,18 +2,17 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api } from '../../api/client'
+import { toast } from '../../composables/toast'
 
 const loading = ref(true)
-const error = ref<string | null>(null)
 const data = ref<Awaited<ReturnType<typeof api.outboundSummary>> | null>(null)
 
 async function load() {
   loading.value = true
-  error.value = null
   try {
     data.value = await api.outboundSummary()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -43,8 +42,6 @@ onMounted(() => void load())
       </div>
       <div class="hero-glow" aria-hidden="true" />
     </header>
-
-    <p v-if="error" class="err">{{ error }}</p>
 
     <div v-if="loading && !data" class="skeleton">
       <div v-for="n in 5" :key="n" class="sk-card" />

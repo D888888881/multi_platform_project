@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import { useAuth } from '../stores/auth'
 import { useNotifications } from '../stores/notifications'
 import { formatBeijingTime } from '../time'
+import { toast } from '../composables/toast'
 
 type PendingRow = {
   user_id: number
@@ -26,13 +27,10 @@ const items = ref<PendingRow[]>([])
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
-const error = ref<string | null>(null)
-const msg = ref<string | null>(null)
 const loading = ref(false)
 
 async function load() {
   loading.value = true
-  error.value = null
   try {
     const pending = await api.authPendingRegistrations({
       page: page.value,
@@ -43,7 +41,7 @@ async function load() {
     page.value = pending.page
     pageSize.value = pending.page_size
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    toast.err(e instanceof Error ? e.message : '加载失败')
   } finally {
     loading.value = false
   }
@@ -53,7 +51,7 @@ async function review(userId: number, approve: boolean) {
   const reason = approve ? '' : prompt('拒绝理由') || '未通过'
   try {
     await api.authReviewRegistration(userId, approve, reason)
-    msg.value = approve ? '已通过' : '已拒绝'
+    toast.ok(approve ? '已通过' : '已拒绝')
     if (items.value.length <= 1 && page.value > 1) {
       page.value -= 1
     } else {
@@ -61,7 +59,7 @@ async function review(userId: number, approve: boolean) {
     }
     await refreshPending()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '操作失败'
+    toast.err(e instanceof Error ? e.message : '操作失败')
   }
 }
 
@@ -87,9 +85,6 @@ onMounted(() => {
     <h1>注册审批 · 待审批</h1>
     <p class="muted">系统级审批 · 通过后运营方可登录 · 历史记录见「审批记录」</p>
     <ApprovalSubNav />
-
-    <p v-if="error" class="err">{{ error }}</p>
-    <p v-if="msg" class="ok">{{ msg }}</p>
 
     <section class="panel">
       <div class="panel-head">
@@ -180,11 +175,5 @@ h1 {
 }
 .strong {
   font-weight: 600;
-}
-.err {
-  color: #d70015;
-}
-.ok {
-  color: #0a7a32;
 }
 </style>
